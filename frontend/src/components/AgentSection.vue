@@ -1,20 +1,17 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { api } from '../api'
-import type { ResearchNote, SearchResult, StockRef } from '../types'
+import type { SearchResult, StockRef } from '../types'
 import AgentPanel from './AgentPanel.vue'
+import QuickScanPanel from './QuickScanPanel.vue'
 import ResearchPanel from './ResearchPanel.vue'
 
 defineProps<{
   symbol: string | null
   name: string
-  notes: ResearchNote[]
-  loading: boolean
-  error: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'generate'): void
   (e: 'select', payload: StockRef): void
 }>()
 
@@ -22,6 +19,7 @@ const query = ref('')
 const results = ref<SearchResult[]>([])
 const searching = ref(false)
 const searchError = ref('')
+const view = ref<'deep' | 'quick' | 'scan'>('deep')
 
 async function search() {
   const text = query.value.trim()
@@ -42,6 +40,11 @@ function pick(item: SearchResult) {
   emit('select', { symbol: item.symbol, name: item.name })
   results.value = []
   query.value = ''
+}
+
+function onScanSelect(payload: StockRef) {
+  view.value = 'quick'
+  emit('select', payload)
 }
 </script>
 
@@ -84,13 +87,51 @@ function pick(item: SearchResult) {
       </div>
     </section>
 
-    <AgentPanel :symbol="symbol" :name="name" />
-    <ResearchPanel
-      :symbol="symbol"
-      :notes="notes"
-      :loading="loading"
-      :error="error"
-      @generate="emit('generate')"
-    />
+    <div class="agent-view-tabs">
+      <button
+        type="button"
+        class="chip"
+        :class="{ active: view === 'deep' }"
+        @click="view = 'deep'"
+      >
+        深度模式
+      </button>
+      <button
+        type="button"
+        class="chip"
+        :class="{ active: view === 'quick' }"
+        @click="view = 'quick'"
+      >
+        技术快诊
+      </button>
+      <button
+        type="button"
+        class="chip"
+        :class="{ active: view === 'scan' }"
+        @click="view = 'scan'"
+      >
+        批量快诊
+      </button>
+    </div>
+
+    <AgentPanel v-if="view === 'deep'" :symbol="symbol" :name="name" />
+    <ResearchPanel v-else-if="view === 'quick'" :symbol="symbol" />
+    <QuickScanPanel v-else @select="onScanSelect" />
   </div>
 </template>
+
+<style scoped>
+.agent-view-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-view-tabs .chip {
+  padding: 6px 12px;
+}
+.agent-view-tabs .chip.active {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+</style>

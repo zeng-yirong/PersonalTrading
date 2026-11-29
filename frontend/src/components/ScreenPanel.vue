@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import type {
@@ -274,6 +274,16 @@ function pct(value: number | null | undefined, digits = 2): string {
         </button>
       </div>
 
+      <div v-if="result.gate" class="screen-gate" :class="`screen-gate-${result.gate.status}`">
+        主题闸门：<strong>{{ result.gate.status }}</strong>
+        （{{ result.gate.score }} 分）
+        <span v-if="result.gate.status === 'closed'">
+          ——结果只供研究，不允许新开多头；卖出/止损不受影响
+        </span>
+        <span v-else-if="result.gate.stale">——闸门已过期，按关闭处理</span>
+        <span v-else>——仍需按主题白名单逐项检查</span>
+      </div>
+
       <div class="screen-table-wrap">
         <table class="screen-table">
           <thead>
@@ -308,3 +318,18 @@ function pct(value: number | null | undefined, digits = 2): string {
     </div>
   </section>
 </template>
+
+<style scoped>
+.screen-gate {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--muted);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  font-size: 12px;
+}
+.screen-gate-closed { border-left-color: var(--down, #dc2626); }
+.screen-gate-selective { border-left-color: #d97706; }
+.screen-gate-open { border-left-color: var(--up, #16a34a); }
+</style>

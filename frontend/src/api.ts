@@ -1,4 +1,5 @@
 import type {
+  AgentCalibration,
   AgentRunSummary,
   BacktestMeta,
   BacktestRequest,
@@ -35,7 +36,16 @@ import type {
   OpsReviews,
   OpsSummary,
   OpsUsage,
+  OverallGate,
+  OverallReport,
+  OverallReportSummary,
+  OverallScan,
+  DailyReport,
+  DailyToday,
   Quote,
+  QuickDiagnosis,
+  QuickReviewStats,
+  QuickScanResult,
   ResearchNote,
   ResearchResponse,
   ScreenField,
@@ -52,6 +62,7 @@ import type {
   TopicReportDetail,
   TopicReportSummary,
   TopicToday,
+  TopicWatchReview,
   UniverseAsset,
   UniverseResponse,
   WatchlistItem,
@@ -112,6 +123,19 @@ export const api = {
     request<ResearchResponse>(`/stocks/${symbol}/research`, { method: 'POST', body: '{}' }),
   notes: (symbol: string) => request<ResearchNote[]>(`/research-notes?symbol=${symbol}`),
 
+  quickDiagnose: (symbol: string) =>
+    request<QuickDiagnosis>(`/quick/${encodeURIComponent(symbol)}`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  quickWatchlist: (limit = 50) =>
+    request<QuickScanResult>(`/quick/watchlist?limit=${limit}`),
+  quickReview: () =>
+    request<QuickReviewStats>('/quick/review', { method: 'POST', body: '{}' }),
+  quickReviewStats: () => request<QuickReviewStats>('/quick/review'),
+  quickHistory: (symbol: string) =>
+    request<{ count: number; rows: any[] }>(`/quick/${encodeURIComponent(symbol)}/history`),
+
   agentStatus: () =>
     request<{
       llm_available: boolean
@@ -125,6 +149,8 @@ export const api = {
       `/agents/runs?symbol=${encodeURIComponent(symbol)}&limit=10`,
     ),
   agentRun: (id: number) => request<AgentRunSummary>(`/agents/runs/${id}`),
+  agentCalibration: (days = 365) =>
+    request<AgentCalibration>(`/agents/calibration?days=${days}`),
   agentStreamUrl: (symbol: string, rounds: number) =>
     `${BASE}/agents/analyze/${encodeURIComponent(symbol)}?rounds=${rounds}`,
 
@@ -195,16 +221,50 @@ export const api = {
     }),
   topicContext: (topic: string) =>
     request<TopicContext>(`/topics/context?topic=${encodeURIComponent(topic)}`),
-  topicResearch: (topic: string) =>
+  topicResearch: (topic: string, model = '', sourceRunId?: number, force = false) =>
     request<TopicReport>('/topics/research', {
       method: 'POST',
-      body: JSON.stringify({ topic }),
+      body: JSON.stringify({ topic, model, source_run_id: sourceRunId, force }),
     }),
+  topicStreamUrl: (topic: string, model = '', sourceRunId?: number, force = false) =>
+    `${BASE}/topics/research/stream?topic=${encodeURIComponent(topic)}`
+    + `&model=${encodeURIComponent(model)}`
+    + (sourceRunId ? `&source_run_id=${sourceRunId}` : '')
+    + (force ? '&force=true' : ''),
   topicReports: (limit = 20) =>
     request<{ count: number; reports: TopicReportSummary[] }>(
       `/topics/reports?limit=${limit}`,
     ),
   topicReport: (id: number) => request<TopicReportDetail>(`/topics/reports/${id}`),
+  topicReview: (id: number) =>
+    request<TopicWatchReview>(`/topics/reports/${id}/review`),
+  overallContext: () => request<OverallScan>('/research/overall/context'),
+  overallGate: (refresh = false) =>
+    request<OverallGate>(`/research/gate/latest?refresh=${refresh ? 'true' : 'false'}`),
+  overallGateCheck: (kind: string, key: string, action = 'buy') =>
+    request<Record<string, any>>('/research/gate/check', {
+      method: 'POST',
+      body: JSON.stringify({ kind, key, action }),
+    }),
+  overallStreamUrl: (force = false) =>
+    `${BASE}/research/overall/stream${force ? '?force=true' : ''}`,
+  overallReports: (limit = 10) =>
+    request<{ count: number; reports: OverallReportSummary[] }>(
+      `/research/overall/reports?limit=${limit}`,
+    ),
+  overallReport: (id: number) =>
+    request<OverallReport>(`/research/overall/reports/${id}`),
+  dailyToday: () => request<DailyToday>('/daily/today'),
+  dailyGenerate: (force = false) =>
+    request<DailyReport>('/daily/today', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+  dailyStreamUrl: (force = false) =>
+    `${BASE}/daily/stream${force ? '?force=true' : ''}`,
+  dailyReports: (limit = 12) =>
+    request<{ count: number; reports: any[] }>(`/daily/reports?limit=${limit}`),
+  dailyReport: (id: number) => request<DailyReport>(`/daily/reports/${id}`),
 
   paperSummary: () => request<any>('/paper/summary'),
   paperPositions: () => request<{ count: number; positions: any[] }>('/paper/positions'),

@@ -1,8 +1,5 @@
 <script setup lang="ts">
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api } from '../api'
+import { computed, ref } from 'vue'
 import type {
   MarketBreadth,
   MarketBreadthMap,
@@ -12,8 +9,6 @@ import type {
   MarketSectors,
   StockContextPayload,
   StockRef,
-  TopicReportDetail,
-  TopicToday,
 } from '../types'
 
 const props = defineProps<{
@@ -26,6 +21,7 @@ const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'select', payload: StockRef): void
   (e: 'context', payload: StockContextPayload): void
+  (e: 'openDaily'): void
 }>()
 
 const breadthKind = ref<'stock' | 'etf' | 'hk'>('stock')
@@ -52,20 +48,6 @@ const sectorBucket = computed(() => {
 const distribution = computed(() => props.data?.distribution ?? [])
 const stream = computed(() => props.data?.money_by_industry ?? null)
 const north = computed(() => props.data?.north ?? null)
-const reviewData = computed(() => today.value?.review ?? null)
-const latestReview = computed(() => {
-  const rows = reviewData.value?.reviews ?? []
-  return rows.find((row) => row.status === '已判定') ?? rows[0] ?? null
-})
-const accuracy = computed(() => reviewData.value?.accuracy ?? null)
-
-/** 兑现 / 已触发 都是"发生了"，落空是"没发生"，其余灰。 */
-function reviewStatusClass(status: string): string {
-  if (status === '兑现' || status === '已触发') return 'ok'
-  if (status === '落空') return 'bad'
-  return 'muted'
-}
-
 function distWidth(value: number): string {
   const rows = distribution.value
   const max = Math.max(1, ...rows.map((row) => row.count))
@@ -87,99 +69,12 @@ function stale(day: string | null | undefined): boolean {
   return Boolean(day && asOf && day < asOf)
 }
 
-/* ---------- 一键今日复盘（情绪 / 阶段 / 板块） ---------- */
-const today = ref<TopicToday | null>(null)
-const todayBusy = ref(false)
-const todayError = ref('')
-const todaySeconds = ref(0)
-const viewing = ref<TopicReportDetail | null>(null)
-const briefOpen = ref(false)
-const showHistory = ref(false)
-let ticker: ReturnType<typeof setInterval> | null = null
-let startedAt = 0
-
-const sentiment = computed(() => today.value?.sentiment ?? null)
-const history = computed(() => today.value?.history ?? [])
-const shownReport = computed(() => viewing.value ?? today.value?.report ?? null)
-
-const spark = computed(() => {
-  const points = (sentiment.value?.points ?? []).slice(-20)
-  if (points.length < 2) return ''
-  const width = 220
-  const height = 44
-  const scores = points.map((point) => point.score)
-  const low = Math.min(...scores)
-  const high = Math.max(...scores)
-  const span = high - low || 1
-  return points
-    .map((point, index) => {
-      const x = (index / (points.length - 1)) * width
-      const y = height - ((point.score - low) / span) * (height - 6) - 3
-      return `${x.toFixed(1)},${y.toFixed(1)}`
-    })
-    .join(' ')
-})
-
-async function loadToday() {
-  try {
-    today.value = await api.topicToday()
-  } catch {
-    /* 没生成过或后端旧版本：留空即可 */
-  }
-}
-
-async function runToday(force: boolean) {
-  if (todayBusy.value) return
-  todayBusy.value = true
-  todayError.value = ''
-  briefOpen.value = true
-  viewing.value = null
-  todaySeconds.value = 0
-  startedAt = Date.now()
-  ticker = setInterval(() => {
-    todaySeconds.value = Math.round((Date.now() - startedAt) / 1000)
-  }, 1000)
-  try {
-    today.value = await api.topicTodayRun(force)
-  } catch (exc) {
-    todayError.value = exc instanceof Error ? exc.message : String(exc)
-  } finally {
-    todayBusy.value = false
-    if (ticker) {
-      clearInterval(ticker)
-      ticker = null
-    }
-  }
-}
-
-async function openHistory(item: { id: number }) {
-  try {
-    briefOpen.value = true
-    viewing.value = await api.topicReport(item.id)
-  } catch (exc) {
-    todayError.value = exc instanceof Error ? exc.message : String(exc)
-  }
-}
-
-function renderBrief(markdown: string): string {
-  return DOMPurify.sanitize(marked.parse(markdown) as string)
-}
-
 function ladderWidth(value: number | undefined, total: number | undefined): string {
   const part = Number(value ?? 0)
   const whole = Number(total ?? 0)
   if (!whole) return '0%'
   return `${Math.max(4, Math.min(100, (part / whole) * 100))}%`
 }
-
-onMounted(() => {
-  void loadToday()
-})
-
-onBeforeUnmount(() => {
-  if (ticker) clearInterval(ticker)
-  ticker = null
-})
 
 function num(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
@@ -229,12 +124,10 @@ function breadthWidth(value: number): string {
     </div>
     <div class="market-actions">
       <button
-        class="btn"
-        :disabled="todayBusy"
-        :title="today?.report ? '重新调用模型生成（约 15k tokens）' : '生成今日复盘：情绪温度、所处阶段、板块结构（约 15k tokens）'"
-        @click="runToday(Boolean(today?.report))"
+        class="btn primary"
+        @click="emit('openDaily')"
       >
-        {{ todayBusy ? `生成中 ${todaySeconds}s…` : today?.report ? '重新生成复盘' : '一键今日复盘' }}
+        打开今日复盘
       </button>
       <button class="btn ghost" :disabled="loading" @click="emit('refresh')">
         {{ loading ? '刷新中…' : '刷新' }}
@@ -478,134 +371,6 @@ function breadthWidth(value: number): string {
           封板率 = 涨停 /（涨停 + 炸板），越高说明情绪越稳
         </div>
       </div>
-
-      <div class="panel market-card span-4 market-brief">
-        <div class="market-card-head">
-          <h3>今日复盘 · 情绪 / 阶段 / 板块</h3>
-          <span v-if="today?.report" class="market-card-note">
-            {{ today.report.as_of }} · {{ today.report.verdict }} {{ today.report.confidence }} 分
-            · {{ today.report.model }}
-            <em v-if="today.stale" class="stale-flag">非最新交易日</em>
-          </span>
-          <span v-else class="market-card-note">一键生成，当天只算一次</span>
-          <button type="button" class="btn ghost" @click="briefOpen = !briefOpen">
-            {{ briefOpen ? '收起' : '展开' }}
-          </button>
-        </div>
-
-        <div v-if="!briefOpen" class="market-brief-wait">
-          <template v-if="sentiment">
-            情绪 {{ sentiment.score.toFixed(1) }} · {{ sentiment.stage }}
-            <template v-if="today?.report"> · {{ today.report.title }}</template>
-          </template>
-          <template v-else>今天还没生成，点右上角「一键今日复盘」。</template>
-        </div>
-
-        <div v-if="todayBusy" class="market-brief-wait">
-          正在让模型写复盘（{{ todaySeconds }} 秒）——大约 3–8k tokens，请保持页面打开。
-        </div>
-        <div v-else-if="todayError" class="error-bar">{{ todayError }}</div>
-        <template v-else-if="briefOpen">
-          <div v-if="sentiment" class="brief-stats">
-            <div class="brief-stat">
-              <span>情绪温度</span>
-              <strong>{{ sentiment.score.toFixed(1) }}</strong>
-              <em :class="(sentiment.change ?? 0) >= 0 ? 'up' : 'down'">
-                {{ (sentiment.change ?? 0) >= 0 ? '+' : '' }}{{ (sentiment.change ?? 0).toFixed(1) }}
-              </em>
-            </div>
-            <div class="brief-stat">
-              <span>阶段</span>
-              <strong>{{ sentiment.stage }}</strong>
-              <em>5日 {{ (sentiment.change_5d ?? 0) >= 0 ? '+' : '' }}{{ (sentiment.change_5d ?? 0).toFixed(1) }}</em>
-            </div>
-            <div class="brief-stat">
-              <span>板块扩散</span>
-              <strong>{{ (sentiment.components.sector_up_ratio ?? 0).toFixed(1) }}%</strong>
-              <em>{{ sentiment.components.industries ?? '—' }} 行业</em>
-            </div>
-            <div class="brief-stat">
-              <span>涨停 / 跌停</span>
-              <strong>{{ sentiment.components.limit_up ?? '—' }} / {{ sentiment.components.limit_down ?? '—' }}</strong>
-            </div>
-            <div class="brief-stat">
-              <span>上涨占比</span>
-              <strong>{{ (sentiment.components.up_ratio ?? 0).toFixed(1) }}%</strong>
-              <em>站上20日线 {{ (sentiment.components.above_ma20_ratio ?? 0).toFixed(1) }}%</em>
-            </div>
-            <div class="brief-stat">
-              <span>成交额</span>
-              <strong>{{ ((sentiment.components.amount_yi ?? 0) / 10000).toFixed(2) }} 万亿</strong>
-              <em>{{ sentiment.components.amount_ratio ?? '—' }}× 20日均量</em>
-            </div>
-          </div>
-
-          <div v-if="latestReview" class="brief-review">
-            <div class="market-card-note">
-              昨日观察对照（{{ latestReview.as_of }} → {{ latestReview.evaluated_as_of || '待次日收盘' }}）
-              <template v-if="accuracy && accuracy.total">
-                ｜预测命中 {{ accuracy.hits }}/{{ accuracy.total }}（{{ accuracy.rate }}%）
-              </template>
-              <template v-if="accuracy?.trigger && accuracy.trigger.total">
-                ｜触发条件 {{ accuracy.trigger.fired }}/{{ accuracy.trigger.total }}（{{ accuracy.trigger.rate }}%）
-              </template>
-              <template v-if="accuracy?.legacy?.total">
-                ｜累计 {{ accuracy.legacy.total }} 条旧格式观察不计入
-              </template>
-            </div>
-            <div v-if="!latestReview.signals.length" class="market-brief-wait">
-              还没有可判定的昨日观察，等下一交易日收盘后自动对照。
-            </div>
-            <div v-for="(sig, index) in latestReview.signals" :key="`sig-${index}`" class="brief-review-row">
-              <span class="review-status" :class="reviewStatusClass(sig.status)">{{ sig.status }}</span>
-              <span class="review-text">
-                <span class="review-kind">{{ sig.kind === 'trigger' ? '触发' : sig.kind === 'legacy' ? '历史' : '预测' }}</span>
-                {{ sig.signal }}
-              </span>
-              <span class="mono">{{ sig.actual ?? '—' }}</span>
-            </div>
-          </div>
-
-          <svg v-if="spark" class="brief-spark" viewBox="0 0 220 44" preserveAspectRatio="none" role="img" aria-label="近 20 日情绪分数">
-            <polyline :points="spark" fill="none" stroke="var(--accent)" stroke-width="2" />
-          </svg>
-
-          <div class="market-brief-actions">
-            <template v-if="shownReport">
-              <span class="market-card-note">
-                {{ shownReport.as_of }} · {{ shownReport.verdict }} {{ shownReport.confidence }} 分 · {{ shownReport.model }}
-                <template v-if="today?.cached && !viewing"> · 来自缓存（未重复调用模型）</template>
-              </span>
-            </template>
-            <span style="flex: 1" />
-            <button v-if="viewing" type="button" class="btn ghost" @click="viewing = null">回到今天</button>
-            <button v-if="history.length" type="button" class="btn ghost" @click="showHistory = !showHistory">
-              {{ showHistory ? '收起历史' : `历史复盘（${history.length}）` }}
-            </button>
-          </div>
-
-          <div v-if="showHistory" class="brief-history">
-            <button
-              v-for="item in history"
-              :key="item.id"
-              type="button"
-              class="brief-history-row"
-              @click="openHistory(item)"
-            >
-              <span class="mono">{{ item.as_of }}</span>
-              <span class="brief-history-title">{{ item.title }}</span>
-              <span>{{ item.verdict }} · {{ item.confidence }} 分</span>
-            </button>
-          </div>
-
-          <div v-if="shownReport" class="markdown market-brief-body" v-html="renderBrief(shownReport.markdown)"></div>
-          <div v-else class="market-brief-wait">
-            今天还没生成。点右上角「一键今日复盘」，会基于当前面板数据写一份
-            <strong>情绪温度 / 所处阶段 / 板块结构</strong> 的备忘；约 30–60 秒，结果当天保留在这里。
-          </div>
-        </template>
-      </div>
-
 
     </div>
   </template>

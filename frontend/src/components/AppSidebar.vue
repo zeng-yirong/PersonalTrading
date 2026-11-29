@@ -28,6 +28,11 @@ const items = computed<NavItem[]>(() => [
     icon: ['M4 19V5', 'M4 19h16', 'M7 15l4-5 3 3 5-7'],
   },
   {
+    key: 'daily',
+    label: '今日复盘',
+    icon: ['M5 4h14v16H5z', 'M8 8h8', 'M8 12h8', 'M8 16h5'],
+  },
+  {
     key: 'watchlist',
     label: '自选',
     icon: ['M12 3.5l2.6 5.2 5.8.8-4.2 4.1 1 5.7-5.2-2.7-5.2 2.7 1-5.7-4.2-4.1 5.8-.8z'],
@@ -40,7 +45,7 @@ const items = computed<NavItem[]>(() => [
   },
   {
     key: 'agent',
-    label: '推演',
+    label: '个股推演',
     icon: [
       'M12 3l1.9 4.6 4.6 1.9-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z',
       'M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z',

@@ -4,7 +4,6 @@ import { api } from './api'
 import { applyTheme, readTheme } from './theme'
 import type {
   MarketOverview,
-  ResearchNote,
   SearchResult,
   SectionKey,
   StockContextPayload,
@@ -18,11 +17,12 @@ import StrategyPanel from './components/StrategyPanel.vue'
 import PaperPanel from './components/PaperPanel.vue'
 import FactorPanel from './components/FactorPanel.vue'
 import MarketOverviewPanel from './components/MarketOverview.vue'
+import DailyReviewPanel from './components/DailyReviewPanel.vue'
 import OpsPanel from './components/OpsPanel.vue'
 import SectionBoundary from './components/SectionBoundary.vue'
 import StockContextMenu from './components/StockContextMenu.vue'
 import StockDetail from './components/StockDetail.vue'
-import TopicPanel from './components/TopicPanel.vue'
+import TopicSection from './components/TopicSection.vue'
 import UniversePanel from './components/UniversePanel.vue'
 import WatchlistPanel from './components/WatchlistPanel.vue'
 
@@ -39,10 +39,6 @@ const overviewLoading = ref(false)
 const overviewError = ref('')
 const error = ref('')
 
-const notes = ref<ResearchNote[]>([])
-const notesError = ref('')
-const researchLoading = ref(false)
-
 const watchBusy = ref(false)
 const toast = ref('')
 
@@ -58,7 +54,6 @@ const menu = reactive({
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
-let notesToken = 0
 
 function messageOf(exc: unknown): string {
   return exc instanceof Error ? exc.message : String(exc)
@@ -121,22 +116,6 @@ async function loadOverview() {
   }
 }
 
-async function loadNotes(symbol: string) {
-  const token = ++notesToken
-  notesError.value = ''
-  notes.value = []
-  try {
-    const data = await api.notes(symbol)
-    if (token === notesToken) notes.value = data
-  } catch (exc) {
-    if (token === notesToken) notesError.value = `笔记加载失败：${messageOf(exc)}`
-  }
-}
-
-watch(currentSymbol, (symbol) => {
-  if (symbol) void loadNotes(symbol)
-})
-
 function openDetail(symbol: string, name = '', kind: 'stock' | 'index' = 'stock') {
   // 指数代码带交易所后缀（000300.SH），不能像个股那样去掉
   const target = kind === 'index' ? symbol : bareSymbol(symbol)
@@ -180,7 +159,6 @@ function startResearch() {
   detailSymbol.value = null
   menu.open = false
   section.value = 'agent'
-  if (!notes.value.length) void loadNotes(currentSymbol.value)
   void nextTick(() => {
     contentScroll.value?.scrollTo({ top: 0 })
   })
@@ -299,24 +277,6 @@ function menuCopy() {
   void copyCode(symbol)
 }
 
-async function generateResearch() {
-  const symbol = currentSymbol.value
-  if (!symbol || researchLoading.value) return
-  const token = notesToken
-  researchLoading.value = true
-  notesError.value = ''
-  try {
-    const result = await api.research(symbol)
-    // 研究要跑几十秒；期间用户可能切到别的股票，结果不能再塞进当前列表。
-    if (token !== notesToken || symbol !== currentSymbol.value) return
-    notes.value = [result.note, ...notes.value.filter((item) => item.id !== result.note.id)]
-  } catch (exc) {
-    if (token === notesToken) notesError.value = messageOf(exc)
-  } finally {
-    if (token === notesToken) researchLoading.value = false
-  }
-}
-
 function onKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (menu.open) {
@@ -386,7 +346,9 @@ onBeforeUnmount(() => {
               @refresh="loadOverview"
               @select="onSelectRef"
               @context="openContext"
+              @open-daily="navigate('daily')"
             />
+            <DailyReviewPanel v-else-if="section === 'daily'" />
             <WatchlistPanel
               v-else-if="section === 'watchlist'"
               :items="watchlist"
@@ -412,16 +374,12 @@ onBeforeUnmount(() => {
               @select="onSelectSymbol"
               @context="openContext"
             />
-            <TopicPanel v-else-if="section === 'topic'" @context="openContext" />
+            <TopicSection v-else-if="section === 'topic'" @context="openContext" />
             <FactorPanel v-else-if="section === 'factor'" />
             <AgentSection
               v-else-if="section === 'agent'"
               :symbol="currentSymbol"
               :name="currentName"
-              :notes="notes"
-              :loading="researchLoading"
-              :error="notesError"
-              @generate="generateResearch"
               @select="onAgentSelect"
             />
             <OpsPanel v-else />

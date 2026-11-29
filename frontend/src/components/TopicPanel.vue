@@ -1,31 +1,43 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api'
 import type {
   QuestionGroup,
   StockContextPayload,
   TopicContext,
   TopicMeta,
+  TopicReport,
   TopicReportDetail,
   TopicReportSummary,
   TopicStockBrief,
+  TopicWatchReview,
 } from '../types'
 import QuestionSuggest from './QuestionSuggest.vue'
+import TopicPresetSelect from './TopicPresetSelect.vue'
 
 const QUESTION_GROUPS: QuestionGroup[] = [
   {
-    label: '大盘',
+    label: '大盘趋势',
     questions: [
       '今天大盘怎么走？',
-      '两市成交额和量能处于什么水平？',
-      '当前市场情绪和涨跌停结构如何？',
+      '大盘会不会继续跌？',
       '大盘指数在均线什么位置？',
+      '两市成交额和量能处于什么水平？',
     ],
   },
   {
-    label: '行业',
+    label: '情绪周期',
+    questions: [
+      '市场情绪现在处于什么位置？',
+      '当前情绪是冰点、修复还是退潮？',
+      '涨停和跌停结构怎么样？',
+      '连板高度和封板率如何？',
+    ],
+  },
+  {
+    label: '行业轮动',
     questions: [
       '白酒行业还能拿吗？',
       '银行板块为什么领涨？',
@@ -34,21 +46,48 @@ const QUESTION_GROUPS: QuestionGroup[] = [
     ],
   },
   {
-    label: '个股',
+    label: '题材周期',
     questions: [
-      '这只股票的估值贵不贵？',
-      '当前技术面处于什么位置？',
-      '主力资金最近在买还是卖？',
-      '基本面有没有改善迹象？',
+      'AI 算力这条线还有多久？',
+      '机器人题材现在处于什么阶段？',
+      '并购重组还能持续吗？',
+      '高股息和中特估还有空间吗？',
     ],
   },
   {
-    label: '风险',
+    label: '资金杠杆',
+    questions: [
+      '主力资金最近在买还是卖？',
+      '北向资金是什么态度？',
+      '两融余额变化说明什么？',
+      '资金和价格是否同向？',
+    ],
+  },
+  {
+    label: '风险防守',
     questions: [
       '现在最大的市场风险是什么？',
       '如果大盘继续下跌，哪些板块更抗跌？',
       '当前仓位应该控制在多少？',
       '两融和资金面有什么风险信号？',
+    ],
+  },
+  {
+    label: '风格结构',
+    questions: [
+      '当前是大小盘哪种风格？',
+      '价值、成长、红利谁更占优？',
+      '行业轮动是进攻还是防守？',
+      '如果继续缩量，资金会往哪里躲？',
+    ],
+  },
+  {
+    label: '复盘验证',
+    questions: [
+      '当前市场在计价什么风险？',
+      '如果出现利空，哪些板块更抗跌？',
+      '今日复盘：明天看什么？',
+      '昨天判断今天兑现了吗？',
     ],
   },
 ]
@@ -64,6 +103,8 @@ const meta = ref<TopicMeta | null>(null)
 const topic = ref('')
 const loading = ref(false)
 const error = ref('')
+const stageMessage = ref('')
+let topicSource: EventSource | null = null
 const result = ref<TopicReportDetail | null>(null)
 const reports = ref<TopicReportSummary[]>([])
 const historyLoading = ref(false)
@@ -73,18 +114,47 @@ const snapshots = ref<Record<number, TopicContext>>({})
 const snapshotOpen = ref(false)
 const snapshotLoadingId = ref<number | null>(null)
 const snapshotError = ref('')
+const watchReview = ref<TopicWatchReview | null>(null)
+const watchLoading = ref(false)
+const watchError = ref('')
+const watchHead = ref<HTMLElement | null>(null)
 
-const examples = computed(() => meta.value?.examples ?? [])
 const industries = computed(() => (meta.value?.industries ?? []).slice(0, 10))
 const canSubmit = computed(() => topic.value.trim().length >= 2 && !loading.value)
 const snapshot = computed<TopicContext | null>(() => {
-  const id = result.value?.id
-  if (!id) return null
-  return snapshots.value[id] ?? null
+  const current = result.value
+  if (!current) return null
+  if (current.snapshot && Object.keys(current.snapshot).length) return current.snapshot
+  return snapshots.value[current.id] ?? null
 })
 const snapshotLoading = computed(
   () => result.value !== null && snapshotLoadingId.value === result.value.id,
 )
+const previousSameTopic = computed<TopicReportSummary | null>(() => {
+  const current = result.value
+  if (!current) return null
+  return (
+    reports.value.find(
+      (item) => item.id !== current.id && item.topic === current.topic,
+    ) ?? null
+  )
+})
+const topicDiff = computed(() => {
+  const current = result.value
+  const previous = previousSameTopic.value
+  if (!current || !previous) return []
+  const rows: Array<{ label: string; before: string; after: string }> = []
+  const add = (label: string, before: unknown, after: unknown) => {
+    const left = before === null || before === undefined || before === '' ? '—' : String(before)
+    const right = after === null || after === undefined || after === '' ? '—' : String(after)
+    if (left !== right) rows.push({ label, before: left, after: right })
+  }
+  add('标题', previous.title, current.title)
+  add('裁定', previous.verdict, current.verdict)
+  add('信心', previous.confidence, current.confidence)
+  add('数据日', previous.as_of, current.as_of)
+  return rows
+})
 
 function messageOf(exc: unknown) {
   return exc instanceof Error ? exc.message : String(exc)
@@ -148,7 +218,7 @@ async function loadMeta() {
   try {
     meta.value = await api.topicMeta()
   } catch {
-    /* meta only powers examples and shortcuts: typing a theme still works */
+    /* meta only powers industry shortcuts: typing a theme still works */
   }
 }
 
@@ -176,26 +246,109 @@ function openContext(stock: TopicStockBrief, event: MouseEvent) {
   })
 }
 
-async function generate() {
+function closeTopicSource() {
+  if (topicSource) {
+    topicSource.close()
+    topicSource = null
+  }
+}
+
+function cancelGenerate() {
+  if (!loading.value) return
+  closeTopicSource()
+  loading.value = false
+  stageMessage.value = ''
+  error.value = '已取消本次生成。'
+}
+
+async function finishGenerate(data: TopicReport) {
+  result.value = data
+  topic.value = data.topic || topic.value
+  await loadReports()
+  await nextTick()
+  resultHead.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  loading.value = false
+  stageMessage.value = ''
+  closeTopicSource()
+}
+
+function generate() {
   const value = topic.value.trim()
   if (value.length < 2 || loading.value) return
+  const force = Boolean(result.value)
+  closeTopicSource()
   loading.value = true
   error.value = ''
+  stageMessage.value = '连接研究服务…'
   result.value = null
   snapshotOpen.value = false
   snapshotError.value = ''
+  watchReview.value = null
+  watchError.value = ''
+
+  let source: EventSource
   try {
-    const data = await api.topicResearch(value)
-    result.value = data
-    topic.value = data.topic || value
-    await loadReports()
-    await nextTick()
-    resultHead.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    source = new EventSource(api.topicStreamUrl(value, '', undefined, force))
   } catch (exc) {
-    error.value = messageOf(exc)
-  } finally {
     loading.value = false
+    stageMessage.value = ''
+    error.value = `无法建立流式连接：${messageOf(exc)}`
+    return
   }
+  topicSource = source
+  let finished = false
+
+  source.addEventListener('stage', (raw) => {
+    try {
+      const event = JSON.parse((raw as MessageEvent).data) as { message?: string }
+      if (event.message) stageMessage.value = event.message
+    } catch {
+      /* ignore malformed progress event */
+    }
+  })
+
+  source.addEventListener('done', (raw) => {
+    try {
+      const event = JSON.parse((raw as MessageEvent).data) as { result?: TopicReport }
+      if (event.result) {
+        finished = true
+        // Mark the stream complete before closing it: the EventSource browser
+        // fires a generic "error" event when the server closes the SSE stream.
+        loading.value = false
+        stageMessage.value = ''
+        closeTopicSource()
+        void finishGenerate(event.result)
+      } else {
+        error.value = '研究完成但没有返回报告。'
+        loading.value = false
+        stageMessage.value = ''
+        closeTopicSource()
+      }
+    } catch (exc) {
+      error.value = `报告解析失败：${messageOf(exc)}`
+      loading.value = false
+      stageMessage.value = ''
+      closeTopicSource()
+    }
+  })
+
+  source.addEventListener('error', (raw) => {
+    if (finished) return
+    const data = (raw as MessageEvent).data
+    if (data) {
+      try {
+        const event = JSON.parse(data) as { message?: string }
+        error.value = event.message || '生成失败'
+      } catch {
+        error.value = '生成失败'
+      }
+    } else if (loading.value) {
+      error.value = '连接中断：请确认后端在运行。'
+    }
+    loading.value = false
+    stageMessage.value = ''
+    closeTopicSource()
+  })
 }
 
 async function loadReport(id: number) {
@@ -204,6 +357,8 @@ async function loadReport(id: number) {
   error.value = ''
   snapshotOpen.value = false
   snapshotError.value = ''
+  watchReview.value = null
+  watchError.value = ''
   try {
     const data = await api.topicReport(id)
     result.value = data
@@ -226,6 +381,7 @@ async function toggleSnapshot() {
   }
   snapshotOpen.value = true
   snapshotError.value = ''
+  if (current.snapshot && Object.keys(current.snapshot).length) return
   if (snapshots.value[current.id]) return
   if (snapshotLoadingId.value !== null) return
   snapshotLoadingId.value = current.id
@@ -239,10 +395,29 @@ async function toggleSnapshot() {
   }
 }
 
+async function reviewWatch() {
+  const current = result.value
+  if (!current || watchLoading.value) return
+  watchLoading.value = true
+  watchError.value = ''
+  watchReview.value = null
+  try {
+    watchReview.value = await api.topicReview(current.id)
+    await nextTick()
+    watchHead.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  } catch (exc) {
+    watchError.value = `观察信号判定失败：${messageOf(exc)}`
+  } finally {
+    watchLoading.value = false
+  }
+}
+
 onMounted(() => {
   void loadMeta()
   void loadReports()
 })
+
+onBeforeUnmount(closeTopicSource)
 </script>
 
 <template>
@@ -257,8 +432,9 @@ onMounted(() => {
       </div>
       <div style="display: flex; align-items: center; gap: 8px">
         <button class="btn ghost" :disabled="loading" @click="loadReports">刷新历史</button>
+        <button v-if="loading" class="btn ghost" @click="cancelGenerate">取消</button>
         <button class="btn" :disabled="!canSubmit" @click="generate">
-          {{ loading ? '生成中…' : '生成报告' }}
+          {{ loading ? '生成中…' : result ? '重新生成' : '生成报告' }}
         </button>
       </div>
     </div>
@@ -266,7 +442,6 @@ onMounted(() => {
     <QuestionSuggest
       ref="suggestRef"
       v-model="topic"
-      :groups="QUESTION_GROUPS"
       :rows="2"
       :maxlength="80"
       :disabled="loading"
@@ -274,16 +449,13 @@ onMounted(() => {
       @submit="generate"
     />
 
-    <div v-if="examples.length" class="screen-presets">
-      <button
-        v-for="example in examples"
-        :key="example"
-        class="chip"
+    <div class="topic-preset-bar">
+      <TopicPresetSelect
+        :groups="QUESTION_GROUPS"
         :disabled="loading"
-        @click="fillTopic(example)"
-      >
-        {{ example }}
-      </button>
+        @select="fillTopic"
+      />
+      <span class="sub-meta" style="margin: 0">选中后填入输入框，再点生成</span>
     </div>
 
     <div v-if="industries.length" class="topic-industry-picks">
@@ -301,7 +473,7 @@ onMounted(() => {
     </div>
 
     <div class="sub-meta" style="margin-top: 8px">
-      Ctrl+Enter 生成｜报告约需 30-90 秒｜已存 {{ reports.length }} 份历史
+      Ctrl+Enter 生成｜报告约需 30–90 秒、约 1 万 tokens｜已存 {{ reports.length }} 份历史
       <span v-if="meta">｜模型 {{ meta.model }}</span>
     </div>
 
@@ -312,7 +484,7 @@ onMounted(() => {
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
 
     <div v-if="loading" class="topic-progress">
-      报告约需 30-90 秒：先取快照，再写结论…
+      {{ stageMessage || '报告约需 30–90 秒：先取快照，再写结论…' }}
     </div>
 
     <template v-if="result">
@@ -325,7 +497,29 @@ onMounted(() => {
           <span class="badge">信心 {{ result.confidence }}/100</span>
           <span class="badge">{{ result.scope }}</span>
           <span class="badge">数据截至 {{ result.as_of }}</span>
+          <span v-if="result.cached" class="badge">同快照缓存</span>
+          <span v-if="result.snapshot_digest" class="badge mono" title="报告生成时的面板快照指纹">
+            面板 {{ result.snapshot_digest }}
+          </span>
+          <span
+            v-if="result.report.number_audit"
+            class="badge"
+            :class="result.report.number_audit.ok ? 'up' : 'down'"
+            :title="result.report.number_audit.note"
+          >
+            数字核对 {{ Math.round(result.report.number_audit.ratio * 100) }}%
+          </span>
           <span class="badge mono">#{{ result.id }}</span>
+          <button class="btn ghost" :disabled="watchLoading" @click="reviewWatch">
+            {{ watchLoading ? '判定中…' : '判定观察信号' }}
+          </button>
+          <span v-if="watchError" class="sub-meta" style="margin: 0; color: var(--down, #dc2626)">
+            {{ watchError }}
+          </span>
+          <span v-if="watchReview" class="sub-meta" style="margin: 0">
+            观察信号：{{ watchReview.status }}
+            <template v-if="watchReview.evaluated_as_of">｜判定日 {{ watchReview.evaluated_as_of }}</template>
+          </span>
         </div>
         <div class="sub-meta" style="margin: 6px 0 0">
           主题：{{ result.topic }}｜模型 {{ result.model }}｜{{ fmtTime(result.created_at) }}
@@ -335,7 +529,45 @@ onMounted(() => {
         </div>
       </div>
 
+      <div v-if="previousSameTopic" class="topic-diff">
+        <div class="topic-diff-title">
+          与上次同主题 #{{ previousSameTopic.id }} 对比
+          <span v-if="!topicDiff.length" class="sub-meta" style="margin: 0">无关键变化</span>
+        </div>
+        <div v-for="row in topicDiff" :key="row.label" class="topic-diff-row">
+          <span class="topic-diff-label">{{ row.label }}</span>
+          <span>{{ row.before }}</span>
+          <span class="topic-diff-arrow">→</span>
+          <span>{{ row.after }}</span>
+        </div>
+      </div>
+
       <div class="markdown topic-markdown" v-html="render(result.markdown)"></div>
+
+      <div v-if="watchReview" ref="watchHead" class="topic-watch-review">
+        <div class="topic-watch-head">
+          <strong>观察信号判定</strong>
+          <span class="sub-meta" style="margin: 0">
+            {{ watchReview.evaluated_as_of ? `判定日 ${watchReview.evaluated_as_of}` : '待下一交易日' }}
+          </span>
+        </div>
+        <div v-for="(signal, index) in watchReview.signals" :key="index" class="topic-watch-row">
+          <span class="topic-watch-status" :class="String(signal.status).includes('兑现') || String(signal.status).includes('触发') ? 'up' : String(signal.status).includes('落空') || String(signal.status).includes('未') ? 'down' : 'flat'">
+            {{ signal.status }}
+          </span>
+          <span>{{ signal.signal }}</span>
+          <span v-if="signal.actual !== null && signal.actual !== undefined" class="sub-meta" style="margin: 0">
+            实际 {{ signal.actual }}
+          </span>
+        </div>
+        <div v-if="!watchReview.signals.length" class="sub-meta" style="margin: 0">
+          {{ watchReview.status }}：当前没有可判定的结构化信号，或还没有下一交易日。
+        </div>
+        <div v-if="watchReview.accuracy.total" class="sub-meta" style="margin: 6px 0 0">
+          预测命中 {{ watchReview.accuracy.hits }} / {{ watchReview.accuracy.total }}
+          <template v-if="watchReview.accuracy.rate !== null">（{{ watchReview.accuracy.rate }}%）</template>
+        </div>
+      </div>
 
       <div class="topic-snapshot">
         <div class="topic-snapshot-head">
@@ -612,7 +844,68 @@ onMounted(() => {
     </div>
 
     <div v-if="!result && !loading && !reports.length" class="loading" style="margin-top: 12px">
-      输入一个主题，或点一个示例标签，让模型基于本地面板数据写一份备忘。
+      输入一个主题，或从「预设问题」下拉框选择，让模型基于本地面板数据写一份备忘。
     </div>
   </section>
 </template>
+
+<style scoped>
+.topic-preset-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.topic-watch-review {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+.topic-watch-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.topic-watch-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-soft);
+  font-size: 12px;
+}
+.topic-watch-row:last-child { border-bottom: 0; }
+.topic-watch-status {
+  justify-self: start;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.topic-watch-status.up { color: var(--up, #16a34a); border-color: currentColor; }
+.topic-watch-status.down { color: var(--down, #dc2626); border-color: currentColor; }
+.topic-watch-status.flat { color: var(--muted); }
+.topic-diff {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  font-size: 12px;
+}
+.topic-diff-title { display: flex; gap: 10px; align-items: baseline; color: var(--muted); margin-bottom: 4px; }
+.topic-diff-row {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) 20px minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 0;
+}
+.topic-diff-label { color: var(--muted); }
+.topic-diff-arrow { color: var(--muted); text-align: center; }
+</style>

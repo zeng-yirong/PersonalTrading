@@ -3046,7 +3046,7 @@ details.note summary {
 .qs-input {
   width: 100%;
   margin: 0;
-  padding: 10px 104px 10px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-soft);

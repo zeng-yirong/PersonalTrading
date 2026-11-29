@@ -44,6 +44,7 @@ export interface QuestionGroup {
 /** 左侧导航分区。选股与回测合并为「策略回测」，模拟持仓独立（2026-11-27）。 */
 export type SectionKey =
   | 'market'
+  | 'daily'
   | 'watchlist'
   | 'universe'
   | 'strategy'
@@ -365,6 +366,142 @@ export interface ResearchResponse {
   }
 }
 
+export interface QuickLevel {
+  price: number
+  label: string
+  distance_pct: number
+  strength: string
+}
+
+export interface QuickScenarioItem {
+  label: string
+  probability: number
+  trigger: string
+  target: string
+  invalidation: string
+}
+
+export interface QuickScenarioBlock {
+  horizon: string
+  definition: string
+  probabilities: { up: number; flat: number; down: number }
+  scenarios: { up: QuickScenarioItem; flat: QuickScenarioItem; down: QuickScenarioItem }
+  dominant: 'up' | 'flat' | 'down'
+  summary: string
+}
+
+export interface QuickSignal {
+  kind: string
+  text: string
+  direction: 'up' | 'down' | 'flat'
+}
+
+export interface QuickTimeframe {
+  label: string
+  trend: string
+  close: number | null
+  ma20: number | null
+  slope_pct: number | null
+}
+
+export interface QuickAnomaly {
+  kind: string
+  label: string
+  detail: string
+  severity: string
+}
+
+export interface QuickRelative {
+  stock_ret20: number | null
+  stock_ret60: number | null
+  index_ret20: number | null
+  index_ret60: number | null
+  excess_20d: number | null
+  excess_60d: number | null
+  industry: string | null
+  industry_ret20: number | null
+  industry_excess_20d: number | null
+  label: string
+}
+
+export interface QuickDiagnosis {
+  symbol: string
+  name: string
+  industry: string | null
+  as_of: string
+  close: number
+  pct_chg: number | null
+  stage: {
+    key: string
+    label: string
+    bias: number
+    rank: number
+    confidence: number
+    summary: string
+    evidence: string[]
+  }
+  one_liner: string
+  levels: {
+    supports: QuickLevel[]
+    resistances: QuickLevel[]
+    nearest_support: QuickLevel | null
+    nearest_resistance: QuickLevel | null
+    atr: number | null
+    atr_pct: number | null
+  }
+  scenarios: { t5: QuickScenarioBlock; t20: QuickScenarioBlock }
+  signals: QuickSignal[]
+  timeframes: QuickTimeframe[]
+  resonance: string
+  resonance_score: number
+  anomalies: QuickAnomaly[]
+  relative_strength: QuickRelative
+  basic: Record<string, number | null>
+  flow: Record<string, number | null>
+  data_gaps: string[]
+  engine_version: string
+  direction_score: number
+  forecast_ids?: Record<string, number>
+}
+
+export interface QuickScanRow {
+  symbol: string
+  name: string
+  as_of: string
+  close: number
+  stage: string
+  stage_label: string
+  stage_confidence: number
+  stage_rank: number
+  direction_score: number
+  prob_up: number
+  prob_flat: number
+  prob_down: number
+  nearest_support: QuickLevel | null
+  nearest_resistance: QuickLevel | null
+  excess_20d: number | null
+  resonance: string
+  anomalies: string[]
+  one_liner: string
+}
+
+export interface QuickScanResult {
+  count: number
+  as_of: string | null
+  rows: QuickScanRow[]
+  errors: { symbol: string; error: string }[]
+}
+
+export interface QuickReviewStats {
+  total: number
+  reviewed: number
+  pending: number
+  accuracy: number | null
+  brier: number | null
+  by_stage: { stage: string; n: number; accuracy: number | null; brier: number | null }[]
+  note: string
+}
+
 export interface Meta {
   app: string
   version: string
@@ -390,6 +527,39 @@ export interface AgentUsage {
   calls: number
 }
 
+export interface AgentEvidence {
+  label: string
+  value: string
+  source: string
+  as_of: string
+}
+
+export interface AgentCalibrationBin {
+  bucket: string
+  n: number
+  avg_confidence: number
+  hit_rate: number
+  brier: number
+}
+
+export interface AgentCalibrationRole {
+  role: string
+  label: string
+  n: number
+  avg_confidence: number
+  hit_rate: number
+  brier: number
+  reliable: boolean
+  bins: AgentCalibrationBin[]
+}
+
+export interface AgentCalibration {
+  days: number
+  min_sample: number
+  roles: AgentCalibrationRole[]
+  note: string
+}
+
 export interface AgentEvent {
   type: AgentEventType
   node?: string
@@ -400,6 +570,8 @@ export interface AgentEvent {
   report?: string
   usage?: AgentUsage
   duration_ms?: number
+  tokens?: number
+  calls?: number
   run_id?: number | null
   symbol?: string
   name?: string
@@ -410,7 +582,11 @@ export interface AgentEvent {
   skill_version?: string
   verdict?: Record<string, any> | null
   proposal?: Record<string, any> | null
+  plan?: Record<string, any> | null
   consensus?: Record<string, any> | null
+  evidence?: AgentEvidence[]
+  memory?: Array<Record<string, any>>
+  experience?: Array<Record<string, any>>
   errors?: string[]
 }
 
@@ -419,6 +595,9 @@ export interface AgentNodeState {
   label: string
   status: 'running' | 'ok' | 'error'
   message?: string
+  durationMs?: number
+  tokens?: number
+  calls?: number
 }
 
 export interface AgentRunSummary {
@@ -435,6 +614,14 @@ export interface AgentRunSummary {
   verdict: Record<string, any> | null
   error: string | null
   report?: string | null
+  skill_version?: string | null
+  context?: Record<string, any> | null
+  messages?: Array<Record<string, any>>
+  plan?: Record<string, any> | null
+  proposal?: Record<string, any> | null
+  consensus?: Record<string, any> | null
+  evidence?: AgentEvidence[]
+  as_of?: string | null
 }
 
 export interface ScreenField {
@@ -550,6 +737,8 @@ export interface ScreenResult {
   columns: string[]
   rows: Array<Record<string, any>>
   query?: ScreenQueryPayload
+  gate?: OverallGate
+  executable?: boolean
 }
 
 export interface BacktestDefaults {
@@ -885,18 +1074,40 @@ export interface TopicSection {
   body: string
 }
 
+export interface TopicKeyPoint {
+  claim: string
+  evidence: string
+  source: string
+}
+
+export interface TopicWatching {
+  kind: 'prediction' | 'trigger' | 'legacy'
+  metric?: string
+  op?: string
+  value?: number | null
+  text: string
+}
+
+export interface TopicNumberAudit {
+  ok: boolean
+  ratio: number
+  threshold: number
+  note: string
+}
+
 export interface TopicReportBody {
   title: string
   scope: string
   verdict: string
   confidence: number
   summary: string
-  key_points: string[]
+  key_points: Array<string | TopicKeyPoint>
   drivers: string[]
   risks: string[]
-  watching: string[]
+  watching: Array<string | TopicWatching>
   data_gaps: string[]
   sections: TopicSection[]
+  number_audit?: TopicNumberAudit
 }
 
 export interface TopicUsage {
@@ -927,6 +1138,12 @@ export interface TopicReportDetail {
   usage?: TopicUsage
   context_summary?: TopicSummary
   data_gaps?: string[]
+  snapshot?: TopicContext
+  snapshot_digest?: string
+  number_audit?: TopicNumberAudit
+  skill_version?: string
+  source_run_id?: number | null
+  cached?: boolean
 }
 
 /** The freshly generated report: the detail fields plus generation metadata. */
@@ -934,6 +1151,119 @@ export interface TopicReport extends TopicReportDetail {
   usage: TopicUsage
   context_summary: TopicSummary
   data_gaps: string[]
+  cached?: boolean
+}
+
+export interface TopicWatchReview {
+  report_id: number
+  as_of: string
+  evaluated_as_of: string | null
+  status: string
+  signals: Array<Record<string, any>>
+  accuracy: { hits: number; total: number; rate: number | null }
+}
+
+export interface OverallGate {
+  id?: number
+  as_of: string
+  status: 'open' | 'selective' | 'closed'
+  score: number
+  components?: Record<string, number>
+  reasons: string[]
+  allowed: Array<{ kind: string; key: string; id: string; rating?: string; score?: number }>
+  position_cap_pct: number
+  expires_at: string
+  stale: boolean
+}
+
+export interface OverallTheme {
+  id: string
+  kind: string
+  name: string
+  score: number
+  rating: string
+  stage?: string
+  now?: string
+  why?: string
+  entry?: string
+  avoid?: string
+  evidence?: Array<Record<string, string>>
+  [key: string]: any
+}
+
+export interface OverallScan {
+  as_of: string
+  market: Record<string, any>
+  sentiment: Record<string, any>
+  styles: OverallTheme[]
+  industries: OverallTheme[]
+  data_dates: Record<string, string | null>
+  data_gaps: string[]
+  gate?: OverallGate
+}
+
+export interface OverallAgent {
+  role: string
+  label: string
+  status: 'ok' | 'failed'
+  stance?: string | null
+  confidence?: number | null
+  summary: string
+  theme_count: number
+  error?: string
+}
+
+export interface OverallSummarySection {
+  role: string
+  label: string
+  stance: string
+  confidence?: number | null
+  stage?: string
+  rating?: string
+  qualitative?: string
+  text: string
+}
+
+export interface OverallSummaryOverall {
+  stage: string
+  qualitative: string
+  rating: string
+}
+
+export interface OverallReport {
+  id: number
+  as_of: string
+  model: string
+  schema_version?: string
+  industry_basis?: string
+  regime: { label: string; score: number; summary: string; drivers: string[]; risks: string[] }
+  themes: OverallTheme[]
+  agents?: OverallAgent[]
+  summary_overall?: OverallSummaryOverall
+  summary_sections?: OverallSummarySection[]
+  buy: Array<{ theme_id: string; priority: number; conditions: string; position_range: string }>
+  avoid: Array<{ theme_id: string; reason: string; trigger: string }>
+  styles: OverallTheme[]
+  scenarios: Record<string, { probability: number; path: string; triggers: string[] }>
+  watching: Array<Record<string, any>>
+  data_gaps: string[]
+  gate: OverallGate
+  markdown: string
+  snapshot?: OverallScan
+  snapshot_digest?: string
+  number_audit?: { ok: boolean; ratio: number; threshold: number }
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; calls: number }
+  created_at?: string
+  cached?: boolean
+}
+
+export interface OverallReportSummary {
+  id: number
+  as_of: string
+  regime: string
+  created_at: string
+  prompt_tokens: number
+  completion_tokens: number
 }
 
 export interface TopicSentimentPoint {
@@ -1021,6 +1351,120 @@ export interface TopicToday {
   sentiment?: TopicSentiment | null
   history?: TopicTodayHistoryItem[]
   review?: DailyReviewPayload
+}
+
+export interface DailyState {
+  state: string
+  text: string
+}
+
+export interface DailySentimentPoint {
+  date: string
+  score: number
+  up_ratio?: number
+  limit_up?: number
+  limit_down?: number
+}
+
+export interface DailySentiment {
+  as_of?: string | null
+  score?: number | null
+  stage?: string
+  change?: number | null
+  change_5d?: number | null
+  percentile?: number | null
+  points: DailySentimentPoint[]
+}
+
+export interface DailySectorRow {
+  name: string
+  pct?: number | null
+  note?: string
+}
+
+export interface DailySectors {
+  leaders: DailySectorRow[]
+  laggards: DailySectorRow[]
+  rotation?: string
+  diffusion?: string
+  continuity?: string
+}
+
+export interface DailyAction {
+  position_range: string
+  buy: string[]
+  sell: string[]
+  avoid: string[]
+}
+
+export interface DailyWatching {
+  kind: 'prediction' | 'trigger'
+  metric: string
+  op: string
+  value: number
+  text: string
+}
+
+export interface DailyAgent {
+  role: string
+  label: string
+  status: 'ok' | 'failed'
+  state?: string | null
+  summary: string
+  error?: string
+}
+
+export interface DailyYesterdayReview {
+  as_of: string | null
+  evaluated_as_of: string | null
+  signals: Array<{
+    kind: string
+    signal: string
+    status: string
+    actual?: number | null
+  }>
+  status: string
+  accuracy: {
+    hits: number
+    total: number
+    rate: number | null
+    triggered?: number
+    trigger_total?: number
+  }
+}
+
+export interface DailyReport {
+  id: number
+  as_of: string
+  title: string
+  today_summary: string
+  market_state: DailyState
+  sentiment_state: DailyState
+  style_state: DailyState
+  sectors: DailySectors
+  action: DailyAction
+  watching: DailyWatching[]
+  risks?: string[]
+  data_gaps?: string[]
+  agents?: DailyAgent[]
+  yesterday_review: DailyYesterdayReview
+  snapshot_digest?: string
+  number_audit?: { ok: boolean; ratio: number }
+  model?: string
+  schema_version?: string
+  fallback?: boolean
+  cached?: boolean
+  created_at?: string
+  snapshot?: { sentiment?: DailySentiment }
+  usage?: { total_tokens: number }
+}
+
+export interface DailyToday {
+  as_of: string | null
+  report: DailyReport | null
+  sentiment?: DailySentiment | null
+  history: TopicReportSummary[]
+  yesterday_review: DailyYesterdayReview
 }
 
 export interface TopicReportSummary {
