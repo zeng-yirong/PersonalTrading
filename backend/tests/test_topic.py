@@ -7,6 +7,7 @@ panel's data gaps.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timedelta
 
 import pytest
@@ -160,6 +161,15 @@ def test_match_topic_on_market_question_matches_nothing():
     assert matched["industries"] == []
 
 
+def test_match_topic_expands_common_aliases():
+    matched = context.match_topic(
+        "AI 算力这条线还有多久", ["计算机", "通信", "电子", "银行"], ["算力概念"]
+    )
+    assert "计算机" in matched["industries"]
+    assert "通信" in matched["industries"]
+    assert "算力概念" in matched["concepts"]
+
+
 # --------------------------------------------------------------------- context
 def test_context_numbers(panel):
     payload = context.build("白酒行业还能拿吗")
@@ -291,6 +301,65 @@ def test_research_renders_and_persists(panel, monkeypatch):
     assert listed[0]["id"] == report["id"]
     detail = service.detail(report["id"])
     assert detail["report"]["title"] == "白酒抗跌但缩圈"
+    # The exact snapshot that produced the report is persisted, not recomputed.
+    assert detail["snapshot"]["as_of"] == panel[-1].isoformat()
+    assert detail["snapshot"]["matched"]["industries"] == ["白酒"]
+    assert detail["snapshot_digest"]
+    assert detail["report"]["number_audit"]["threshold"] == pytest.approx(0.55)
+
+
+def test_structured_watching_is_preserved_for_review():
+    report = service._normalise(
+        {
+            "title": "情绪观察",
+            "summary": "一段足够长的摘要，包含数字 1 和 2。",
+            "verdict": "中性",
+            "confidence": 50,
+            "watching": [
+                {
+                    "kind": "prediction",
+                    "metric": "score",
+                    "op": ">=",
+                    "value": 50,
+                    "text": "情绪分回到 50 以上",
+                }
+            ],
+            "sections": [{"heading": "a", "body": "1"}, {"heading": "b", "body": "2"}],
+        }
+    )
+    assert report["watching"][0]["kind"] == "prediction"
+    assert report["watching"][0]["metric"] == "score"
+
+
+def test_review_watching_judges_the_next_trading_day(panel):
+    report = {
+        "topic": "测试观察",
+        "title": "测试",
+        "scope": "大盘",
+        "verdict": "中性",
+        "confidence": 50,
+        "model": "fake",
+        "as_of": panel[-2].isoformat(),
+        "report": {
+            "watching": [
+                {
+                    "kind": "prediction",
+                    "metric": "score",
+                    "op": ">=",
+                    "value": 0,
+                    "text": "情绪分不低于 0",
+                }
+            ]
+        },
+        "markdown": "",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+    }
+    report_id = service.store.save(report)
+    reviewed = service.review_watching(report_id)
+    assert reviewed["status"] == "已判定"
+    assert reviewed["signals"][0]["kind"] == "prediction"
+    assert reviewed["signals"][0]["status"] == "兑现"
 
 
 def test_research_retries_once_on_a_hollow_reply(panel, monkeypatch):
@@ -316,6 +385,27 @@ def test_research_gives_up_after_two_hollow_replies(panel, monkeypatch):
 def test_research_rejects_a_short_topic(panel):
     with pytest.raises(TopicError, match="太短"):
         service.run_sync("白")
+
+
+def test_research_reuses_the_same_topic_and_snapshot(panel, monkeypatch):
+    monkeypatch.setattr(service, "_client", lambda model="": FakeClient(GOOD_REPLY))
+    first = service.run_sync("白酒")
+    second = service.run_sync("白酒")
+    assert second["cached"] is True
+    assert second["id"] == first["id"]
+
+
+def test_stream_research_emits_stages_and_done(panel, monkeypatch):
+    monkeypatch.setattr(service, "_client", lambda model="": FakeClient(GOOD_REPLY))
+
+    async def collect():
+        return [event async for event in service.stream_research("白酒")]
+
+    events = asyncio.run(collect())
+    assert any(event.get("type") == "stage" for event in events)
+    done = next(event for event in events if event.get("type") == "done")
+    assert done["result"]["id"] >= 1
+    assert any(event.get("stage") == "snapshot" for event in events)
 
 
 # ----------------------------------------------------------------- http layer

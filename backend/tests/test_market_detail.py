@@ -288,3 +288,17 @@ def test_index_http_contract(panel):
     assert client.get("/api/index/000300.SH/detail").status_code == 200
     assert client.get("/api/index/000300.SH/history?range=1y&period=week").status_code == 200
     assert client.get("/api/index/999999.SH/detail").status_code == 404
+
+
+def test_quick_note_panel_supplement_reads_growth_and_valuation(panel):
+    from app.services.research import _panel_fundamentals
+
+    data = _panel_fundamentals("600519")
+    assert data["revenue_yoy"] == pytest.approx(9.0)
+    assert data["profit_yoy"] == pytest.approx(12.0)
+    assert data["roe"] == pytest.approx(30.0)
+    assert data["dv_ttm"] == pytest.approx(1.5)
+    assert data["turnover_rate"] == pytest.approx(0.3)
+    assert data["pe_ttm"] == pytest.approx(25.0)
+    # The fixture has no cash-flow table; the helper must degrade, not raise.
+    assert "operating_cashflow" not in data

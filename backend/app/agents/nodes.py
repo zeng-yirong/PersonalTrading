@@ -26,6 +26,165 @@ def _merge_dict(left: dict[str, Any] | None, right: dict[str, Any] | None) -> di
     return merged
 
 
+TRADER_FIELDS = (
+    "action",
+    "position_pct",
+    "conviction",
+    "target_price",
+    "stop_price",
+    "risk_budget_pct",
+    "price_scenarios",
+    "rationale",
+    "entry_zone",
+    "stop_condition",
+    "horizon",
+    "what_would_change_my_mind",
+)
+
+RISK_MANAGER_FIELDS = (
+    "decision",
+    "final_position_pct",
+    "rationale",
+    "adjustments",
+    "monitor",
+    "confidence",
+    "position_advice",
+)
+RESEARCH_MANAGER_FIELDS = (
+    "verdict",
+    "leaning_score",
+    "winner",
+    "reasoning",
+    "key_disagreements",
+    "confidence",
+)
+POSITION_STATES = ("empty", "light", "heavy")
+
+
+def normalise_trader(payload: dict[str, Any]) -> dict[str, Any]:
+    """Flatten a trader reply that wrapped its decision in ``{"decision": {...}}``.
+
+    deepseek-flash occasionally returns ``{"type": "json_object", "decision":
+    {...}}`` even though the prompt asks for a flat object.  The nested fields
+    are valid, so unwrap them instead of letting ``sanitize`` see an empty
+    proposal and report "数据不足".
+    """
+    if not isinstance(payload, dict):
+        return {}
+    nested = payload.get("decision")
+    if isinstance(nested, dict):
+        merged = {key: value for key, value in payload.items() if key != "decision"}
+        merged.update(nested)
+        return merged
+    return payload
+
+
+def _price_scenarios_problems(payload: dict[str, Any]) -> list[str]:
+    scenarios = payload.get("price_scenarios")
+    if not isinstance(scenarios, dict):
+        return ["price_scenarios"]
+    problems: list[str] = []
+    for key in ("bear", "base", "bull"):
+        item = scenarios.get(key)
+        if not isinstance(item, dict):
+            problems.append(f"price_scenarios.{key}")
+            continue
+        if item.get("target") in (None, ""):
+            problems.append(f"price_scenarios.{key}.target")
+        if not str(item.get("condition") or "").strip():
+            problems.append(f"price_scenarios.{key}.condition")
+    return problems
+
+
+async def _checked_trader_json(
+    client: ChatClient,
+    system: str,
+    user: str,
+    *,
+    max_tokens: int,
+) -> dict[str, Any]:
+    """Parse the trader reply, unwrap the common ``decision`` wrapper, and ask once if fields are missing."""
+    payload = normalise_trader(
+        await client.complete_json(system, user, max_tokens=max_tokens)
+    )
+    problems = [
+        field for field in TRADER_FIELDS
+        if payload.get(field) in (None, "")
+    ] + _price_scenarios_problems(payload)
+    if problems:
+        corrective = (
+            f"你上一次的输出缺少或无效字段：{', '.join(problems)}。\n"
+            "请只输出一个**扁平** JSON 对象，顶层直接是 action / position_pct / "
+            "conviction / target_price / stop_price / risk_budget_pct / price_scenarios 等字段，"
+            "不要包在 decision 里。price_scenarios 必须同时包含 bear / base / bull，"
+            "每个都要有 target 与 condition。\n"
+            f"必须且只能包含：{', '.join(TRADER_FIELDS)}。\n"
+            "不要解释、不要输出思考过程、不要使用英文推理。"
+        )
+        payload = normalise_trader(
+            await client.complete_json(
+                system
+                + "\n\n【格式要求】输出扁平 JSON，决策字段放在顶层，不要嵌套 decision；"
+                "price_scenarios 按 bear/base/bull 三段完整输出。",
+                f"{user}\n\n{corrective}",
+                max_tokens=max_tokens,
+            )
+        )
+    return payload
+
+
+def _position_advice_problems(payload: dict[str, Any]) -> list[str]:
+    advice = payload.get("position_advice")
+    if not isinstance(advice, dict):
+        return ["position_advice"]
+    problems: list[str] = []
+    for state in POSITION_STATES:
+        item = advice.get(state)
+        if not isinstance(item, dict):
+            problems.append(f"position_advice.{state}")
+            continue
+        for field in ("action", "target_position_pct", "advice"):
+            if item.get(field) in (None, ""):
+                problems.append(f"position_advice.{state}.{field}")
+    return problems
+
+
+async def _checked_risk_manager_json(
+    client: ChatClient,
+    system: str,
+    user: str,
+    *,
+    max_tokens: int,
+) -> tuple[dict[str, Any], list[str]]:
+    payload = await client.complete_json(system, user, max_tokens=max_tokens)
+    problems = [
+        field
+        for field in RISK_MANAGER_FIELDS
+        if field != "position_advice" and payload.get(field) in (None, "")
+    ]
+    problems += _position_advice_problems(payload)
+    if problems:
+        corrective = (
+            f"你上一次的输出缺少或无效字段：{', '.join(problems)}。\n"
+            "请只输出一个 JSON 对象，必须包含 decision / final_position_pct / rationale / "
+            "adjustments / monitor / confidence / position_advice；position_advice 必须同时包含 "
+            "empty / light / heavy，每个状态都要有 action / target_position_pct / advice。\n"
+            "不要解释、不要输出思考过程。"
+        )
+        payload = await client.complete_json(
+            system + "\n\n【格式要求】position_advice 必须按空仓/轻仓/重仓三段完整输出。",
+            f"{user}\n\n{corrective}",
+            max_tokens=max_tokens,
+        )
+        problems = [
+            field
+            for field in RISK_MANAGER_FIELDS
+            if field != "position_advice" and payload.get(field) in (None, "")
+        ]
+        problems += _position_advice_problems(payload)
+    return payload, problems
+
+
 async def _checked_json(
     client: ChatClient,
     system: str,
@@ -74,7 +233,10 @@ class AgentState(TypedDict, total=False):
 def _context_text(ctx: dict[str, Any], extra: str) -> str:
     head = ctxmod.render_profile(ctx)
     market = ctxmod.render_market(ctx, ctx["price"].get("return_20d"))
-    return f"{head}\n\n{extra}\n\n{market}\n\n以上全部为截止 {ctx['as_of']} 的本地数据。"
+    return (
+        f"{head}\n\n{extra}\n\n{ctxmod.render_technique(ctx)}\n\n{market}\n\n"
+        f"以上全部为截止 {ctx['as_of']} 的本地数据。"
+    )
 
 
 def _analyses_text(state: AgentState) -> str:
@@ -138,12 +300,14 @@ def _make_debater(client: ChatClient, role: str, system: str):
         )
         user = (
             f"{ctxmod.render_profile(ctx)}\n\n"
-            f"【四位分析师的结构化结论】\n{_analyses_text(state)}\n\n"
+            f"【七位分析师的结构化结论】\n{_analyses_text(state)}\n\n"
             f"【关键数据】\n{ctxmod.render_technical(ctx)}\n{ctxmod.render_fundamental(ctx)}\n"
             f"{ctxmod.render_flow(ctx)}\n{ctxmod.render_sentiment(ctx)}\n\n"
+            f"{ctxmod.render_technique(ctx)}\n\n"
             f"{ctxmod.render_market(ctx, ctx['price'].get('return_20d'))}\n\n"
             f"{prior}"
         )
+        required = ("thesis", "evidence", "rebuttals", "invalidation", "conviction")
         try:
             # Debaters write long evidence + rebuttal lists; a small budget
             # truncates the JSON mid-string and the whole reply is unusable.
@@ -151,11 +315,26 @@ def _make_debater(client: ChatClient, role: str, system: str):
                 client,
                 system,
                 user,
-                ("thesis", "evidence", "rebuttals", "invalidation", "conviction"),
+                required,
                 max_tokens=3400,
             )
-        except LLMError as exc:
-            return {"errors": [f"{role}: {exc}"]}
+        except LLMError as first_exc:
+            # The model occasionally writes its reasoning in Chinese instead of
+            # JSON.  complete_json already tries one repair; retry once with a
+            # stricter instruction so the debate keeps its original round
+            # number instead of leaving a hole that the router has to fill.
+            try:
+                payload = await _checked_json(
+                    client,
+                    system,
+                    f"{user}\n\n上一次输出不是合法 JSON（{str(first_exc)[:160]}）。"
+                    "请只输出一个 JSON 对象，必须包含 thesis / evidence / rebuttals / "
+                    "invalidation / conviction；不要解释、不要输出思考过程。",
+                    required,
+                    max_tokens=3400,
+                )
+            except LLMError as exc:
+                return {"errors": [f"{role}: {exc}"]}
         debate.append({"role": role, "round": round_no, "payload": payload})
         return {"debate": debate}
 
@@ -182,9 +361,24 @@ def _make_manager(client: ChatClient):
             f"【多空辩论全文】\n{_debate_text(state, limit=99)}"
         )
         try:
-            payload = await client.complete_json(prompts.SYSTEM_RESEARCH_MANAGER, user)
+            payload = await _checked_json(
+                client,
+                prompts.SYSTEM_RESEARCH_MANAGER,
+                user,
+                RESEARCH_MANAGER_FIELDS,
+                max_tokens=1600,
+            )
         except LLMError as exc:
             return {"errors": [f"research_manager: {exc}"]}
+        missing = [
+            field for field in RESEARCH_MANAGER_FIELDS
+            if payload.get(field) in (None, "")
+        ]
+        if missing:
+            return {
+                "consensus": payload,
+                "errors": [f"research_manager: 缺少字段 {', '.join(missing)}"],
+            }
         return {"consensus": payload}
 
     return node
@@ -197,6 +391,7 @@ def _make_trader(client: ChatClient):
         user = (
             f"{ctxmod.render_profile(ctx)}\n\n"
             f"【技术面】\n{ctxmod.render_technical(ctx)}\n\n"
+            f"【技术快诊】\n{ctxmod.render_technique(ctx)}\n\n"
             f"【估值】\n{ctxmod.render_fundamental(ctx)}\n\n"
             f"【研究主管综合判断】\n"
             f"结论={consensus.get('verdict')} 倾向分={consensus.get('leaning_score')} "
@@ -211,11 +406,23 @@ def _make_trader(client: ChatClient):
         if lessons:
             user = f"{user}\n\n{lessons}"
         try:
-            payload = await client.complete_json(
-                prompts.SYSTEM_TRADER + skills.prompt_suffix("trader"), user, max_tokens=1800
+            payload = await _checked_trader_json(
+                client,
+                prompts.SYSTEM_TRADER + skills.prompt_suffix("trader"),
+                user,
+                max_tokens=2200,
             )
         except LLMError as exc:
             return {"errors": [f"trader: {exc}"]}
+        missing = [
+            field for field in TRADER_FIELDS
+            if payload.get(field) in (None, "")
+        ] + _price_scenarios_problems(payload)
+        if missing:
+            return {
+                "proposal": payload,
+                "errors": [f"trader: 缺少/无效字段 {', '.join(missing)}"],
+            }
         return {"proposal": payload}
 
     return node
@@ -232,12 +439,13 @@ def _make_risk(client: ChatClient):
             f"{ctxmod.render_profile(ctx)}\n\n"
             f"【交易员草案】动作={proposal.get('action')} "
             f"仓位={proposal.get('position_pct')}% 信心={proposal.get('conviction')}\n"
+            f"目标价={proposal.get('target_price')} 止损价={proposal.get('stop_price')}\n"
             f"理由={proposal.get('rationale')}\n"
             f"入场={proposal.get('entry_zone')} 失效条件={proposal.get('stop_condition')}\n"
             f"周期={proposal.get('horizon')} 改变信号={proposal.get('what_would_change_my_mind')}\n\n"
             f"【研究主管】{consensus.get('verdict')} / 倾向分 {consensus.get('leaning_score')}\n\n"
             f"【风险相关数据】\n{ctxmod.render_technical(ctx)}\n{ctxmod.render_flow(ctx)}\n"
-            f"{ctxmod.render_sentiment(ctx)}"
+            f"{ctxmod.render_sentiment(ctx)}\n\n{ctxmod.render_technique(ctx)}"
         )
 
         async def review(persona: str) -> dict[str, Any]:
@@ -274,7 +482,10 @@ def _make_risk_manager(client: ChatClient):
         user = (
             f"{ctxmod.render_profile(ctx)}\n\n"
             f"【交易员草案】{proposal.get('action')} / 仓位 {proposal.get('position_pct')}% / "
-            f"信心 {proposal.get('conviction')}\n\n"
+            f"信心 {proposal.get('conviction')} / 目标价 {proposal.get('target_price')} / "
+            f"止损价 {proposal.get('stop_price')}\n\n"
+            f"【关键数据】\n{ctxmod.render_technical(ctx)}\n{ctxmod.render_flow(ctx)}\n"
+            f"{ctxmod.render_technique(ctx)}\n\n"
             f"【三位风控委员意见】\n{review_text or '（无）'}"
         )
         recalled = memory_mod.render(ctx.get("memory") or [])
@@ -284,13 +495,21 @@ def _make_risk_manager(client: ChatClient):
         if lessons:
             user = f"{user}\n\n{lessons}"
         try:
-            payload = await client.complete_json(
-                prompts.SYSTEM_RISK_MANAGER + skills.prompt_suffix("risk_manager"), user
+            payload, problems = await _checked_risk_manager_json(
+                client,
+                prompts.SYSTEM_RISK_MANAGER + skills.prompt_suffix("risk_manager"),
+                user,
+                max_tokens=2000,
             )
         except LLMError as exc:
             return {
                 "errors": [f"risk_manager: {exc}"],
                 "verdict": {"decision": "无法评估", "error": str(exc)},
+            }
+        if problems:
+            return {
+                "verdict": payload,
+                "errors": [f"risk_manager: 缺少/无效字段 {', '.join(problems)}"],
             }
         return {"verdict": payload}
 

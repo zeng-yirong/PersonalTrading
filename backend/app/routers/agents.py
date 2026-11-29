@@ -8,9 +8,11 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
-from app.agents import memory, runner, store as agent_store
+from app.agents import calibration, memory, runner, store as agent_store
 from app.agents.llm import ChatClient
+from app.agents.nodes import normalise_trader
 from app import skills
 from app.config import settings
 from app.data import store as panel_store
@@ -90,6 +92,11 @@ async def analyze_once(
     return final
 
 
+@router.get("/calibration")
+async def role_calibration(days: int = Query(365, ge=30, le=1825)) -> dict:
+    return await run_in_threadpool(calibration.role_calibration, days)
+
+
 @router.get("/runs")
 async def list_runs(
     symbol: Optional[str] = None,
@@ -105,4 +112,31 @@ async def get_run(run_id: int) -> dict:
     item = agent_store.get_run(run_id)
     if not item:
         raise HTTPException(status_code=404, detail="运行记录不存在")
+    context = item.get("context") or {}
+    manager = next(
+        (
+            message.get("payload")
+            for message in item.get("messages") or []
+            if message.get("node") == "research_manager"
+        ),
+        None,
+    )
+    if isinstance(manager, dict):
+        item["consensus"] = manager
+    trader = next(
+        (
+            message.get("payload")
+            for message in item.get("messages") or []
+            if message.get("node") == "trader"
+        ),
+        None,
+    )
+    if isinstance(trader, dict):
+        trader = normalise_trader(trader)
+        item["proposal"] = trader
+        item["plan"] = runner.build_plan(
+            trader, (context.get("price") or {}).get("last_close")
+        )
+    if context:
+        item["evidence"] = runner.build_evidence(context)
     return item

@@ -27,25 +27,121 @@ def _fmt(value: Any, digits: int = 2) -> str:
     return str(value)
 
 
+def _pct(value: Any, digits: int = 2, *, signed: bool = False) -> str:
+    if value is None:
+        return "数据不足"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    sign = "+" if signed and number > 0 else ""
+    return f"{sign}{number:.{digits}f}%"
+
+
+def _first(*values: Any) -> Any:
+    for value in values:
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def _panel_fundamentals(symbol: str) -> dict[str, Any]:
+    """Growth / cash-flow / yield fields that the network snapshot does not carry.
+
+    The quick note deliberately uses the quote API for speed, but ``get_fundamentals``
+    only maps a small subset of the income statement.  The local panel already has
+    the rest, so enrich the prompt instead of asking the model to write
+    "数据不足" for fields we actually own.
+    """
+    try:
+        from app.data import store
+        from app.services.symbols import exchange
+
+        ts_code = f"{symbol}.{exchange(symbol)}"
+        with store.session(read_only=True) as conn:
+            data: dict[str, Any] = {}
+            if store.table_exists(conn, "fina_indicator_vip"):
+                row = conn.execute(
+                    "SELECT end_date, roe, or_yoy, netprofit_yoy, grossprofit_margin, "
+                    "netprofit_margin, debt_to_assets FROM fina_indicator_vip "
+                    "WHERE ts_code = ? ORDER BY end_date DESC LIMIT 1",
+                    [ts_code],
+                ).fetchone()
+                if row:
+                    data.update(
+                        {
+                            "report_period": str(row[0])[:10] if row[0] else None,
+                            "roe": row[1],
+                            "revenue_yoy": row[2],
+                            "profit_yoy": row[3],
+                            "gross_margin": row[4],
+                            "net_margin": row[5],
+                            "debt_ratio": row[6],
+                        }
+                    )
+            if store.table_exists(conn, "cashflow_vip"):
+                row = conn.execute(
+                    "SELECT n_cashflow_act FROM cashflow_vip WHERE ts_code = ? "
+                    "AND report_type = '1' ORDER BY end_date DESC LIMIT 1",
+                    [ts_code],
+                ).fetchone()
+                if row:
+                    data["operating_cashflow"] = row[0]
+            if store.table_exists(conn, "daily_basic"):
+                row = conn.execute(
+                    "SELECT dv_ttm, turnover_rate, pe_ttm, pb FROM daily_basic "
+                    "WHERE symbol = ? ORDER BY trade_date DESC LIMIT 1",
+                    [symbol],
+                ).fetchone()
+                if row:
+                    data.update(
+                        {
+                            "dv_ttm": row[0],
+                            "turnover_rate": row[1],
+                            "pe_ttm": row[2],
+                            "pb": row[3],
+                        }
+                    )
+        return data
+    except Exception:  # noqa: BLE001 - quick mode must still work without the panel
+        return {}
+
+
 def _build_data_block(
     quote: dict[str, Any],
     candles: list[dict[str, Any]],
     indicators: dict[str, Any],
     fundamentals: dict[str, Any],
+    panel: dict[str, Any] | None = None,
 ) -> str:
+    panel = panel or {}
     latest = indicators.get("latest") or {}
     recent = candles[-20:]
-    recent_text = "；".join(
-        f"{item['trade_date']} 收 {_fmt(item['close'])}"
-        for item in recent[:5] + recent[-5:]
-    ) if recent else "数据不足"
+    # Show every bar.  Printing only the first and last five created a fake
+    # "missing 11/7-11/22" data gap in the model's eyes.
+    recent_text = (
+        "；".join(
+            f"{item['trade_date']} 收 {_fmt(item['close'])}"
+            for item in recent
+        )
+        if recent
+        else "数据不足"
+    )
+
+    report_date = _first(panel.get("report_period"), fundamentals.get("report_date"))
+    roe = _first(panel.get("roe"), fundamentals.get("roe"))
+    gross_margin = _first(panel.get("gross_margin"), fundamentals.get("gross_margin"))
+    debt_ratio = _first(panel.get("debt_ratio"), fundamentals.get("debt_ratio"))
+    pe = _first(panel.get("pe_ttm"), fundamentals.get("pe"))
+    pb = _first(panel.get("pb"), fundamentals.get("pb"))
+    turnover = _first(panel.get("turnover_rate"), quote.get("turnover_rate"))
 
     return f"""
 【标的】
 名称：{quote.get('name')}（{quote.get('symbol')}）
 类型：{'ETF 基金' if quote.get('asset_type') == 'etf' else 'A 股'}
 最新价：{_fmt(quote.get('price'))} 元
-涨跌幅：{_fmt(quote.get('pct_chg'))}%
+涨跌幅：{_pct(quote.get('pct_chg'), signed=True)}
 今日开盘/最高/最低：{_fmt(quote.get('open'))} / {_fmt(quote.get('high'))} / {_fmt(quote.get('low'))}
 成交量：{_fmt(quote.get('volume'))} 手
 成交额：{_fmt(quote.get('amount'))} 元
@@ -57,19 +153,25 @@ MACD DIF / DEA / 柱：{_fmt(latest.get('dif'), 4)} / {_fmt(latest.get('dea'), 4
 RSI14：{_fmt(latest.get('rsi14'))}
 BOLL 上/中/下：{_fmt(latest.get('boll_upper'))} / {_fmt(latest.get('boll_mid'))} / {_fmt(latest.get('boll_lower'))}
 
-【近期收盘片段】
+【近期收盘（最近 {len(recent)} 个交易日）】
 {recent_text}
 
 【基本面快照】
-报告期：{fundamentals.get('report_date') or '数据不足'}
-营业收入：{_fmt(fundamentals.get('revenue'))} 元
-归母净利润：{_fmt(fundamentals.get('net_profit'))} 元
-ROE：{_fmt(fundamentals.get('roe'))}%
-毛利率：{_fmt(fundamentals.get('gross_margin'))}%
-资产负债率：{_fmt(fundamentals.get('debt_ratio'))}%
+报告期：{_fmt(report_date)}
+营业收入：{_fmt(fundamentals.get('revenue'), 0)} 元
+归母净利润：{_fmt(fundamentals.get('net_profit'), 0)} 元
+ROE：{_pct(roe)}
+毛利率：{_pct(gross_margin)}
+净利率：{_pct(panel.get('net_margin'))}
+资产负债率：{_pct(debt_ratio)}
 EPS / BPS：{_fmt(fundamentals.get('eps'))} / {_fmt(fundamentals.get('bps'))}
-PE / PB：{_fmt(fundamentals.get('pe'))} / {_fmt(fundamentals.get('pb'))}
-总市值：{_fmt(fundamentals.get('total_mv'))} 元
+PE / PB：{_fmt(pe)} / {_fmt(pb)}
+总市值：{_fmt(fundamentals.get('total_mv'), 0)} 元
+营收同比：{_pct(panel.get('revenue_yoy'), signed=True)}
+净利同比：{_pct(panel.get('profit_yoy'), signed=True)}
+经营现金流：{_fmt(panel.get('operating_cashflow'), 0)} 元
+股息率(TTM)：{_pct(panel.get('dv_ttm'))}
+换手率：{_pct(turnover)}
 """.strip()
 
 
@@ -98,7 +200,8 @@ async def generate_research(symbol: str) -> dict[str, Any]:
     candles = await get_kline(code, "day", 120)
     indicators = compute_all(candles)
     fundamentals = await get_fundamentals(code)
-    data_block = _build_data_block(quote, candles, indicators, fundamentals)
+    panel = _panel_fundamentals(code)
+    data_block = _build_data_block(quote, candles, indicators, fundamentals, panel)
 
     payload = {
         "model": settings.deepseek_model,
@@ -148,5 +251,6 @@ async def generate_research(symbol: str) -> dict[str, Any]:
             "quote": quote,
             "indicators": indicators.get("latest") or {},
             "fundamentals": fundamentals,
+            "panel": panel,
         },
     }

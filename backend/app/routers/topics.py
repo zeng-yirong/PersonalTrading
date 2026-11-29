@@ -6,9 +6,12 @@ check what the report would be based on (and is what the tests pin down).
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -28,11 +31,23 @@ EXAMPLES = (
     "大盘会不会继续跌",
 )
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+def _sse(event: dict[str, Any]) -> str:
+    payload = json.dumps(event, ensure_ascii=False, default=str)
+    return f"event: {event.get('type', 'message')}\ndata: {payload}\n\n"
+
 
 class ResearchModel(BaseModel):
     topic: str
     model: str = ""
     source_run_id: Optional[int] = None
+    force: bool = False
 
 
 class TodayModel(BaseModel):
@@ -92,11 +107,37 @@ async def preview(topic: str = Query(..., min_length=2, max_length=80)) -> dict[
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/research/stream")
+async def research_stream(
+    topic: str = Query(..., min_length=2, max_length=80),
+    model: str = "",
+    source_run_id: Optional[int] = None,
+    force: bool = False,
+) -> StreamingResponse:
+    """SSE: snapshot → memory → model → validate → save → done."""
+
+    async def generate():
+        try:
+            async for event in service.stream_research(
+                topic, model=model, source_run_id=source_run_id, force=force
+            ):
+                yield _sse(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - last line for SSE
+            yield _sse({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
 @router.post("/research")
 async def research(payload: ResearchModel) -> dict[str, Any]:
     try:
         return await service.research(
-            payload.topic, model=payload.model, source_run_id=payload.source_run_id
+            payload.topic,
+            model=payload.model,
+            source_run_id=payload.source_run_id,
+            force=payload.force,
         )
     except TopicError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -108,6 +149,14 @@ async def research(payload: ResearchModel) -> dict[str, Any]:
 async def reports(limit: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
     items = await run_in_threadpool(service.history, limit)
     return {"count": len(items), "reports": items}
+
+
+@router.get("/reports/{report_id}/review")
+async def review_report(report_id: int) -> dict[str, Any]:
+    item = await run_in_threadpool(service.review_watching, report_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"主题报告 {report_id} 不存在")
+    return item
 
 
 @router.get("/reports/{report_id}")

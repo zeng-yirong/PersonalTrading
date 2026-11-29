@@ -10,7 +10,7 @@ import pytest
 from app.agents import prompts
 from app.agents.graph import build_graph
 from app.agents.llm import ChatClient, _extract_json
-from app.agents.runner import build_report
+from app.agents.runner import build_evidence, build_report
 
 
 # ------------------------------------------------------------------ parsing
@@ -90,10 +90,28 @@ class FakeClient:
         if system == prompts.SYSTEM_TRADER or system.startswith(prompts.SYSTEM_TRADER):
             return {"action": "持有", "position_pct": 40, "conviction": 55,
                     "target_price": 1650, "stop_price": "1425 元",
+                    "risk_budget_pct": 2,
+                    "price_scenarios": {
+                        "bear": {"target": 1425, "condition": "跌破 MA20"},
+                        "base": {"target": 1650, "condition": "维持当前趋势"},
+                        "bull": {"target": 1720, "condition": "放量突破前高"},
+                    },
                     "rationale": "r", "entry_zone": "10.0-10.5", "stop_condition": "9.5",
                     "horizon": "4 周", "what_would_change_my_mind": "w"}
         if system.startswith("你是风控负责人"):
-            return {"decision": "批准", "final_position_pct": 30, "rationale": "ok",                    "adjustments": [], "monitor": ["m1"], "confidence": 60}
+            return {
+                "decision": "批准",
+                "final_position_pct": 30,
+                "rationale": "ok",
+                "adjustments": [],
+                "monitor": ["m1"],
+                "confidence": 60,
+                "position_advice": {
+                    "empty": {"action": "买入", "target_position_pct": 30, "advice": "分批建仓"},
+                    "light": {"action": "持有", "target_position_pct": 30, "advice": "持有观察"},
+                    "heavy": {"action": "减仓", "target_position_pct": 20, "advice": "降到上限内"},
+                },
+            }
         if system.startswith("你是风控委员"):
             return {"persona": "x", "concerns": ["c1"], "position_advice_pct": 30,
                     "verdict": "同意", "reasoning": "r"}
@@ -241,6 +259,25 @@ def test_graph_runs_two_debate_rounds():
     assert [item["role"] for item in result["debate"]] == ["bull", "bear", "bull", "bear"]
 
 
+def test_graph_emits_node_timing_and_usage():
+    queue: asyncio.Queue = asyncio.Queue()
+    client = FakeClient()
+    graph = build_graph(client, queue)
+    state = {
+        "symbol": "600519", "name": "贵州茅台", "rounds": 1,
+        "context": _fake_context(), "analyses": {}, "debate": [], "errors": [],
+        "model": "fake-model",
+    }
+    asyncio.run(graph.ainvoke(state))
+    events = []
+    while not queue.empty():
+        events.append(queue.get_nowait())
+    ends = [event for event in events if event.get("type") == "node_end"]
+    assert ends
+    assert all("duration_ms" in event for event in ends)
+    assert all("tokens" in event and "calls" in event for event in ends)
+
+
 # ------------------------------------------------------------------- report
 def test_report_contains_every_section():
     client = FakeClient()
@@ -252,13 +289,19 @@ def test_report_contains_every_section():
     result = asyncio.run(build_graph(client).ainvoke(state))
     report = build_report(result, _fake_context(), {"calls": 12, "total_tokens": 1000})
 
-    for heading in ("## 结论", "## 分析师观点", "## 多空辩论", "## 交易员草案",
-                    "## 目标与赔率（推算）", "## 风控审查", "## 数据快照"):
+    for heading in ("## 结论", "## 分析师观点", "## 多空辩论", "## 交易员草案（基准）",
+                    "## 目标与赔率（推算）", "## 风险预算", "## 多情景目标（推算）",
+                    "## 风控审查", "## 分仓位建议（最终裁定）", "## 数据快照"):
         assert heading in report, heading
     # 收盘 1500，目标 1650 / 止损 1425 → +10.00% / -5.00%，赔率 2:1
     assert "目标价：**1,650.00 元**（较收盘 +10.00%）" in report
     assert "止损价：1,425.00 元（较收盘 -5.00%）" in report
     assert "2.00 : 1" in report
+    assert "空仓（0%）" in report
+    assert "重仓（>30%）" in report
+    assert "不读取你的实际持仓" in report
+    assert "最大亏损" in report
+    assert "上行情景" in report
     assert "推算" in report
     assert "贵州茅台（600519）" in report
 
@@ -266,11 +309,27 @@ def test_report_contains_every_section():
 def test_build_plan_parses_strings_and_computes_ratios():
     from app.agents.runner import build_plan
 
-    plan = build_plan({"target_price": "1650 元", "stop_price": "1425"}, 1500.0)
+    plan = build_plan(
+        {
+            "target_price": "1650 元",
+            "stop_price": "1425",
+            "position_pct": 20,
+            "risk_budget_pct": 2,
+            "price_scenarios": {
+                "bear": {"target": 1425, "condition": "跌破"},
+                "base": {"target": 1650, "condition": "趋势"},
+                "bull": {"target": 1720, "condition": "突破"},
+            },
+        },
+        1500.0,
+    )
     assert plan["target_price"] == 1650.0
     assert plan["expected_return_pct"] == pytest.approx(10.0)
     assert plan["downside_pct"] == pytest.approx(-5.0)
     assert plan["reward_risk"] == pytest.approx(2.0)
+    assert plan["max_loss_pct"] == pytest.approx(1.0)
+    assert plan["risk_budget_ok"] is True
+    assert plan["price_scenarios"]["bull"]["target"] == 1720
 
     empty = build_plan({"target_price": "数据不足", "stop_price": None}, 1500.0)
     assert empty["target_price"] is None and empty["expected_return_pct"] is None
@@ -313,6 +372,85 @@ def test_trader_prompt_carries_experience_block():
     assert "3 次复盘" in client.last_user
 
 
+class NestedTraderClient(FakeClient):
+    """Reproduces the deepseek-flash reply that triggered the 数据不足 report."""
+
+    async def complete_json(
+        self,
+        system: str,
+        user: str,
+        *,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        if system.startswith(prompts.SYSTEM_TRADER):
+            self.calls.append(system[:40])
+            self.last_user = user
+            return {
+                "type": "json_object",
+                "decision": {
+                    "action": "观望",
+                    "position_pct": 0,
+                    "conviction": 45,
+                    "target_price": 1568.0,
+                    "stop_price": 1435.0,
+                    "risk_budget_pct": 1.5,
+                    "price_scenarios": {
+                        "bear": {"target": 1409, "condition": "跌破 MA20"},
+                        "base": {"target": 1512, "condition": "区间震荡"},
+                        "bull": {"target": 1568, "condition": "放量突破前高"},
+                    },
+                    "rationale": "赔率不足，等待回调",
+                    "entry_zone": "1424-1460",
+                    "stop_condition": "跌破 MA20",
+                    "horizon": "2-4 周",
+                    "what_would_change_my_mind": "放量站上 1568",
+                },
+            }
+        return await super().complete_json(
+            system, user, max_tokens=max_tokens, temperature=temperature
+        )
+
+
+def test_trader_unwraps_nested_decision_payload():
+    from app.agents import nodes
+
+    client = NestedTraderClient()
+    state = {
+        "context": _fake_context(),
+        "analyses": {},
+        "debate": [],
+        "consensus": {"verdict": "偏多", "leaning_score": 20, "reasoning": "r"},
+        "errors": [],
+    }
+    result = asyncio.run(nodes._make_trader(client)(state))
+    proposal = result["proposal"]
+    assert proposal["action"] == "观望"
+    assert proposal["target_price"] == 1568.0
+    assert proposal["stop_price"] == 1435.0
+    assert "decision" not in proposal
+    assert result.get("errors") is None
+
+
+def test_nested_trader_payload_reaches_the_report():
+    client = NestedTraderClient()
+    state = {
+        "symbol": "600519",
+        "name": "贵州茅台",
+        "rounds": 1,
+        "context": _fake_context(),
+        "analyses": {},
+        "debate": [],
+        "errors": [],
+        "model": "fake-model",
+    }
+    result = asyncio.run(build_graph(client).ainvoke(state))
+    report = build_report(result, _fake_context(), {"calls": 15, "total_tokens": 1000})
+    assert "目标价：**1,568.00 元**" in report
+    assert "止损价：1,435.00 元" in report
+    assert "交易员没有给出目标价与止损价" not in report
+
+
 def test_risk_manager_prompt_carries_experience_block():
     from app.agents import nodes
 
@@ -347,6 +485,36 @@ def test_report_header_counts_experience():
     }
     report = build_report(state, ctx, {"calls": 0, "total_tokens": 0})
     assert "经验 1 条" in report
+
+
+def test_build_evidence_maps_numbers_to_table_and_date():
+    rows = build_evidence(_fake_context())
+    assert rows
+    assert all(row["label"] and row["value"] and row["source"] and row["as_of"] for row in rows)
+    assert any("daily_basic" in row["source"] for row in rows)
+    assert any("fina_indicator_vip" in row["source"] for row in rows)
+    assert any("moneyflow" in row["source"] for row in rows)
+
+
+def test_sanitize_caps_position_advice_to_final_cap():
+    from app.agents.guards import sanitize
+
+    proposal = {"action": "买入", "position_pct": 20, "target_price": 110, "stop_price": 95}
+    verdict = {
+        "decision": "批准",
+        "final_position_pct": 10,
+        "position_advice": {
+            "empty": {"action": "买入", "target_position_pct": 30, "advice": "a"},
+            "light": {"action": "持有", "target_position_pct": 20, "advice": "b"},
+            "heavy": {"action": "减仓", "target_position_pct": 15, "advice": "c"},
+        },
+    }
+    _, cleaned, fixes = sanitize(proposal, verdict, 100.0)
+    assert cleaned["final_position_pct"] == 10
+    assert cleaned["position_advice"]["empty"]["target_position_pct"] == 10
+    assert cleaned["position_advice"]["light"]["target_position_pct"] == 10
+    assert cleaned["position_advice"]["heavy"]["target_position_pct"] == 10
+    assert any("高于最终上限" in item for item in fixes)
 
 
 # ------------------------------------------------------------------ llm bits

@@ -47,6 +47,36 @@ SW_L1: dict[str, str] = {
 WINDOW_DAYS = 200
 INDUSTRY_FIELDS = ("industry", "ret20", "up_ratio", "mf_net_20d")
 
+# Common user words → panel industry / concept words.  The panel's industry
+# classification is Tushare's, so exact substring matching alone misses themes
+# such as "AI 算力" or "券商".
+TOPIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "白酒": ("食品饮料",),
+    "消费": ("食品饮料", "家用电器", "商贸零售", "社会服务"),
+    "券商": ("非银金融",),
+    "AI算力": ("计算机", "通信", "电子", "算力"),
+    "AI 算力": ("计算机", "通信", "电子", "算力"),
+    "半导体": ("电子", "半导体"),
+    "芯片": ("电子", "半导体"),
+    "机器人": ("机械设备", "汽车", "机器人"),
+    "新能源": ("电力设备", "有色金属"),
+    "医药": ("医药生物",),
+    "军工": ("国防军工",),
+    "地产": ("房地产",),
+    "高股息": ("银行", "煤炭", "公用事业"),
+    "中特估": ("建筑装饰", "银行", "非银金融"),
+}
+
+
+def _topic_tokens(topic: str) -> list[str]:
+    text = (topic or "").strip()
+    tokens = [text] if text else []
+    for key, aliases in TOPIC_ALIASES.items():
+        if key in text:
+            tokens.extend(aliases)
+    # Longest first, stable and deduplicated.
+    return sorted(set(tokens), key=len, reverse=True)
+
 
 def build(topic: str) -> dict[str, Any]:
     """Assemble the payload a thematic report is written from."""
@@ -94,12 +124,19 @@ def match_topic(
 ) -> dict[str, list[str]]:
     """Substring match in both directions; a topic may name zero or many sectors."""
     text = (topic or "").strip()
+    tokens = _topic_tokens(text)
     matched_industries = [
-        name for name in industries if name and (name in text or _contains(text, name))
+        name
+        for name in industries
+        if name
+        and any(name in token or _contains(token, name) for token in tokens)
     ]
     matched_concepts = [
-        name for name in concepts
-        if name and len(name) >= 2 and (name in text or (len(text) >= 2 and text in name))
+        name
+        for name in concepts
+        if name
+        and len(name) >= 2
+        and any(name in token or _contains(token, name) for token in tokens)
     ]
     return {
         "industries": sorted(set(matched_industries)),

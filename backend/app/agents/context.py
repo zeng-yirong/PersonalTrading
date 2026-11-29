@@ -76,6 +76,16 @@ class ContextError(RuntimeError):
     pass
 
 
+def _quick_technique(code: str) -> Optional[dict[str, Any]]:
+    """Deep mode reuses the deterministic quick diagnosis as a common technical anchor."""
+    try:
+        from app.quick.service import diagnose
+
+        return diagnose(code, persist=False)
+    except Exception:  # noqa: BLE001 - quick diagnosis is optional context
+        return None
+
+
 def build_context(symbol: str, *, bars: int = 250) -> dict[str, Any]:
     code = normalize_code(symbol)
     if not code:
@@ -149,6 +159,8 @@ def build_context(symbol: str, *, bars: int = 250) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 经验召回失败不该挡住推演
         experience_items = []
 
+    technique = _quick_technique(code)
+
     return {
         "symbol": code,
         "profile": profile,
@@ -163,6 +175,7 @@ def build_context(symbol: str, *, bars: int = 250) -> dict[str, Any]:
         "sector": context_market.build_sector(profile["industry"], code),
         "events": context_events.build_events(ts_code),
         "attention": context_events.build_attention(ts_code, code),
+        "technique": technique,
         "memory": memory_items,
         "memory_ids": memory.memory_ids(memory_items),
         "experience": experience_items,
@@ -595,6 +608,35 @@ def render_market(ctx: dict[str, Any], stock_return_20d: Optional[float]) -> str
         if benchmark is not None:
             lines.append(f"相对沪深300 超额 {_pct(stock_return_20d - benchmark)}")
     return "【市场环境】" + "；".join(lines) if lines else "【市场环境】指数数据缺失"
+
+
+def render_technique(ctx: dict[str, Any]) -> str:
+    """Compact deterministic technical anchor shared by every deep-mode role."""
+    technique = ctx.get("technique") or {}
+    if not technique:
+        return "【技术快诊】数据不足，无法给出阶段/关键位/情景。"
+    stage = technique.get("stage") or {}
+    levels = technique.get("levels") or {}
+    scenarios = technique.get("scenarios") or {}
+    t5 = (scenarios.get("t5") or {}).get("probabilities") or {}
+    t20 = (scenarios.get("t20") or {}).get("probabilities") or {}
+    supports = " / ".join(
+        f"{item.get('label')} {_f(item.get('price'))}" for item in (levels.get("supports") or [])[:2]
+    ) or "数据不足"
+    resistances = " / ".join(
+        f"{item.get('label')} {_f(item.get('price'))}" for item in (levels.get("resistances") or [])[:2]
+    ) or "数据不足"
+    frames = "；".join(
+        f"{item.get('label')} {item.get('trend')}" for item in (technique.get("timeframes") or [])
+    ) or "数据不足"
+    return (
+        f"【技术快诊·{stage.get('label', '数据不足')}（置信 {stage.get('confidence', '—')}）】"
+        f"{technique.get('one_liner', '')}\n"
+        f"【关键位】支撑 {supports}；压力 {resistances}\n"
+        f"【情景概率】T+5 上/震/下 {t5.get('up', '—')}/{t5.get('flat', '—')}/{t5.get('down', '—')}；"
+        f"T+20 {t20.get('up', '—')}/{t20.get('flat', '—')}/{t20.get('down', '—')}\n"
+        f"【多周期】{frames}；共振 {technique.get('resonance', '—')}"
+    )
 
 
 def render_regime(ctx: dict[str, Any]) -> str:

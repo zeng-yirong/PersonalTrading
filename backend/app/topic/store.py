@@ -15,8 +15,8 @@ def save(report: dict[str, Any]) -> int:
         cursor = conn.execute(
             "INSERT INTO topic_reports(topic, title, scope, verdict, confidence, model, "
             "as_of, payload_json, markdown, prompt_tokens, completion_tokens, source_run_id, "
-            "created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "snapshot_json, snapshot_digest, number_audit_json, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 report["topic"],
                 report.get("title") or "",
@@ -25,11 +25,14 @@ def save(report: dict[str, Any]) -> int:
                 int(report.get("confidence") or 0),
                 report.get("model") or "",
                 report.get("as_of") or "",
-                json.dumps(report.get("report") or {}, ensure_ascii=False),
+                json.dumps(report.get("report") or {}, ensure_ascii=False, default=str),
                 report.get("markdown") or "",
                 int(report.get("prompt_tokens") or 0),
                 int(report.get("completion_tokens") or 0),
                 report.get("source_run_id"),
+                json.dumps(report.get("snapshot") or {}, ensure_ascii=False, default=str),
+                report.get("snapshot_digest") or "",
+                json.dumps(report.get("number_audit") or {}, ensure_ascii=False),
                 now_iso(),
             ),
         )
@@ -61,6 +64,8 @@ def get(report_id: int) -> Optional[dict[str, Any]]:
         return None
     item = dict(row)
     item["report"] = json.loads(item.pop("payload_json") or "{}")
+    item["snapshot"] = json.loads(item.pop("snapshot_json", None) or "{}")
+    item["number_audit"] = json.loads(item.pop("number_audit_json", None) or "{}")
     return item
 
 
@@ -75,6 +80,8 @@ def latest_for_topic(topic: str) -> Optional[dict[str, Any]]:
         return None
     item = dict(row)
     item["report"] = json.loads(item.pop("payload_json") or "{}")
+    item["snapshot"] = json.loads(item.pop("snapshot_json", None) or "{}")
+    item["number_audit"] = json.loads(item.pop("number_audit_json", None) or "{}")
     return item
 
 def list_for_topic(topic: str, limit: int = 10) -> list[dict[str, Any]]:

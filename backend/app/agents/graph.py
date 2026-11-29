@@ -17,6 +17,7 @@ UI silent for the whole duration of a 30-second analyst call.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any, Awaitable, Callable, Optional
 
 from langgraph.graph import END, START, StateGraph
@@ -37,21 +38,36 @@ NODE_LABELS = {
 }
 
 
+def _usage_totals(client: Optional[ChatClient]) -> dict[str, int]:
+    usage = getattr(client, "usage", None)
+    if usage is None or not hasattr(usage, "as_dict"):
+        return {"total_tokens": 0, "calls": 0}
+    data = usage.as_dict()
+    return {
+        "total_tokens": int(data.get("total_tokens") or 0),
+        "calls": int(data.get("calls") or 0),
+    }
+
+
 def _wrap(
     name: str,
     fn: Callable[[AgentState], Awaitable[dict[str, Any]]],
     queue: Optional[asyncio.Queue],
+    client: Optional[ChatClient] = None,
 ) -> Callable[[AgentState], Awaitable[dict[str, Any]]]:
     if queue is None:
         return fn
 
     async def wrapped(state: AgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        before = _usage_totals(client)
         await queue.put(
             {"type": "node_start", "node": name, "label": NODE_LABELS.get(name, name)}
         )
         try:
             result = await fn(state)
         except Exception as exc:  # noqa: BLE001 - surfaced to the stream, then re-raised
+            after = _usage_totals(client)
             await queue.put(
                 {
                     "type": "node_end",
@@ -59,9 +75,13 @@ def _wrap(
                     "label": NODE_LABELS.get(name, name),
                     "status": "error",
                     "message": f"{type(exc).__name__}: {exc}",
+                    "duration_ms": int((time.perf_counter() - started) * 1000),
+                    "tokens": after["total_tokens"] - before["total_tokens"],
+                    "calls": after["calls"] - before["calls"],
                 }
             )
             raise
+        after = _usage_totals(client)
         error = None
         if isinstance(result.get("errors"), list) and result["errors"]:
             error = result["errors"][-1]
@@ -73,6 +93,9 @@ def _wrap(
                 "status": "error" if error else "ok",
                 "message": error,
                 "payload": _pick(name, result),
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+                "tokens": after["total_tokens"] - before["total_tokens"],
+                "calls": after["calls"] - before["calls"],
             }
         )
         return result
@@ -105,16 +128,31 @@ def build_graph(client: ChatClient, queue: Optional[asyncio.Queue] = None):
     for role, system, render in n.ANALYSTS:
         builder.add_node(
             f"analyst_{role}",
-            _wrap(f"analyst_{role}", n._make_analyst(client, role, system, render), queue),
+            _wrap(
+                f"analyst_{role}",
+                n._make_analyst(client, role, system, render),
+                queue,
+                client,
+            ),
         )
-    builder.add_node("bull", _wrap("bull", n._make_debater(client, "bull", prompts.SYSTEM_BULL), queue))
-    builder.add_node("bear", _wrap("bear", n._make_debater(client, "bear", prompts.SYSTEM_BEAR), queue))
     builder.add_node(
-        "research_manager", _wrap("research_manager", n._make_manager(client), queue)
+        "bull",
+        _wrap("bull", n._make_debater(client, "bull", prompts.SYSTEM_BULL), queue, client),
     )
-    builder.add_node("trader", _wrap("trader", n._make_trader(client), queue))
-    builder.add_node("risk", _wrap("risk", n._make_risk(client), queue))
-    builder.add_node("risk_manager", _wrap("risk_manager", n._make_risk_manager(client), queue))
+    builder.add_node(
+        "bear",
+        _wrap("bear", n._make_debater(client, "bear", prompts.SYSTEM_BEAR), queue, client),
+    )
+    builder.add_node(
+        "research_manager",
+        _wrap("research_manager", n._make_manager(client), queue, client),
+    )
+    builder.add_node("trader", _wrap("trader", n._make_trader(client), queue, client))
+    builder.add_node("risk", _wrap("risk", n._make_risk(client), queue, client))
+    builder.add_node(
+        "risk_manager",
+        _wrap("risk_manager", n._make_risk_manager(client), queue, client),
+    )
 
     for role, _, _ in n.ANALYSTS:
         builder.add_edge(START, f"analyst_{role}")

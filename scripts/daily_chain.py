@@ -1,4 +1,4 @@
-"""工作日收盘后的三段式：复盘刷新 → 生成今日复盘 → 自动推演。
+"""工作日收盘后的三段式：复盘刷新 → 生成今日复盘（6 角色）→ 自动推演。
 
 以前是三个独立的定时任务（18:15 / 18:20 / 18:30），合并的理由：
 
@@ -25,12 +25,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from app.agents import daily  # noqa: E402
+from app.daily import service as daily_service  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.market.freshness import wait_until_fresh  # noqa: E402
 from app.ops import review as review_job  # noqa: E402
-from app.topic import service as topic_service  # noqa: E402
-from app.topic.service import TopicError  # noqa: E402
+from app.agents import daily  # noqa: E402
 from app.agents.llm import LLMError  # noqa: E402
 
 
@@ -60,28 +59,28 @@ async def step_brief(force: bool, wait: bool, tries: int, interval: float) -> di
         elif state["attempts"]:
             print(f"面板等了 {state['waited_seconds']} 秒才写完")
     try:
-        result = await topic_service.daily_brief(force=force)
-    except (TopicError, LLMError) as exc:
+        result = await daily_service.generate(force=force)
+    except (daily_service.DailyError, LLMError) as exc:
         return {"ok": False, "line": f"今日复盘：[失败] {exc}"}
 
-    record = result.get("report") or {}
     if result.get("cached"):
         return {
             "ok": True,
-            "line": f"今日复盘：已存在 #{record.get('id')} {record.get('title') or ''}".rstrip(),
+            "line": f"今日复盘：已存在 #{result.get('id')} {result.get('title') or ''}".rstrip(),
             "cached": True,
         }
-    body = record.get("report") or {}
-    action = body.get("action") or {}
-    usage = record.get("usage") or {}
+    action = result.get("action") or {}
+    usage = result.get("usage") or {}
+    market = (result.get("market_state") or {}).get("state") or "—"
+    sentiment = (result.get("sentiment_state") or {}).get("state") or "—"
     line = (
-        f"今日复盘：#{record.get('id')} {body.get('stage')}·{body.get('stance')}"
+        f"今日复盘：#{result.get('id')} {market}·{sentiment}"
         f"·{action.get('position_range') or '—'}"
         f"（{usage.get('prompt_tokens', 0)}→{usage.get('completion_tokens', 0)} tokens）"
     )
-    if body.get("fallback"):
+    if result.get("fallback"):
         line += " ⚠ 规则版"
-    return {"ok": True, "line": line, "fallback": bool(body.get("fallback"))}
+    return {"ok": True, "line": line, "fallback": bool(result.get("fallback"))}
 
 
 async def step_run(rounds: int, if_due: bool) -> dict:

@@ -15,13 +15,16 @@ from app.db import init_db
 from app.routers import (
     agents,
     backtest,
+    daily,
     experiences,
     factors,
     market,
     memory,
     meta,
     ops,
+    overall,
     paper,
+    quick,
     research,
     screener,
     stocks,
@@ -72,8 +75,11 @@ app.include_router(agents.router)
 app.include_router(screener.router)
 app.include_router(backtest.router)
 app.include_router(topics.router)
+app.include_router(overall.router)
+app.include_router(daily.router)
 app.include_router(factors.router)
 app.include_router(paper.router)
+app.include_router(quick.router)
 app.include_router(strategy.router)
 app.include_router(ops.router)
 app.include_router(memory.router)

@@ -10,10 +10,24 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.agents.llm import LLMError
+from app.overall import gate as gate_engine
+from app.overall import store as gate_store
 from app.screener import nl, query as screen_query, snapshot
 from app.screener.query import QueryError
 
 router = APIRouter(prefix="/api/screener", tags=["screener"])
+
+
+def _gate_context() -> Optional[dict[str, Any]]:
+    """Screener is research, not execution: attach the gate, never block rows."""
+    current = gate_store.latest_gate()
+    if current is None:
+        return None
+    latest = gate_engine._latest_trade_date()
+    current["stale"] = bool(
+        current.get("as_of") and latest and current["as_of"] != latest
+    )
+    return current
 
 
 class FilterModel(BaseModel):
@@ -92,6 +106,10 @@ async def run_query(payload: QueryModel) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 前端「用这些条件回测」要拿回解析后的条件，不能只给行。
     result["query"] = parsed.to_dict()
+    result["gate"] = _gate_context()
+    result["executable"] = bool(
+        result["gate"] and result["gate"].get("status") != "closed"
+    )
     return result
 
 
@@ -114,4 +132,8 @@ async def ask(payload: AskModel) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 回测交接需要这份条件；少了它，前端按钮永远是灰的（2026-11-27 的 bug）。
     result["query"] = parsed.to_dict()
+    result["gate"] = _gate_context()
+    result["executable"] = bool(
+        result["gate"] and result["gate"].get("status") != "closed"
+    )
     return result

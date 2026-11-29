@@ -20,6 +20,7 @@ from app.agents import guards
 from app.agents import store as agent_store
 from app.agents.graph import NODE_LABELS, build_graph
 from app.agents.llm import ChatClient
+from app.agents.nodes import normalise_trader
 from app.config import settings
 from app.services.symbols import normalize_code
 from app import skills
@@ -58,13 +59,25 @@ def build_plan(proposal: dict[str, Any], last_close: Optional[float]) -> dict[st
         "expected_return_pct": None,
         "downside_pct": None,
         "reward_risk": None,
+        "stop_distance_pct": None,
+        "risk_budget_pct": _price(proposal.get("risk_budget_pct")),
+        "max_loss_pct": None,
+        "risk_budget_ok": None,
+        "price_scenarios": proposal.get("price_scenarios"),
     }
     if target and close:
         plan["expected_return_pct"] = round((target / close - 1) * 100, 2)
     if stop and close:
         plan["downside_pct"] = round((stop / close - 1) * 100, 2)
+    if stop and close:
+        plan["stop_distance_pct"] = round(abs((stop / close - 1) * 100), 2)
     if target and stop and close and close > stop:
         plan["reward_risk"] = round((target - close) / (close - stop), 2)
+    position = _price(proposal.get("position_pct"))
+    if position is not None and plan["stop_distance_pct"] is not None:
+        plan["max_loss_pct"] = round(position / 100.0 * plan["stop_distance_pct"], 2)
+    if plan["risk_budget_pct"] is not None and plan["max_loss_pct"] is not None:
+        plan["risk_budget_ok"] = plan["max_loss_pct"] <= plan["risk_budget_pct"] + 0.05
     return plan
 
 
@@ -74,6 +87,109 @@ def _fmt(value: Any, digits: int = 2) -> str:
     if isinstance(value, (int, float)):
         return f"{value:,.{digits}f}"
     return str(value)
+
+
+def build_evidence(ctx: dict[str, Any]) -> list[dict[str, str]]:
+    """A compact “value → table/field → as-of” map for the report header and UI."""
+    price = ctx.get("price") or {}
+    valuation = ctx.get("valuation") or {}
+    fundamental = ctx.get("fundamental") or {}
+    flow = ctx.get("flow") or {}
+    sentiment = ctx.get("sentiment") or {}
+    regime = ctx.get("regime") or {}
+    sector = (ctx.get("sector") or {}).get("peer") or {}
+    events = ctx.get("events") or {}
+    attention = ctx.get("attention") or {}
+    as_of = str(ctx.get("as_of") or "")
+
+    rows: list[dict[str, str]] = []
+
+    def add(label: str, value: str, source: str, date: str | None = None) -> None:
+        rows.append(
+            {
+                "label": label,
+                "value": value,
+                "source": source,
+                "as_of": str(date or as_of or "—")[:10],
+            }
+        )
+
+    add(
+        "收盘价",
+        f"{_fmt(price.get('last_close'))} 元",
+        "daily.close",
+        price.get("trade_date"),
+    )
+    add(
+        "均线 / 动量",
+        f"MA20 {_fmt((ctx.get('technical') or {}).get('ma20'))}，"
+        f"RSI14 {_fmt((ctx.get('technical') or {}).get('rsi14'), 1)}",
+        "daily.close → MA/MACD/RSI/BOLL 计算",
+    )
+    add(
+        "估值",
+        f"PE(TTM) {_fmt(valuation.get('pe_ttm'))}，PB {_fmt(valuation.get('pb'))}",
+        "daily_basic.pe_ttm / daily_basic.pb",
+        valuation.get("as_of"),
+    )
+    add(
+        "财务",
+        f"ROE {_fmt(fundamental.get('roe'))}%，营收同比 {_fmt(fundamental.get('revenue_yoy'))}%，"
+        f"净利同比 {_fmt(fundamental.get('profit_yoy'))}%",
+        "fina_indicator_vip / income_vip",
+        fundamental.get("report_period"),
+    )
+    add(
+        "资金",
+        f"20 日主力净流入 {_fmt(flow.get('net_mf_amount_20d'), 0)} 万元，"
+        f"融资变化 {_fmt(flow.get('margin_change_20d_pct'))}%",
+        "moneyflow / margin_detail",
+        flow.get("as_of"),
+    )
+    add(
+        "情绪",
+        f"90 日涨停 {_fmt(sentiment.get('limit_up_90d'), 0)} 次，"
+        f"龙虎榜 {_fmt(sentiment.get('lhb_count_90d'), 0)} 次",
+        "limit_list_d / top_list / hsgt_top10",
+    )
+    benchmarks = (regime.get("indices") or [])
+    benchmark = next((item for item in benchmarks if item.get("name") == "沪深300"), None)
+    if benchmark:
+        add(
+            "大盘",
+            f"沪深300 近 20 日 {_fmt(benchmark.get('return_20d'))}%",
+            "index_daily / limit_list_d / margin_detail",
+            regime.get("as_of"),
+        )
+    if sector:
+        add(
+            "同业",
+            f"{sector.get('industry')} 中位 PE {_fmt(sector.get('median_pe_ttm'))}，"
+            f"本股 {_fmt(sector.get('own_pe_ttm'))}",
+            "sw_daily / symbols.industry",
+        )
+    add(
+        "事件",
+        f"业绩预告 {(events.get('forecasts') or [{}])[0].get('type') or '无记录'}，"
+        f"解禁 {(events.get('lockup_90d') or {}).get('count', 0)} 批",
+        "forecast_vip / dividend / share_float / stk_holdertrade",
+        events.get("as_of"),
+    )
+    hot = (attention.get("hot") or {}).get("同花顺") or {}
+    add(
+        "热度",
+        f"同花顺热榜 {hot.get('rank') or '—'}",
+        "ths_hot / dc_hot / limit_cpt_list",
+        attention.get("as_of"),
+    )
+    memory = ctx.get("memory") or []
+    if memory:
+        add(
+            "历史结论",
+            f"{len(memory)} 条（仅对照，不是今日事实）",
+            "agent_runs / agent_reviews / memory_fts",
+        )
+    return rows
 
 
 def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, int]) -> str:
@@ -97,6 +213,8 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
         f"调用 {usage.get('calls', 0)} 次 / {usage.get('total_tokens', 0)} tokens"
         + (f" ｜ 技能 `{state.get('skill_version')}`" if state.get("skill_version") else "")
         + (f" ｜ 经验 {experience_count} 条" if experience_count else ""),
+        "",
+        "> 本报告不读取实际持仓；分仓位建议按空仓 / 轻仓 / 重仓三种假设给出。",
         "",
         "## 结论",
         "",
@@ -147,7 +265,7 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
             lines.append(f"- {item}")
         lines.append("")
 
-    lines.extend(["## 交易员草案", ""])
+    lines.extend(["## 交易员草案（基准）", ""])
     if proposal:
         lines.extend(
             [
@@ -185,6 +303,35 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
     else:
         lines.append("交易员没有给出目标价与止损价（可能判定数据不足）。")
 
+    lines.extend(["", "## 风险预算", ""])
+    if plan.get("risk_budget_pct") is not None:
+        budget_note = ""
+        if plan.get("risk_budget_ok") is True:
+            budget_note = "（预算内）"
+        elif plan.get("risk_budget_ok") is False:
+            budget_note = "（超预算，应下调仓位或收紧止损）"
+        lines.append(
+            f"- 单笔最大亏损预算：计划仓位的 **{_fmt(plan['risk_budget_pct'])}%**；"
+            f"按仓位 {_fmt(proposal.get('position_pct'))}%、止损距 "
+            f"{_fmt(plan.get('stop_distance_pct'))}% 计，最大亏损约 "
+            f"**{_fmt(plan.get('max_loss_pct'))}%**（计划仓位口径）{budget_note}"
+        )
+    else:
+        lines.append("- 交易员未给出 risk_budget_pct，无法校验单笔最大亏损。")
+
+    scenarios = proposal.get("price_scenarios")
+    lines.extend(["", "## 多情景目标（推算）", ""])
+    if isinstance(scenarios, dict):
+        lines.extend(["| 情景 | 目标价 | 触发 / 条件 |", "|---|---:|---|"])
+        for key, label in (("bear", "下行情景"), ("base", "基准情景"), ("bull", "上行情景")):
+            item = scenarios.get(key) if isinstance(scenarios.get(key), dict) else {}
+            lines.append(
+                f"| {label} | {_price(item.get('target')) if _price(item.get('target')) else '—'} | "
+                f"{str(item.get('condition', '—')).replace('|', '/')} |"
+            )
+    else:
+        lines.append("交易员未给出 price_scenarios（bear / base / bull）。")
+
     lines.extend(["", "## 风控审查", "", "| 视角 | 裁定 | 建议仓位上限 | 主要关切 |", "|---|---|---:|---|"])
     for item in risks:
         concerns = "；".join(str(x) for x in (item.get("concerns") or [])[:3]).replace("|", "/")
@@ -201,6 +348,34 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
             lines.append(f"- 调整：{item}")
         for item in verdict.get("monitor") or []:
             lines.append(f"- 监控：{item}")
+
+    lines.extend(
+        [
+            "",
+            "## 分仓位建议（最终裁定）",
+            "",
+            "> 以下按假设仓位状态给出，不读取你的实际持仓；目标仓位不超过最终仓位上限。",
+            "",
+        ]
+    )
+    advice = verdict.get("position_advice")
+    if isinstance(advice, dict):
+        lines.extend(
+            [
+                "| 当前状态 | 建议动作 | 目标仓位 | 说明 |",
+                "|---|---|---:|---|",
+            ]
+        )
+        for state_key, label in (("empty", "空仓（0%）"), ("light", "轻仓（1%–30%）"), ("heavy", "重仓（>30%）")):
+            item = advice.get(state_key) if isinstance(advice.get(state_key), dict) else {}
+            lines.append(
+                f"| {label} | {item.get('action', '—')} | "
+                f"{item.get('target_position_pct', '—')}% | "
+                f"{str(item.get('advice', '—')).replace('|', '/')} |"
+            )
+    else:
+        lines.append("风控负责人未给出分仓位建议。")
+    lines.append("")
 
     lines.extend(
         [
@@ -241,6 +416,15 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
     if rank:
         lines.append(f"- 热度：同花顺热榜第 {int(rank)} 名")
     lines.append("")
+
+    lines.extend(["## 数据证据", "", "| 数字 | 值 | 来源 | 日期 |", "|---|---|---|---|"])
+    for row in build_evidence(ctx):
+        lines.append(
+            f"| {row['label']} | {row['value'].replace('|', '/')} | "
+            f"{row['source']} | {row['as_of']} |"
+        )
+    lines.append("")
+
     guards_found = guards.check_proposal(proposal, price.get("last_close"))
     guards_found += guards.check_verdict(verdict, proposal)
     fixes = state.get("guard_fixes") or []
@@ -382,8 +566,11 @@ async def stream_research(
         final_state["rounds"] = rounds
         # 硬约束：自相矛盾的数字在落库前就被改掉（仓位钳制、目标价/止损非法的
         # 降级为"数据不足"），而不是只写一行"体检提示"然后原样存下去。
+        # 先做一次归一化：模型偶尔把交易员字段包在 {"decision": {...}} 里，
+        # 直接交给 sanitize 会读不到 action/target_price，误报"数据不足"。
+        proposal = normalise_trader(final_state.get("proposal") or {})
         proposal, verdict, fixes = guards.sanitize(
-            final_state.get("proposal") or {},
+            proposal,
             final_state.get("verdict") or {},
             ctx["price"].get("last_close"),
         )
@@ -411,12 +598,16 @@ async def stream_research(
             "report": report,
             "usage": usage,
             "duration_ms": duration_ms,
+            "as_of": ctx["as_of"],
             "verdict": final_state.get("verdict"),
             "proposal": final_state.get("proposal"),
             "plan": build_plan(
                 final_state.get("proposal") or {}, ctx["price"].get("last_close")
             ),
             "consensus": final_state.get("consensus"),
+            "evidence": build_evidence(ctx),
+            "memory": ctx.get("memory") or [],
+            "experience": ctx.get("experience") or [],
             "errors": final_state.get("errors") or [],
             "finished_at": datetime.now().isoformat(timespec="seconds"),
         }

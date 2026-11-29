@@ -286,12 +286,120 @@ CREATE TABLE IF NOT EXISTS topic_reports (
 CREATE INDEX IF NOT EXISTS idx_topic_reports_created
     ON topic_reports(created_at DESC);
 
+-- ------------------------------------------------------------ overall research
+CREATE TABLE IF NOT EXISTS overall_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    as_of TEXT NOT NULL,
+    model TEXT,
+    regime TEXT,
+    markdown TEXT,
+    report_json TEXT NOT NULL,
+    snapshot_json TEXT,
+    snapshot_digest TEXT,
+    number_audit_json TEXT,
+    prompt_tokens INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    gate_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_overall_reports_created
+    ON overall_reports(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS gate_states (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    as_of TEXT NOT NULL,
+    status TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    allowed_json TEXT NOT NULL,
+    position_cap_pct INTEGER NOT NULL,
+    reasons_json TEXT NOT NULL,
+    snapshot_digest TEXT,
+    report_id INTEGER,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gate_states_as_of
+    ON gate_states(as_of DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS gate_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    gate_id INTEGER NOT NULL,
+    requested_kind TEXT NOT NULL,
+    requested_key TEXT NOT NULL,
+    action TEXT NOT NULL,
+    allowed INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gate_checks_gate
+    ON gate_checks(gate_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS gate_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    gate_id INTEGER NOT NULL,
+    as_of TEXT NOT NULL,
+    t5_return REAL,
+    t5_drawdown REAL,
+    t20_return REAL,
+    false_open INTEGER,
+    false_closed INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gate_reviews_gate
+    ON gate_reviews(gate_id, id DESC);
+
 -- ---------------------------------------------------------------- factor runs
 CREATE TABLE IF NOT EXISTS factor_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
     spec_json TEXT NOT NULL,
     summary_json TEXT NOT NULL
+);
+
+-- --------------------------------------------------------------- quick mode
+-- One diagnosis produces two rows (T+5 / T+20) so each horizon can be scored
+-- independently.  The unique key makes re-running the same symbol on the same
+-- panel date idempotent instead of piling up duplicate forecasts.
+CREATE TABLE IF NOT EXISTS quick_forecasts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    name TEXT,
+    as_of TEXT NOT NULL,
+    close REAL,
+    stage TEXT,
+    stage_label TEXT,
+    stage_confidence INTEGER,
+    horizon TEXT NOT NULL,
+    prob_up INTEGER,
+    prob_flat INTEGER,
+    prob_down INTEGER,
+    bias REAL,
+    engine_version TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(symbol, as_of, horizon, engine_version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quick_forecasts_symbol
+    ON quick_forecasts(symbol, as_of DESC);
+
+CREATE TABLE IF NOT EXISTS quick_reviews (
+    forecast_id INTEGER PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    horizon TEXT,
+    as_of TEXT,
+    entry_price REAL,
+    eval_date TEXT,
+    eval_price REAL,
+    ret_pct REAL,
+    outcome TEXT,
+    hit INTEGER,
+    brier REAL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -341,6 +449,9 @@ def _migrate(conn) -> None:
     migrations = (
         ("backtest_runs", "source_run_id", "INTEGER"),
         ("topic_reports", "source_run_id", "INTEGER"),
+        ("topic_reports", "snapshot_json", "TEXT"),
+        ("topic_reports", "snapshot_digest", "TEXT"),
+        ("topic_reports", "number_audit_json", "TEXT"),
         ("agent_runs", "skill_version", "TEXT"),
         ("agent_runs", "as_of", "TEXT"),
         ("paper_positions", "entry_adj", "REAL"),

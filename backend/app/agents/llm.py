@@ -179,7 +179,7 @@ class ChatClient:
             system, user, json_mode=True, max_tokens=max_tokens, temperature=temperature
         )
         parsed = _extract_json(text)
-        if parsed is None:
+        if parsed is None and "{" in text:
             # One repair round: cheap insurance against a stray prose prefix, and
             # against reasoning models that emit their thinking before the JSON.
             repair = await self.complete(
@@ -191,5 +191,22 @@ class ChatClient:
             )
             parsed = _extract_json(repair)
         if parsed is None:
-            raise LLMError(f"模型输出不是合法 JSON：{text[:200]}")
+            # The first repair can fail when ``content`` was actually truncated
+            # reasoning rather than a JSON-ish answer. Re-ask the original
+            # prompt once, with an explicit “JSON only” instruction.
+            retry = await self.complete(
+                system
+                + "\n\n【输出格式】只输出一个 JSON 对象，第一个字符必须是 {，"
+                "最后一个字符必须是 }；不要输出任何思考过程、英文推理或 markdown 代码块。",
+                f"{user}\n\n上一次输出不是合法 JSON。请严格按上面的要求重新输出。",
+                json_mode=True,
+                max_tokens=max_tokens,
+                temperature=0.0,
+            )
+            parsed = _extract_json(retry)
+        if parsed is None:
+            raise LLMError(
+                "模型没有返回合法 JSON（可能是推理内容过长被截断）；"
+                "这次没有保存，请重试。"
+            )
         return parsed

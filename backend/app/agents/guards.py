@@ -59,6 +59,30 @@ def check_proposal(
         issues.append("动作是买入/加仓，仓位却是 0")
     if action == "观望" and (position or 0) >= 50:
         issues.append("观望却给了 50% 以上仓位")
+
+    risk_budget = _num(proposal.get("risk_budget_pct"))
+    if risk_budget is not None:
+        if risk_budget < 0 or risk_budget > POSITION_MAX:
+            issues.append(f"风险预算越界（{risk_budget:g}%）")
+        if last_close and stop is not None and position:
+            stop_distance = abs((stop / last_close - 1.0) * 100.0)
+            max_loss = position / 100.0 * stop_distance
+            if max_loss > risk_budget + 0.05:
+                issues.append(
+                    f"按仓位 {position:g}% / 止损距 {stop_distance:.2f}% 计，"
+                    f"最大亏损 {max_loss:.2f}% 超过风险预算 {risk_budget:g}%"
+                )
+    scenarios = proposal.get("price_scenarios")
+    if isinstance(scenarios, dict):
+        for key, label in (("bear", "下行"), ("base", "基准"), ("bull", "上行")):
+            item = scenarios.get(key)
+            if not isinstance(item, dict):
+                issues.append(f"{label}情景缺失")
+                continue
+            if _num(item.get("target")) is None and str(item.get("target") or "") != "数据不足":
+                issues.append(f"{label}情景目标价无效")
+            if not str(item.get("condition") or "").strip():
+                issues.append(f"{label}情景缺少触发条件")
     return issues
 
 
@@ -135,6 +159,38 @@ def sanitize(
     if decision == "批准" and pct <= 0:
         verdict["decision"] = "调整后批准"
         fixes.append("裁定批准却 0% 仓位 → 调整后批准")
+
+    # 分仓位建议是“假设当前空仓/轻仓/重仓”，不读取真实持仓；它仍然要服从
+    # 风控负责人的最终仓位上限，否则会出现“最终 0%，但空仓建议买 30%”的矛盾。
+    advice = verdict.get("position_advice")
+    if isinstance(advice, dict):
+        for state, label in (("empty", "空仓"), ("light", "轻仓"), ("heavy", "重仓")):
+            item = advice.get(state)
+            if not isinstance(item, dict):
+                continue
+            target = _num(item.get("target_position_pct"))
+            if target is None:
+                item["target_position_pct"] = 0
+                fixes.append(f"{label}建议目标仓位缺失 → 0%")
+                target = 0.0
+            elif target < 0 or target > POSITION_MAX:
+                clamped = max(0.0, min(POSITION_MAX, target))
+                item["target_position_pct"] = clamped
+                fixes.append(f"{label}建议目标仓位 {target:g}% 越界 → {clamped:g}%")
+                target = clamped
+            if target > pct:
+                item["target_position_pct"] = pct
+                fixes.append(f"{label}建议 {target:g}% 高于最终上限 {pct:g}% → 压回 {pct:g}%")
+            action = str(item.get("action") or "")
+            if target <= 0 and action in {"买入", "加仓"}:
+                item["action"] = "观望" if state == "empty" else "减仓"
+                fixes.append(f"{label}建议买入但目标仓位 0% → {item['action']}")
+                action = str(item["action"])
+            if pct <= 0 and action in {"买入", "加仓", "持有"}:
+                item["action"] = "观望" if state == "empty" else "减仓"
+                fixes.append(f"最终仓位 0%，{label}的「{action}」→「{item['action']}」")
+        verdict["position_advice"] = advice
+
     return proposal, verdict, fixes
 
 
@@ -163,4 +219,26 @@ def check_verdict(
     traded = _num((proposal or {}).get("position_pct"))
     if pct is not None and traded is not None and pct > traded + SIZE_TOLERANCE:
         issues.append(f"最终仓位 {pct:g}% 高于交易员草案 {traded:g}%（风控不应加仓）")
+
+    advice = verdict.get("position_advice")
+    if not isinstance(advice, dict):
+        # Older runs predate position_advice; the report already says it is
+        # missing, so this is not an arithmetic contradiction to flag here.
+        return issues
+    for state, label in (("empty", "空仓"), ("light", "轻仓"), ("heavy", "重仓")):
+        item = advice.get(state)
+        if not isinstance(item, dict):
+            issues.append(f"{label}建议缺失")
+            continue
+        target = _num(item.get("target_position_pct"))
+        if target is None:
+            issues.append(f"{label}建议目标仓位缺失")
+            continue
+        if target < 0 or target > POSITION_MAX:
+            issues.append(f"{label}建议目标仓位越界（{target:g}%）")
+        if pct is not None and target > pct + 0.01:
+            issues.append(f"{label}建议 {target:g}% 高于最终上限 {pct:g}%")
+        action = str(item.get("action") or "")
+        if target <= 0 and action in {"买入", "加仓"}:
+            issues.append(f"{label}建议「{action}」但目标仓位 0%")
     return issues

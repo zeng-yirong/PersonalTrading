@@ -8,9 +8,10 @@ reply covers the schema, and renders it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from app.agents.llm import ChatClient, LLMError
 from app.agents import memory as agent_memory
@@ -33,8 +34,16 @@ def _client(model: str = "") -> ChatClient:
 
 
 async def research(
-    topic: str, model: str = "", source_run_id: Optional[int] = None
+    topic: str,
+    model: str = "",
+    source_run_id: Optional[int] = None,
+    progress: Optional[Callable[[str, str], Awaitable[None]]] = None,
+    force: bool = False,
 ) -> dict[str, Any]:
+    async def emit(stage: str, message: str) -> None:
+        if progress is not None:
+            await progress(stage, message)
+
     text = (topic or "").strip()
     if len(text) < MIN_TOPIC_CHARS:
         raise TopicError("主题太短，至少写 2 个字")
@@ -51,15 +60,27 @@ async def research(
     if not available:
         raise LLMError(reason)
 
+    await emit("snapshot", "读取本地面板并生成市场快照…")
     snapshot = context.build(text)
+    if not force and source_run_id is None:
+        existing = store.latest_for_topic(text)
+        if existing and str(existing.get("as_of")) == str(snapshot.get("as_of")):
+            await emit("cache", "同主题、同面板日期已有报告，直接复用（点重新生成可强制刷新）…")
+            existing["cached"] = True
+            return existing
     payload = json.dumps(_slim(snapshot), ensure_ascii=False, separators=(",", ":"))
     user = prompts.build_user(text, payload, snapshot.get("data_gaps") or [])
     recalled = agent_memory.for_topic(text, as_of=snapshot.get("as_of"), limit=2)
     memory_block = agent_memory.render_topics(recalled)
     if memory_block:
         user = f"{user}\n\n{memory_block}"
+    await emit("memory", f"命中 {len(recalled)} 条历史主题，准备生成…")
+    await emit("model", f"模型 {client.model} 正在写报告（约 30–90 秒）…")
     reply = await client.complete_json(
-        prompts.SYSTEM + skills.prompt_suffix("topic"), user, max_tokens=4096, temperature=0.2
+        prompts.SYSTEM + skills.prompt_suffix("topic"),
+        user,
+        max_tokens=12000,
+        temperature=0.2,
     )
     problems = _problems(reply)
     if problems:
@@ -69,7 +90,7 @@ async def research(
         reply = await client.complete_json(
             prompts.SYSTEM + skills.prompt_suffix("topic"),
             f"{user}\n\n{repair}",
-            max_tokens=4096,
+            max_tokens=12000,
             temperature=0.1,
         )
         problems = _problems(reply)
@@ -79,10 +100,15 @@ async def research(
                 + "、".join(problems)
                 + "），这次没有保存。可以重试，或把主题问得更具体。"
             )
+    await emit("validate", "检查报告结构、数字核对与数据缺口…")
     report = _normalise(reply)
     report["memory_ids"] = agent_memory.memory_ids(recalled)
 
     report["data_gaps"] = _merge_gaps(report.get("data_gaps") or [], snapshot)
+    report["number_audit"] = _audit_numbers(report, snapshot)
+    snapshot_digest = hashlib.sha256(
+        json.dumps(snapshot, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
     usage = client.usage.as_dict()
     markdown = render(report, snapshot)
 
@@ -96,6 +122,9 @@ async def research(
         "as_of": snapshot["as_of"],
         "report": report,
         "markdown": markdown,
+        "snapshot": snapshot,
+        "snapshot_digest": snapshot_digest,
+        "number_audit": report["number_audit"],
         "context_summary": context.summary(snapshot),
         "data_gaps": snapshot.get("data_gaps") or [],
         "usage": usage,
@@ -103,10 +132,52 @@ async def research(
     }
     record["prompt_tokens"] = usage["prompt_tokens"]
     record["completion_tokens"] = usage["completion_tokens"]
+    await emit("save", "保存报告并记录技能版本…")
     record["id"] = store.save(record)
     record["created_at"] = _created_at(record["id"])
     record["skill_version"] = skills.record("topic", record["id"])
     return record
+
+
+async def stream_research(
+    topic: str,
+    model: str = "",
+    source_run_id: Optional[int] = None,
+    force: bool = False,
+) -> AsyncIterator[dict[str, Any]]:
+    """SSE-friendly generator: stage events while the one-shot report is running."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def progress(stage: str, message: str) -> None:
+        await queue.put({"type": "stage", "stage": stage, "message": message})
+
+    task = asyncio.create_task(
+        research(
+            topic,
+            model=model,
+            source_run_id=source_run_id,
+            progress=progress,
+            force=force,
+        )
+    )
+    try:
+        while True:
+            if task.done():
+                while not queue.empty():
+                    yield queue.get_nowait()
+                break
+            try:
+                yield await asyncio.wait_for(queue.get(), timeout=0.25)
+            except asyncio.TimeoutError:
+                continue
+        exc = task.exception()
+        if exc is not None:
+            yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
+        else:
+            yield {"type": "done", "result": task.result()}
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 
@@ -334,14 +405,54 @@ def detail(report_id: int) -> Optional[dict[str, Any]]:
     return store.get(report_id)
 
 
+def review_watching(report_id: int) -> Optional[dict[str, Any]]:
+    """Judge a report's structured watching list against the next trading day."""
+    item = store.get(report_id)
+    if item is None:
+        return None
+    report = item.get("report") or {}
+    days = market_store.get_trade_days()
+    index = {day.isoformat(): position for position, day in enumerate(days)}
+    with market_store.session(read_only=True) as conn:
+        latest_row = conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()
+    latest = latest_row[0] if latest_row and latest_row[0] else None
+    position = index.get(str(item.get("as_of")))
+    next_day = days[position + 1] if position is not None and position + 1 < len(days) else None
+    if next_day is None or (latest is not None and next_day > latest):
+        return {
+            "report_id": report_id,
+            "as_of": item.get("as_of"),
+            "evaluated_as_of": None,
+            "signals": [],
+            "status": "待验证",
+            "accuracy": {"hits": 0, "total": 0, "rate": None},
+        }
+    metrics = sentiment_series.metrics_on(next_day)
+    judged = daily.judge(report.get("watching") or [], metrics)
+    predictions = [
+        entry for entry in judged
+        if entry.get("kind") == "prediction" and entry.get("status") in {"兑现", "落空"}
+    ]
+    hits = sum(1 for entry in predictions if entry["status"] == "兑现")
+    return {
+        "report_id": report_id,
+        "as_of": item.get("as_of"),
+        "evaluated_as_of": next_day.isoformat(),
+        "signals": judged,
+        "status": "已判定",
+        "accuracy": {
+            "hits": hits,
+            "total": len(predictions),
+            "rate": round(hits / len(predictions) * 100, 1) if predictions else None,
+        },
+    }
+
+
 # ------------------------------------------------------------------- shaping
 def _slim(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Drop blocks the model does not need (dates live in data_dates)."""
-    return {
-        key: value
-        for key, value in snapshot.items()
-        if key not in {"data_dates"}
-    }
+    """Keep the payload model-ready; data_dates is small and prevents stale blocks
+    from being read as "today"."""
+    return dict(snapshot)
 
 
 def _problems(payload: dict[str, Any]) -> list[str]:
@@ -364,6 +475,36 @@ def _problems(payload: dict[str, Any]) -> list[str]:
         if not isinstance(payload.get(key), list):
             issues.append(key)
     return issues
+
+
+def _point_text(item: Any) -> str:
+    if isinstance(item, dict):
+        claim = str(item.get("claim") or item.get("text") or "").strip()
+        evidence = str(item.get("evidence") or item.get("data") or "").strip()
+        source = str(item.get("source") or "").strip()
+        text = f"{claim}（{evidence}）" if evidence else claim
+        return f"{text}｜来源：{source}" if source else text
+    return str(item).strip()
+
+
+def _audit_numbers(report: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Best-effort audit: every number in the prose should exist in the snapshot."""
+    parts = [str(report.get("summary") or "")]
+    for item in report.get("key_points") or []:
+        if isinstance(item, dict):
+            parts.append(str(item.get("claim") or ""))
+            parts.append(str(item.get("evidence") or ""))
+        else:
+            parts.append(str(item))
+    parts += [str(section.get("body") or "") for section in report.get("sections") or []]
+    text = " ".join(part for part in parts if part)
+    ok, ratio = daily.numbers_ok(text, _slim(snapshot), minimum=0.55)
+    return {
+        "ok": bool(ok),
+        "ratio": float(ratio),
+        "threshold": 0.55,
+        "note": "报告中数字与快照的匹配率；低于阈值会标黄，不阻止保存",
+    }
 
 
 def _normalise(payload: dict[str, Any]) -> dict[str, Any]:
@@ -391,6 +532,61 @@ def _normalise(payload: dict[str, Any]) -> dict[str, Any]:
                     output.append(joined.strip())
             elif str(item).strip():
                 output.append(str(item).strip())
+        return output
+
+    def points() -> list[Any]:
+        value = payload.get("key_points")
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        output: list[Any] = []
+        for item in value:
+            if isinstance(item, dict):
+                claim = str(item.get("claim") or item.get("text") or "").strip()
+                evidence = str(item.get("evidence") or item.get("data") or "").strip()
+                source = str(item.get("source") or "").strip()
+                if claim or evidence:
+                    output.append(
+                        {"claim": claim, "evidence": evidence, "source": source}
+                    )
+            elif str(item).strip():
+                output.append(str(item).strip())
+        return output
+
+    def watching() -> list[dict[str, Any]]:
+        value = payload.get("watching")
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        output: list[dict[str, Any]] = []
+        for item in value:
+            if not isinstance(item, dict):
+                text_value = str(item).strip()
+                if text_value:
+                    output.append({"kind": "legacy", "text": text_value})
+                continue
+            kind = item.get("kind") if item.get("kind") in {"prediction", "trigger"} else "legacy"
+            metric = str(item.get("metric") or "").strip()
+            op = str(item.get("op") or "").strip()
+            if op not in {">=", "<="}:
+                op = ""
+            try:
+                target = float(item.get("value"))
+            except (TypeError, ValueError):
+                target = None
+            text_value = str(item.get("text") or "").strip()
+            if text_value or metric:
+                output.append(
+                    {
+                        "kind": kind,
+                        "metric": metric,
+                        "op": op,
+                        "value": target,
+                        "text": text_value or f"{metric} {op} {target}",
+                    }
+                )
         return output
 
     verdict = text("verdict", "无法评估")
@@ -422,10 +618,10 @@ def _normalise(payload: dict[str, Any]) -> dict[str, Any]:
         "verdict": verdict,
         "confidence": confidence,
         "summary": text("summary", "模型没有给出摘要。"),
-        "key_points": items("key_points"),
+        "key_points": points(),
         "drivers": items("drivers"),
         "risks": items("risks"),
-        "watching": items("watching"),
+        "watching": watching(),
         "data_gaps": items("data_gaps"),
         "sections": sections,
     }
@@ -452,25 +648,41 @@ def render(report: dict[str, Any], snapshot: dict[str, Any]) -> str:
         f"> 截至 {snapshot.get('as_of')}｜{report['scope']}｜"
         f"裁定：**{report['verdict']}**（信心 {report['confidence']}/100）"
     )
+    audit = report.get("number_audit") or {}
+    if audit and not audit.get("ok", True):
+        lines.append(
+            f"> ⚠ 数字核对：{round(float(audit.get('ratio') or 0) * 100)}% "
+            f"的数字能在快照中找到（阈值 {round(float(audit.get('threshold') or 0.55) * 100)}%）。"
+        )
     lines.append("")
     lines.append("## 摘要")
     lines.append("")
     lines.append(report["summary"])
     lines.append("")
 
-    def bullet_block(title: str, values: list[str]) -> None:
+    def watch_text(item: Any) -> str:
+        if isinstance(item, dict):
+            kind = {"prediction": "预测", "trigger": "触发"}.get(str(item.get("kind")), "旧格式")
+            metric = item.get("metric") or ""
+            op = item.get("op") or ""
+            value = item.get("value")
+            detail = f"（{metric} {op} {value}）" if metric else ""
+            return f"[{kind}] {item.get('text') or ''}{detail}"
+        return str(item)
+
+    def bullet_block(title: str, values: list[Any], formatter: Any = str) -> None:
         if not values:
             return
         lines.append(f"## {title}")
         lines.append("")
         for value in values:
-            lines.append(f"- {value}")
+            lines.append(f"- {formatter(value) if formatter is not str else str(value)}")
         lines.append("")
 
-    bullet_block("关键判断", report["key_points"])
+    bullet_block("关键判断", report["key_points"], _point_text)
     bullet_block("驱动因素", report["drivers"])
     bullet_block("风险", report["risks"])
-    bullet_block("观察信号", report["watching"])
+    bullet_block("观察信号", report["watching"], watch_text)
     bullet_block("数据缺口", report["data_gaps"])
 
     if report["sections"]:

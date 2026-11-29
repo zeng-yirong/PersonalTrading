@@ -32,15 +32,18 @@ SYSTEM = """你是 A 股的个人研究员，写「主题研究备忘」。用�
   "verdict": "看多|中性|看空|无法评估",
   "confidence": 0-100 的整数,
   "summary": "3-5 句结论，至少包含 3 个具体数字",
-  "key_points": [{"claim": "一句话判断", "evidence": "支撑它的数字"}],
+  "key_points": [{"claim": "一句话判断", "evidence": "支撑它的数字", "source": "表/字段/日期或 数据快照"}],
   "drivers": ["推动当前走势的因素，按重要性排序"],
   "risks": ["主要风险，每条都带触发条件"],
-  "watching": ["未来几周可验证的观察信号"],
+  "watching": [{"kind": "prediction|trigger", "metric": "指标", "op": ">=|<=", "value": 数字, "text": "一句话"}],
   "data_gaps": ["数据缺口"],
   "sections": [{"heading": "小标题", "body": "150-300 字，必须含数字"}]
 }
 
-sections 写 3 段：现在发生了什么、数据支持什么、什么会让判断失效。"""
+sections 写 3 段：现在发生了什么、数据支持什么、什么会让判断失效。
+watching 的 metric 只能取：score、up_ratio、above_ma20_ratio、limit_up、limit_down、
+seal_rate、amount_yi、amount_ratio、sector_up_ratio、north_net；至少 2 条 prediction，
+最多 2 条 trigger。prediction 的阈值必须和当前值有明显差距；trigger 写清“满足才做”。"""
 
 
 def build_user(topic: str, payload_json: str, gaps: list[str]) -> str:

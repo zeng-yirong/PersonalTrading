@@ -1,0 +1,392 @@
+"""Tests for the deterministic overall scan and theme-side gate."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agents.llm import Usage
+from app.config import settings
+from app.daily import service as daily_service
+from app.data import store
+from app.db import init_db
+from app.main import app
+from app.market import sentiment as sentiment_series
+from app.overall import gate, scan, service
+
+
+@pytest.fixture(autouse=True)
+def _clear_sentiment_cache():
+    sentiment_series._CACHE.clear()
+    yield
+    sentiment_series._CACHE.clear()
+
+
+@pytest.fixture()
+def panel(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "market_db_path", str(tmp_path / "market.duckdb"))
+    monkeypatch.setattr(settings, "database_path", str(tmp_path / "personal.db"))
+    store.init_schema()
+    init_db()
+
+    days = [date(2026, 8, 1) + timedelta(days=index) for index in range(90)]
+    store.upsert_calendar([(day, True) for day in days], "test")
+    symbols = []
+    industries = ["种植业", "化工原料", "普钢", "铜", "半导体"]
+    for industry_index in range(5):
+        for stock_index in range(5):
+            symbol = f"60{industry_index:02d}{stock_index:03d}"
+            symbols.append(
+                {
+                    "symbol": symbol,
+                    "ts_code": f"{symbol}.SH",
+                    "name": f"测试{symbol}",
+                    "industry": industries[industry_index],
+                    "asset_type": "stock",
+                }
+            )
+    store.upsert_symbols(symbols)
+
+    prices = {}
+    for stock_index, item in enumerate(symbols):
+        step = 0.2 + stock_index * 0.01
+        prices[item["symbol"]] = [100 + index * step for index in range(len(days))]
+    store.upsert_daily(
+        [
+            {
+                "symbol": item["symbol"],
+                "trade_date": day,
+                "open": price,
+                "close": price,
+                "high": price * 1.01,
+                "low": price * 0.99,
+                "amount": 2e9,
+                "adj_factor": 1.0,
+            }
+            for item in symbols
+            for day, price in zip(days, prices[item["symbol"]])
+        ],
+        "test",
+    )
+
+    def table(name, columns, key, values):
+        store.ensure_dataset_table(name, columns, key)
+        store.write_dataset(name, list(columns), key, values)
+
+    table(
+        "daily_basic",
+        {
+            "symbol": "VARCHAR",
+            "trade_date": "DATE",
+            "pe_ttm": "DOUBLE",
+            "pb": "DOUBLE",
+            "dv_ttm": "DOUBLE",
+            "total_mv": "DOUBLE",
+        },
+        ("symbol", "trade_date"),
+        [
+            {
+                "symbol": item["symbol"],
+                "trade_date": day,
+                "pe_ttm": 10.0 + stock_index,
+                "pb": 1.0 + stock_index * 0.1,
+                "dv_ttm": 2.0 + (stock_index % 5),
+                "total_mv": 1e6 + stock_index * 1e5,
+            }
+            for stock_index, item in enumerate(symbols)
+            for day in days
+        ],
+    )
+    table(
+        "moneyflow",
+        {"ts_code": "VARCHAR", "trade_date": "DATE", "net_mf_amount": "DOUBLE"},
+        ("ts_code", "trade_date"),
+        [
+            {
+                "ts_code": item["ts_code"],
+                "trade_date": day,
+                "net_mf_amount": 1000.0 * (stock_index + 1) if day == days[-1] else 100.0,
+            }
+            for stock_index, item in enumerate(symbols)
+            for day in days
+        ],
+    )
+    table(
+        "margin_detail",
+        {"ts_code": "VARCHAR", "trade_date": "DATE", "rzye": "DOUBLE"},
+        ("ts_code", "trade_date"),
+        [
+            {"ts_code": item["ts_code"], "trade_date": day, "rzye": 1e9}
+            for item in symbols
+            for day in days
+        ],
+    )
+    table(
+        "index_daily",
+        {"ts_code": "VARCHAR", "trade_date": "DATE", "close": "DOUBLE"},
+        ("ts_code", "trade_date"),
+        [
+            {"ts_code": "000300.SH", "trade_date": day, "close": 4000 + index}
+            for index, day in enumerate(days)
+        ],
+    )
+    table(
+        "limit_cpt_list",
+        {
+            "name": "VARCHAR",
+            "trade_date": "DATE",
+            "up_nums": "BIGINT",
+            "up_stat": "VARCHAR",
+            "days": "BIGINT",
+            "pct_chg": "DOUBLE",
+        },
+        ("name", "trade_date"),
+        [
+            {
+                "name": f"题材{index}",
+                "trade_date": days[-1],
+                "up_nums": 20 - index,
+                "up_stat": "3天2板",
+                "days": 3 + index,
+                "pct_chg": 8.0 - index,
+            }
+            for index in range(5)
+        ],
+    )
+    table(
+        "limit_list_d",
+        {"ts_code": "VARCHAR", "trade_date": "DATE", "limit": "VARCHAR"},
+        ("ts_code", "trade_date"),
+        [
+            {"ts_code": item["ts_code"], "trade_date": days[-1], "limit": "U"}
+            for item in symbols[:10]
+        ]
+        + [
+            {"ts_code": item["ts_code"], "trade_date": days[-1], "limit": "D"}
+            for item in symbols[10:12]
+        ],
+    )
+    table(
+        "hsgt_top10",
+        {"ts_code": "VARCHAR", "trade_date": "DATE", "net_amount": "DOUBLE"},
+        ("ts_code", "trade_date"),
+        [],
+    )
+    table(
+        "sw_daily",
+        {
+            "ts_code": "VARCHAR",
+            "trade_date": "DATE",
+            "close": "DOUBLE",
+            "amount": "DOUBLE",
+            "pe": "DOUBLE",
+            "pb": "DOUBLE",
+            "pct_change": "DOUBLE",
+        },
+        ("ts_code", "trade_date"),
+        [
+            {
+                "ts_code": code,
+                "trade_date": day,
+                "close": 3000 + index * 10 + day_index * (index + 1),
+                "amount": 1e8,
+                "pe": 20.0 + index,
+                "pb": 2.0 + index * 0.1,
+                "pct_change": 1.0 if day_index % 2 == 0 else -0.5,
+            }
+            for index, code in enumerate(
+                ["801010.SI", "801030.SI", "801040.SI", "801050.SI", "801080.SI"]
+            )
+            for day_index, day in enumerate(days[-70:])
+        ],
+    )
+    return days
+
+
+def test_scan_builds_13_rows_with_stable_top5(panel):
+    result = scan.build()
+    assert result["as_of"] == panel[-1].isoformat()
+    assert len(result["industries"]) == 5
+    assert len(result["styles"]) == 6
+    assert "concepts" not in result
+    assert all(item["score"] is not None for item in result["industries"])
+    first = [(item["name"], item["flow_shock"]) for item in result["industries"]]
+    second_result = scan.build()
+    second = [(item["name"], item["flow_shock"]) for item in second_result["industries"]]
+    assert first == second
+
+
+def test_gate_is_deterministic_and_has_whitelist(panel):
+    result = scan.build()
+    first = gate.evaluate(result)
+    second = gate.evaluate(result)
+    assert first["status"] in {"open", "selective", "closed"}
+    assert first["status"] == second["status"]
+    assert first["score"] == second["score"]
+    assert first["position_cap_pct"] in {0, 50, 80}
+    assert isinstance(first["allowed"], list)
+
+
+def test_gate_check_blocks_outside_whitelist_and_allows_sell(panel):
+    result = gate.evaluate(scan.build())
+    denied = gate.check(result, "industry", "不存在的行业", "buy")
+    assert denied["allowed"] is False
+    allowed = gate.check(result, "industry", "行业0", "buy") if result["allowed"] else None
+    if allowed:
+        assert allowed["allowed"] in {True, False}
+    sold = gate.check(result, "industry", "不存在的行业", "sell")
+    assert sold["allowed"] is True
+
+
+def test_overall_context_api(panel):
+    client = TestClient(app)
+    response = client.get("/api/research/overall/context")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["as_of"] == panel[-1].isoformat()
+    assert len(data["industries"]) == 5
+    assert len(data["styles"]) == 6
+    assert "concepts" not in data
+
+
+def test_gate_latest_and_check_are_logged(panel):
+    client = TestClient(app)
+    response = client.get("/api/research/gate/latest")
+    assert response.status_code == 200
+    current = response.json()
+    assert current["id"]
+    checked = client.post(
+        "/api/research/gate/check",
+        json={"kind": "industry", "key": "行业0", "action": "buy"},
+    )
+    assert checked.status_code == 200
+    assert checked.json()["gate_id"] == current["id"]
+
+
+class _FakeChat:
+    def __init__(self, model: str = ""):
+        self.model = model or "fake"
+        self.usage = Usage()
+
+    def available(self):
+        return True, ""
+
+    async def complete_json(self, system, user, **kwargs):
+        self.usage.add(100, 20)
+        return {}
+
+
+def test_generate_report_with_fake_agents_persists_snapshot(panel, monkeypatch):
+    monkeypatch.setattr(service, "ChatClient", _FakeChat)
+    result = asyncio.run(service.generate(force=True))
+    assert len(result["themes"]) == 13
+    assert len(result["agents"]) == 6
+    assert {item["role"] for item in result["agents"]} == {
+        "market",
+        "sentiment",
+        "industry",
+        "style",
+        "risk",
+        "strategist",
+    }
+    assert result["snapshot_digest"]
+    assert len(result["summary_sections"]) == 3
+    assert all(item["stage"] and item["rating"] for item in result["summary_sections"])
+    assert result["gate"]["status"] in {"open", "selective", "closed"}
+    saved = service.store.get_report(result["id"])
+    assert saved is not None
+    assert saved["snapshot"]["as_of"] == panel[-1].isoformat()
+    assert len(saved["snapshot"]["industries"]) == 5
+
+
+def test_gate_review_uses_forward_index_returns(panel):
+    current = gate.evaluate(scan.build())
+    current["as_of"] = panel[-25].isoformat()
+    saved = service.store.save_gate(current)
+    reviewed = service.store.review_gate(saved["id"])
+    assert reviewed["status"] in {"已判定", "部分判定"}
+    assert reviewed["t5_return"] is not None
+    assert reviewed["false_open"] in {True, False}
+    assert reviewed["false_closed"] in {True, False}
+
+
+def test_daily_generate_with_fake_agents_keeps_yesterday_last(panel, monkeypatch):
+    monkeypatch.setattr(daily_service, "ChatClient", _FakeChat)
+    result = asyncio.run(daily_service.generate(force=True))
+    assert result["schema_version"] == "daily.v1"
+    assert len(result["agents"]) == 6
+    assert {item["role"] for item in result["agents"]} == {
+        "market",
+        "sentiment",
+        "style",
+        "sector",
+        "risk",
+        "editor",
+    }
+    assert result["market_state"]["state"]
+    assert result["sentiment_state"]["state"]
+    assert result["style_state"]["state"]
+    assert result["action"]["position_range"]
+    assert result["watching"]
+    assert list(result)[-1] == "yesterday_review"
+    assert result["snapshot_digest"]
+    assert result["number_audit"]["ratio"] >= 0
+    markdown = result["markdown"]
+    assert markdown.index("## 明日观察") < markdown.index("## 昨日观察对照（最后）")
+
+
+def test_daily_context_api(panel):
+    client = TestClient(app)
+    response = client.get("/api/daily/context")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["as_of"] == panel[-1].isoformat()
+    assert len(data["industries"]) == 5
+    assert len(data["styles"]) == 6
+    assert "leaders" in data["sectors"]
+
+
+def test_daily_today_returns_chart_sentiment(panel):
+    client = TestClient(app)
+    response = client.get("/api/daily/today")
+    assert response.status_code == 200
+    data = response.json()
+    assert "sentiment" in data
+    assert len(data["sentiment"]["points"]) >= 1
+    point = data["sentiment"]["points"][-1]
+    assert {"date", "score", "up_ratio"} <= set(point)
+
+
+
+def test_daily_yesterday_review_only_uses_previous_day(panel):
+    daily_service.topic_store.save(
+        {
+            "topic": daily_service.DAILY_TOPIC,
+            "title": "昨日复盘",
+            "as_of": panel[-2].isoformat(),
+            "report": {
+                "schema_version": "daily.v1",
+                "watching": [
+                    {
+                        "kind": "prediction",
+                        "metric": "score",
+                        "op": ">=",
+                        "value": 0,
+                        "text": "情绪分不为负",
+                    }
+                ],
+            },
+            "markdown": "",
+        }
+    )
+    review = daily_service.yesterday_review(panel[-1].isoformat())
+    assert review["as_of"] == panel[-2].isoformat()
+    assert review["evaluated_as_of"] == panel[-1].isoformat()
+    assert review["status"] in {"已判定", "无可判定信号"}
+
+
+
+

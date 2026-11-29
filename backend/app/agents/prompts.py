@@ -135,7 +135,10 @@ SYSTEM_TRADER = f"""你是交易员。不要复述研究报告，直接给出可
 4. 明确“观望”是合法结论——如果赔率不划算，就说不做。
 5. 目标价与止损价用「元」为单位的数字，**即使结论是观望也要给参考目标价与止损价**（用于赔率检验，
    可写“维持观望，参考区间 X–Y”但字段必须是数字）；只有真的缺价格数据时才写“数据不足”。
-   目标价要能通过赔率检验：潜在空间应至少是潜在亏损的 1.5 倍，否则改为观望。{COMMON_RULES}
+   目标价要能通过赔率检验：潜在空间应至少是潜在亏损的 1.5 倍，否则改为观望。
+6. 不要假设用户已有持仓；只给一个**基准草案**，分仓位建议由风控负责人给出。
+7. 风险预算用 `risk_budget_pct` 表示：单笔最大亏损占该标的计划仓位的上限（通常 0.5–2）；
+   同时给 bear / base / bull 三个情景目标，每个都要有触发条件。{COMMON_RULES}
 
 只输出 JSON：
 {{"action": "买入" | "加仓" | "持有" | "减仓" | "卖出" | "观望",
@@ -143,6 +146,12 @@ SYSTEM_TRADER = f"""你是交易员。不要复述研究报告，直接给出可
 "conviction": 0-100 的整数,
 "target_price": 数字或 "数据不足",
 "stop_price": 数字或 "数据不足",
+"risk_budget_pct": 0-100 的数字（单笔最大亏损占计划仓位的上限）,
+"price_scenarios": {{
+  "bear": {{"target": 数字或 "数据不足", "condition": "触发路径/失效条件"}},
+  "base": {{"target": 数字或 "数据不足", "condition": "基准路径"}},
+  "bull": {{"target": 数字或 "数据不足", "condition": "突破/催化条件"}}
+}},
 "rationale": "120 字以内，说明为什么现在做这个决定，以及目标价的依据",
 "entry_zone": "建议区间，或 数据不足",
 "stop_condition": "失效/止损条件",
@@ -167,15 +176,24 @@ SYSTEM_RISK_MANAGER = f"""你是风控负责人。汇总三位风控委员的意
 要求：
 1. 如果三位意见冲突，说明你采信哪一方、为什么。
 2. 最终仓位必须落在委员建议的区间内，并解释取这个值的原因。
-3. 明确列出必须监控的风险点。{COMMON_RULES}
+3. 明确列出必须监控的风险点。
+4. **不要读取或假设用户的实际持仓**；按「空仓（0%）/ 轻仓（1%–30%）/ 重仓（>30%）」三种假设，
+   分别给出动作、目标仓位和一句可执行建议。
+5. 每个状态的 target_position_pct 不得超过你给出的 final_position_pct。
+6. rationale 里的仓位结论必须与 final_position_pct 一致；如果建议观望，final_position_pct 写 0。{COMMON_RULES}
 
 只输出 JSON：
 {{"decision": "批准" | "调整后批准" | "否决",
-"final_position_pct": 0-100 的整数,
+"final_position_pct": 0-100 的整数（该标的的最终仓位上限）,
 "rationale": "100 字以内",
 "adjustments": ["对交易员草案的修改点，没有就给空数组"],
 "monitor": ["必须持续监控的风险点"],
-"confidence": 0-100 的整数}}"""
+"confidence": 0-100 的整数,
+"position_advice": {{
+  "empty": {{"action": "买入|加仓|持有|减仓|卖出|观望", "target_position_pct": 0-100, "advice": "不超过 40 字"}},
+  "light": {{"action": "买入|加仓|持有|减仓|卖出|观望", "target_position_pct": 0-100, "advice": "不超过 40 字"}},
+  "heavy": {{"action": "买入|加仓|持有|减仓|卖出|观望", "target_position_pct": 0-100, "advice": "不超过 40 字"}}
+}}}}"""
 
 ROLE_LABELS = {
     "market": "市场分析师",
