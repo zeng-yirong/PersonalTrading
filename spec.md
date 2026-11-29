@@ -25,12 +25,15 @@
 | 1.1 单股研究 | `services/market.py`、`indicators.py`、`fundamentals.py`、`detail.py` | `/api/stocks/{symbol}/detail` |
 | 1.2 多智能体推演 | `agents/graph.py`、`nodes.py`、`prompts.py`、`runner.py`、`guards.py` | `scripts/research.py` |
 | 1.3 主题研究 | `topic/context.py`、`prompts.py`、`service.py` | `scripts/topic.py` |
+| 1.3.1 今日复盘 | `topic/daily.py`、`topic/service.py`，待拆 `daily/` | `/api/topics/today` / 后续 `/api/daily` |
+| 1.4 整体研究 | 待建：`overall/scan.py`、`overall/prompts.py`、`overall/service.py`、`routers/overall.py` | `/api/research/overall/context`、`/api/research/overall` |
 | 2.1 选股器 | `screener/fields.py`、`nl.py`、`snapshot.py` | `scripts/screen.py` |
 | 2.2 回测 | `backtest/spec.py`、`features.py`、`engine.py`、`service.py` | `scripts/backtest.py` |
 | 2.3 模拟盘 + 复盘 | `paper/service.py`、`paper/review.py`、`fees.py` | `scripts/paper.py` |
 | 2.4 统一决策账本 | `ops/ledger.py`、`routers/ops.py` | `scripts/ops.py ledger` / `chain` |
 | 2.5 置信度校准 | `agents/runner.py`、`db.py`、`ops/ledger.py`、`guards.py` | `/api/ledger/calibration` |
 | 2.6 今日推荐 | 待建：`picks/service.py`、`picks/store.py`、`routers/picks.py` | `/api/picks` |
+| 2.7 主题侧出手闸门 | 待建：`overall/gate.py`、`overall/gate_store.py`、`routers/overall.py` | `/api/research/gate/latest`、`/api/research/gate/check` |
 | 3.0 技能加载 | `app/skills/`、`agents/runner.py`、`agents/commentary.py` | `pytest`、`commentary` 接口 |
 | 3.0.1 技能进化 | 待建：`scripts/replay.py`、`skill_runs` 表 | 回放 + 配对 bootstrap |
 | 3.1 记忆检索 | `agents/memory.py`、`memory_index` / `memory_fts` | `scripts/memory_eval.py` |
@@ -159,6 +162,10 @@
 - `agents/llm.py` 是 OpenAI 兼容 DeepSeek 客户端（JSON 模式 + usage 统计）；各角色 completion 预算 1600–3400，推理内容计入 `max_tokens`。
 - `agents/runner.py` 流式 yield `stage` / `run_start` / `node_start` / `node_end` / `run_end`；`build_plan` 用收盘价算期望收益、下行与赔率（百分比不由模型算）；`guards.py` 做决策体检；`agents/store.py` 落 `agent_runs` + `agent_messages`。
 - 置信度：分析师 `confidence`、多空 `conviction`、研究主管 `confidence`、交易员 `conviction`、风控负责人 `confidence`，统一口径为 0–100 的**把握程度**（不是涨跌概率）；交易员仓位必须与信心自洽（`equity-desk` 规则）。
+- **不接入持仓**：深度模式不读取实际账户；风控负责人按空仓（0%）/ 轻仓（1%–30%）/ 重仓（>30%）三种假设输出 `position_advice`，每个状态给动作、目标仓位与一句建议，目标仓位不得超过 `final_position_pct`；推演页不再提供直接建仓按钮。
+- **多情景与风险预算**：交易员输出 bear / base / bull 三个 `price_scenarios` 与 `risk_budget_pct`；`build_plan` 用收盘价、止损距与仓位计算 `max_loss_pct`，超过预算写入决策体检；报告与前端决策卡展示。
+- **历史 diff 与角色校准**：前端对比同一标的上一轮推演的结论/裁定/仓位/目标价/止损/置信；`GET /api/agents/calibration` 按角色统计方向命中率、平均置信与 Brier（T+20，样本 <30 只展示）。
+- **技术口径复用**：`agents/context.py` 调 `quick.service.diagnose(persist=False)`，把技术阶段、关键位、T+5/T+20 情景与多周期共振作为所有分析师/辩论/交易员/风控的紧凑输入，避免深度模式与快速模式各算一套。
 
 **验收**
 
@@ -167,13 +174,20 @@
 - mock 一个角色抛错：记入 `errors`、报告标「运行异常」，整轮仍产出裁定。
 - 目标价低于现价、止损高于现价、仓位越界、否决却给仓位 → 出现在「决策体检」；20 条陷阱回归全绿。
 
+**快速模式（技术快诊，1.2 的快速入口）**
+
+- 实现：`quick/context.py` 读本地面板 → `quick/engine.py` 用 MA/MACD/RSI/BOLL、量比、52 周位置、筹码成本做确定性阶段分类、关键位、T+5/T+20 情景概率、多周期共振、量价异动与相对强弱；`quick/service.py` 组装，`quick/store.py` 落 `quick_forecasts` 并按 T+5/T+20 实际收盘写入 `quick_reviews`。
+- 路由：`POST /api/quick/{symbol}`、`GET /api/quick/watchlist`、`POST /api/quick/review`、`GET /api/quick/review`。
+- 边界：不调用模型；同一份面板 + 同一版本规则必须得到同一张卡；预测只写“情景概率”，不写必涨必跌。
+- 验收：`POST /api/quick/600519` 返回阶段、关键位、T+5/T+20 概率；`GET /api/quick/watchlist` 对全部自选逐只返回阶段并按阶段排序；到 T+5/T+20 后 `POST /api/quick/review` 写出实际收益、命中与 Brier。
+
 ### 1.3 主题研究
 
 **实现**
 
 - `topic/context.py` 把面板打成快照：`indices` / `breadth` / `turnover` / `limits` / `margin` / `north` / `hot_concepts` / `industries` / `industry_detail` / `sw_l1`，每块带自己的 `as_of`。
 - `topic/prompts.py` 固定 schema（标题 / 范围 / 裁定 / 信心 / 摘要 / 关键判断 / 驱动 / 风险 / 观察信号 / 数据缺口 / 三段展开）；`topic/service.py` 校验、渲染 markdown、落 `topic_reports`。
-- 每日复盘（`topic/daily.py`）复用同一套快照，18:20 由三段式自动生成，当天缓存。
+- 每日复盘（`app/daily/`）复用整体研究的确定性扫描，18:20 由三段式自动生成：4 个领域角色 + 风险 + 日报主编，当天缓存；昨日对照由代码追加到最后。
 
 **验收**
 
@@ -181,6 +195,339 @@
 - 生成一次 30–90 s、约 1.2 万 tokens；抽查 20 条判断，每条都能在快照里找到对应数字。
 - 缺字段触发一次纠正；两次仍缺 → 400，不落库空壳报告。
 - 观察信号带阈值与方向（可次日判定），不出现「关注后续走势」。
+
+### 1.3.1 今日复盘
+
+> 实现状态（2026-11-30）：后端 `app/daily/`、`/api/daily/*`、6 角色、快照/审计/SSE、独立 `DailyReviewPanel`、`daily_chain.py` 已落地；真实日报 #32，329 tests/build 通过。旧版大盘复盘卡片已删除，昨日对照待下一交易日真实数据。
+
+**定位**
+
+- 独立的**大盘日报产品**，不是「整体研究的快速入口」，也不并入主题页。
+- 每个交易日收盘后回答五件事：
+  1. 今日总结：今天发生了什么；
+  2. 当前大盘 / 情绪 / 风格分别是什么状态；
+  3. 板块分析；
+  4. 操作建议；
+  5. 明日观察。
+- **昨日观察对照放最后**，不放在报告开头。
+- 前端保留大盘页自己的形态；后端可以复用整体研究的确定性扫描、结构化校验、快照、数字审计、SSE、缓存等工程能力。
+
+**输出结构（固定）**
+
+```json
+{
+  "as_of": "2026-11-27",
+  "today_summary": "3-5 句，总结今日指数、宽度、量能、资金与主要矛盾",
+  "market_state": {
+    "state": "反弹|反转|震荡|防守",
+    "text": "一句话：当前大盘状态与核心理由"
+  },
+  "sentiment_state": {
+    "stage": "冰点|修复|中性|扩散|偏热|亢奋|退潮",
+    "text": "一句话：当前情绪阶段与持续性"
+  },
+  "style_state": {
+    "style": "大盘|小盘|价值|成长|红利|低波",
+    "text": "一句话：当前主导风格与切换判断"
+  },
+  "sectors": {
+    "leaders": [{"name": "...", "pct": 0, "note": "..."}],
+    "laggards": [{"name": "...", "pct": 0, "note": "..."}],
+    "rotation": "轮动/抱团/退潮的一句话",
+    "diffusion": "引用行业上涨占比",
+    "continuity": "昨日强势今天是否延续"
+  },
+  "action": {
+    "position_range": "0-2 成 / 3-5 成 / 5-7 成",
+    "buy": ["什么条件下买什么方向"],
+    "sell": ["什么条件下减仓/止盈"],
+    "avoid": ["今天不要做什么"]
+  },
+  "watching": [
+    {"kind": "prediction|trigger", "metric": "score", "op": ">=|<=", "value": 0, "text": "..."}
+  ],
+  "yesterday_review": {
+    "as_of": "上一交易日",
+    "evaluated_as_of": "今天或 null",
+    "items": [{"kind": "prediction|trigger|legacy", "signal": "...", "status": "兑现|落空|已触发|未触发|待验证", "actual": 0}],
+    "accuracy": {"hits": 0, "total": 0, "rate": null}
+  },
+  "data_gaps": ["..."]
+}
+```
+
+- 三块状态**只给状态 + 一句话定性**，第一版不强制给「超配/标配/低配/回避」评级。
+- `watching` 约束复用现有规则：至少 2 条 `prediction`、最多 2 条 `trigger`，指标白名单、阈值离今日值有最小步长。
+- `yesterday_review` 只对照上一交易日；没有下一交易日或没有可判定信号时写「待验证 / 无可判定信号」。
+
+**后端实现（有界 6 角色）**
+
+- **扫描**：复用 `overall/scan.py` 的确定性扫描；今日复盘只压缩使用其中：
+  - 大盘：指数、宽度、成交额、涨跌停、两融；
+  - 情绪：情绪分、分位、阶段、5 日变化；
+  - 风格：6 类风格；
+  - 板块：申万一级强弱、行业上涨占比、连续性。
+- **角色**：
+
+| 角色 | 输入 | 输出 |
+|---|---|---|
+| 大盘状态分析师 | 指数、宽度、成交额、涨跌停、两融 | `market_state.state + text` |
+| 情绪阶段分析师 | 情绪序列、涨跌停、封板结构 | `sentiment_state.stage + text` |
+| 风格分析师 | 6 类风格切片 | `style_state.style + text` |
+| 板块轮动分析师 | 申万一级强弱、扩散、连续性 | `sectors` |
+| 反方/风险审查 | 上述四份结论 + 数据缺口 | 只给风险/降级，不新增结论 |
+| 日报主编 | 四份结论 + 风险 + 昨日对照 | `today_summary / action / watching / data_gaps` |
+
+- **确定性 finalizer**：校验三状态、板块、action、watching；合并去重；`yesterday_review` 由代码追加到**最后**，模型不能改写。
+- **昨日对照**：`daily_review` 只对照上一交易日，`prediction` 进命中率、`trigger` 进触发率；没有下一交易日写「待验证」。
+- **校验**：必填字段、三状态枚举、sectors/action 结构、watching 指标/阈值/步长；角色失败可降级，主编失败走规则 fallback。
+- **数字审计**：对 `today_summary / market_state.text / sentiment_state.text / style_state.text / sectors / action` 做快照数字匹配；落 `number_audit`。
+- **快照**：保存 `snapshot_json` / `snapshot_digest`，与整体研究同构；今日复盘和整体研究可以各自保存，不互相覆盖。
+- **缓存**：同 `as_of` + 固定主题命中缓存；`force=true` 才重算。
+- **存储**：第一版继续复用 `topic_reports` 的固定主题行，避免历史迁移；新报告把 `state` / `yesterday_review` / `fallback` / `agents` 放 payload。
+- **SSE**：新增流式阶段事件，复用单主题/整体研究的进度与取消模式。
+- **成本**：约 2–3 万 tokens、2–3 分钟（首次真实日报约 2.2 万）；比整体研究短，但不再是单次调用。
+
+**API**
+
+```text
+GET  /api/topics/today            # 兼容旧入口：缓存 + 情绪 + 历史
+POST /api/topics/today            # 兼容旧入口：生成/复用
+GET  /api/daily/stream            # 新：SSE 生成
+GET  /api/daily/reports           # 新：日报历史
+GET  /api/daily/reports/{id}      # 新：单份日报
+```
+
+- 第一阶段保留 `/api/topics/today`，前端逐步切到 `/api/daily/*`；旧数据仍可读。
+- 今日复盘不显示闸门授权，也不做个股操作硬拦截；闸门接入留到后续整体操作。
+
+**前端（独立日报页面）**
+
+- 新增独立页面 `DailyReviewPanel.vue`，不放在主题页，也不只是大盘页里的小卡片。
+- 大盘页保留一个入口/摘要卡：`打开完整今日复盘`。
+- 独立页面结构：
+
+```text
+今日复盘
+  [今日总结卡]
+  [大盘状态] [情绪状态] [风格状态]
+  [板块分析：领涨 / 领跌 / 轮动 / 扩散 / 连续性]
+  [操作建议：仓位 / 买入 / 卖出 / 回避]
+  [明日观察：prediction / trigger]
+  [昨日观察对照]（默认折叠，放最后）
+```
+
+- 页面展示角色卡/角色进度（6 个角色），但不照搬整体研究的三情景/13 行表。
+- 显示「数字核对 x%」「规则兜底」；不显示「是否值得出手」。
+- 生成中显示 SSE 阶段与取消按钮。
+- 页面入口：大盘页「打开完整今日复盘」；是否加左侧一级导航后续再定。
+
+**验收**
+
+- `GET /api/daily/reports/{id}` 返回固定结构：`today_summary`、三状态、sectors、action、watching、`yesterday_review` 在最后。
+- 报告保存 `agents`：4 个领域角色 + 风险 + 日报主编；每个角色有 status/summary。
+- 三状态不出现评级字段；不出现 `gate` / 个股操作建议。
+- 同一 `as_of` 连续请求命中缓存；`force=true` 才重新调用模型。
+- 角色失败可降级，不产生空壳报告；主编失败返回规则 fallback 且标记 `fallback=true`。
+- 数字审计落库并在前端显示；低于阈值标黄。
+- 昨日对照只在最后；无下一交易日时显示「待验证」，不把今日预测当成已判定。
+- SSE 可显示角色/阶段进度、可取消。
+- 独立日报页面可从大盘页进入；未进入时不加载日报重请求。
+- 测试覆盖：三状态结构、6 角色、watching 阈值、昨日对照、fallback、缓存、数字审计。
+
+**不做**
+
+- 不把今日复盘并入主题研究页；它是独立日报页面。
+- 不照搬整体研究的 13 行总表/三情景；日报只保留自己的五段结构。
+- 不显示闸门「是否值得出手」，不做个股侧硬拦截。
+- 不做全量新闻/公告解读；数据缺口显式声明。
+
+### 1.4 整体研究
+
+
+**产品位置**
+
+- 放在「主题」页内，作为二级 tab：`单主题研究 / 整体研究`，不新增一级导航。
+- 整体研究只回答**方向与配置**，不推荐具体股票。个股只在主题行里提供「下钻」入口，跳到单主题/个股研究/技术快诊。
+- 时间尺度固定为：**1–3 个月为主判断，1–4 周给触发与证伪信号**。
+
+**研究范围（固定为 13 行）**
+
+| 类型 | 数量 | 口径 |
+|---|---:|---|
+| 大盘 | 1 | 上证/沪深300/创业板等指数、宽度、成交额、涨跌停、两融 |
+| 情绪 | 1 | 情绪分数、250 日分位、阶段、5 日变化、封板/连板结构 |
+| 风格 | 6 | 大盘、小盘、价值、成长（代理）、红利、低波 |
+| 行业 | 5 | 按「5 日资金流相对 20 日常态的偏离」绝对值取前 5 |
+
+不满足准入条件的行业**不补位**，返回少于 5 行并在 `data_gaps` 说明。整体研究不再包含题材行；题材仍只在单主题研究中回答。
+
+**行业 Top 5 口径（申万一级，预注册）**
+
+- 行业口径固定使用申万一级 31 个行业（`sw_daily` 的 `801xxx0.SI`），不再使用 Tushare 细分行业作为展示口径。
+- 面板没有申万成分股表，因此先按固定映射 `TUSHARE_TO_SW1` 把 Tushare 细分行业归并到申万一级，再汇总当日个股 `moneyflow.net_mf_amount`：
+
+```text
+net_flow_yi(sw1) = sum(当日该申万一级下所有个股 net_mf_amount) / 1e4
+flow_shock       = abs(net_flow_yi)
+```
+
+- 排序：`flow_shock` 降序；并列按申万一级行业名升序。**流入和流出都按绝对值参与排名**，方向保留在 `net_flow_yi` 的符号里。
+- 每个行业输出 `net_flow_yi`、`flow_date`、`flow_shock`，并带 `value_basis=sw_l1_net_flow`；收益/PE/PB/成交额来自 `sw_daily` 申万一级指数，不是成分股中位数。
+- 如果 `moneyflow` 最新日期落后于 `daily`，使用最近可用资金流并在 `data_gaps` 明说。
+
+**风格口径（代理指标，必须在报告中声明）**
+
+股票池：`asset_type='stock'`、非 ST、上市 ≥60 个交易日、20 日均额 ≥5000 万。
+
+| 风格 | 分桶 |
+|---|---|
+| 大盘 | `total_mv` 前 20% |
+| 小盘 | `total_mv` 后 20% |
+| 价值 | `z(-pe_ttm) + z(-pb) + z(dv_ttm)` 前 20%，要求 pe/pb > 0 |
+| 成长（代理） | `z(ret60) + z(pe_ttm)` 前 20%；没有稳定财报增速数据时只叫“成长代理” |
+| 红利 | `dv_ttm` 前 20% |
+| 低波 | 20 日收益率标准差后 20% |
+
+- 每个风格等权合成日收益，输出 5/20/60 日收益、相对沪深300 超额、上涨占比、资金流、估值中位、20 日最大回撤。
+- 风格之间允许重叠，报告必须写“不是互斥分类”；`dv_ttm` 全空时红利/价值降级并写缺口，不造假。
+
+**多智能体实现（有界 6 角色）**
+
+```text
+确定性扫描（scan.py）
+  → 13 行指标 + 分数 + 评级
+  → 闸门引擎（gate.py，纯规则）
+  → 四个领域分析师并行（大盘 / 情绪 / 行业 / 风格）
+  → 反方/风险审查（只能降级）
+  → 配置经理（只能引用 13 个 id，不能改闸门）
+  → 确定性 finalizer（合并分数 / 过滤白名单 / 生成三情景）
+  → schema 校验 + 数字审计 + 快照冻结 + 落库
+```
+
+- **扫描阶段不调用模型**：所有分数、排序、评级由固定公式产生，同一面板重复跑结果一致。
+- **四个领域角色只拿自己的切片**：行业角色只拿 5 个行业，风格角色只拿 6 个风格；避免 13 行 × 6 份重复上下文。
+- **风险审查只能降级**：`downgrades` 的 `delta` 限制在 -1..-15；不能新增主题、不能升级、不能改闸门。
+- **配置经理只做取舍**：输入是 13 行扫描 + 四份角色结论 + 风险意见 + 只读闸门；输出的 `buy/avoid` 必须引用已有 `theme_id`。
+- **确定性 finalizer 收口**：分数合并公式、评级阈值、闸门白名单过滤、`buy` 为空/白名单过滤都在代码里完成；模型输出不合约直接丢弃/降级，不把最终排序交给模型。
+- **模型不能修改闸门**：闸门先算、只读传入；报告里的 gate 与数据库不一致时以数据库为准。
+
+角色输入输出（固定 schema）：
+
+| 角色 | 输入 | 输出 |
+|---|---|---|
+| 大盘/择时 | 指数、宽度、成交额、涨跌停、两融、闸门 | 1 行大盘、stance、confidence |
+| 情绪/资金 | 情绪序列、宽度、涨跌停 | 1 行情绪、阶段、风险 |
+| 行业 | 5 个行业切片 + 指数背景 | 5 行行业评分/买入/回避 |
+| 风格 | 6 个风格切片 | 6 行风格评分/切换判断 |
+| 反方/风险 | 13 行 + 四份结论 | 只给 downgrade/风险/缺口 |
+| 配置经理 | 扫描 + 四份结论 + 风险 + 闸门 | regime、buy/avoid、三情景、watching |
+
+- 报告里的 `buy`/`avoid` 最多各 5 条，必须是 `theme_id` 引用，不能写股票代码/名称。
+
+**输出 schema（固定）**
+
+```json
+{
+  "as_of": "2026-11-27",
+  "regime": {
+    "label": "进攻|均衡|防守|冰点",
+    "score": 0,
+    "summary": "3-5 句，至少 4 个数字",
+    "drivers": ["..."],
+    "risks": ["..."]
+  },
+  "themes": [
+    {
+      "id": "market|sentiment|style:large|industry:白酒",
+      "name": "白酒",
+      "kind": "market|sentiment|style|industry",
+      "stage": "启动|扩散|高潮|退潮|震荡|防御",
+      "score": 0,
+      "rating": "超配|标配|低配|回避",
+      "horizon": "1-4w|1-3m",
+      "now": "现在怎样",
+      "why": "为什么",
+      "entry": "什么条件下才买",
+      "avoid": "什么情况下不碰/退出",
+      "evidence": [{"claim": "...", "source": "表/字段/日期"}]
+    }
+  ],
+  "buy": [{"theme_id": "industry:白酒", "priority": 1, "conditions": "...", "position_range": "..."}],
+  "avoid": [{"theme_id": "industry:...", "reason": "...", "trigger": "..."}],
+  "styles": [{"style": "大盘", "rating": "超配", "reason": "..."}],
+  "scenarios": {
+    "base": {"probability": 50, "path": "...", "triggers": ["..."]},
+    "bull": {"probability": 25, "path": "...", "triggers": ["..."]},
+    "bear": {"probability": 25, "path": "...", "triggers": ["..."]}
+  },
+  "watching": [
+    {"kind": "prediction|trigger", "metric": "...", "op": ">=|<=", "value": 0, "text": "..."}
+  ],
+  "data_gaps": ["..."]
+}
+```
+
+- `themes` 必须恰好包含 1 个 `market`、1 个 `sentiment`、6 个 `style`、最多 5 个 `industry`；缺数据时允许少，但要有 `data_gaps`。整体研究不包含 `concept` 行。
+- `watching` 复用单主题的结构化判定格式，指标限定在 `SIGNAL_METRICS`；至少 2 条 `prediction`，最多 2 条 `trigger`。
+- 数字审计、快照持久化、SSE、取消、同快照缓存、`snapshot_digest`、`number_audit` 与 1.3 共用同一套实现，不另造一套。
+
+**数据模型**
+
+```sql
+overall_reports(
+  id INTEGER PRIMARY KEY,
+  as_of TEXT NOT NULL,
+  model TEXT,
+  regime TEXT,
+  markdown TEXT,
+  report_json TEXT NOT NULL,
+  snapshot_json TEXT,
+  snapshot_digest TEXT,
+  number_audit_json TEXT,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
+  gate_id INTEGER,
+  created_at TEXT NOT NULL
+)
+```
+
+- 保留最近 50 份；`gate_id` 指向 2.7 的 `gate_states`，允许为空（报告失败但扫描/闸门仍成功）。
+- 快照、指纹、数字审计与 1.3 同构，便于前端复用快照面板。
+
+**API**
+
+```text
+GET  /api/research/overall/context      # 只扫描，不调模型
+POST /api/research/overall              # 生成/复用整体报告
+GET  /api/research/overall/stream       # SSE：scan → gate → model → validate → save
+GET  /api/research/overall/reports
+GET  /api/research/overall/reports/{id}
+```
+
+**验收**
+
+- `GET /api/research/overall/context` 只出扫描结果、不调模型，≤2 s；fixture 下恰好 13 行（或按缺口少行并列出 `data_gaps`）。
+- 行业 Top 5 必须是申万一级名称；`flow_shock` 用 `sw_daily` 成交额可手算复现；连跑三次顺序一致；并列按名称升序。
+- 整体研究不返回题材行；题材只在单主题研究中回答。
+- `POST /api/research/overall` 约 5–7 万 tokens、3–5 分钟；`themes` 数量、`kind` 分布、`gate` 与确定性闸门完全一致。
+- `buy`/`avoid` 中不出现股票代码/名称（fixture 断言）；出现即拒收/纠正。
+- 报告保存 `snapshot_json`、`snapshot_digest`；旧报告的快照不被当前面板覆盖。
+- 缺字段纠正一次；两次仍缺 → 400，不落空壳报告；数字核对低于阈值标黄。
+- 前端「主题 → 整体研究」tab 能显示闸门横幅、13 行总表、4 个领域角色 + 风险 + 配置经理的角色卡、买入/回避、风格、情景、缺口；切回单主题不丢状态。
+- 同一主题页下的整体研究与单主题研究各自历史、缓存互不干扰。
+
+**成本与缓存**
+
+- 扫描阶段 0 模型；整体报告 7 次角色调用（5 领域并行 + 风险 + 配置），目标 ≤7 万 tokens、≤5 分钟。
+- 同 `as_of` + 同输入摘要命中缓存；「重新生成」强制刷新。
+- 模型失败时，闸门（确定性）仍可用；报告失败不阻塞卖出/风控动作。
+
+**不做**
+
+- 不做“所有概念”的全覆盖排名；整体研究不做题材行，题材只在单主题研究中回答。
+- 不做个股推荐清单；不做自动下单。
+- 不让模型修改闸门状态、阈值或 `buy`/`avoid` 的规则来源。
 
 ## 2. 决策与验证（L2）
 
@@ -219,6 +566,7 @@
 **实现**
 
 - `paper/service.py` 虚拟账户：按面板收盘价成交、100 股一手、费用走 `app/fees.py`（佣金万 2.5 最低 5 元 + 印花税 0.05% + 过户费 0.001%）；净值由交易重放，停牌沿用上一收盘。
+- 个股侧闸门接入**暂不启用**：当前只做整体研究里的确定性闸门，模拟盘硬拦截留到后续整体接入。
 - `paper/review.py`：每条推演冻结 as-of 日收盘价为入场价，算 T+5 / T+20 收益与相对沪深300 超额；看多需上涨、空仓 / 否决需下跌，|收益| < 1% 记中性；`prediction` 与 `trigger` 分开统计。
 
 **验收**
@@ -282,6 +630,176 @@
 - 复盘：一字板样本 `fillable=0` 且不进命中率；`GET /api/picks/review` 返回样本数、T+1/T+5 命中率与平均超额，样本 <20 只标「样本不足」。
 - 口径：清单只能引用 `as_of` 及之前的数据，生成时间晚于 `as_of` 收盘；禁止用旧面板推荐明天。
 - 成本：生成 0 tokens；开启点评时 ≤2k tokens，点评失败不影响清单。
+
+### 2.7 主题侧出手闸门
+
+**定位**
+
+> 当前实现范围：只生成并展示整体研究里的确定性闸门；个股侧硬拦截**暂不启用**。下表是后续整体接入的设计，不是当前已生效行为。
+
+- 闸门是「整体研究（1.4）→ 个股策略操作」之间的**硬前置**：只有主题侧允许，个股策略才能产生新的买入动作。
+- 闸门本身是**确定性规则**，不依赖模型。整体研究报告只解释它，不能修改它；模型失败时闸门仍然可用。
+- 不阻塞研究、回测、观察、卖出/减仓/止损；只阻塞**新开多头仓位**。
+
+**状态与语义**
+
+| 状态 | 语义 | 新开多头 | 卖出/减仓 | 研究/回测 |
+|---|---|---|---|---|
+| `open` | 主题侧通过，可正常进攻 | 允许（仍需逐主题检查） | 允许 | 允许 |
+| `selective` | 只允许指定主题/风格，仓位受限 | 仅白名单 + 仓位上限 | 允许 | 允许 |
+| `closed` | 主题侧不通过 | 禁止 | 允许 | 允许 |
+
+- `selective` 必须带 `allowed` 白名单；白名单为空时等同 `closed`。
+- `closed` 不是“看空”，只是“不开新仓”；不得阻止止损、减仓、风控退出。
+- 闸门过期（`as_of` 不是最新交易日）按 `closed` 处理，并在 API 返回 `stale=true`。
+
+**评分（预注册常量）**
+
+```python
+GATE_WEIGHTS = {
+    "trend": 0.30,
+    "breadth": 0.20,
+    "liquidity": 0.15,
+    "sentiment": 0.15,
+    "risk": 0.20,
+}
+GATE_SELECTIVE_SCORE = 45
+GATE_OPEN_SCORE = 65
+GATE_SELECTIVE_CAP_PCT = 50
+GATE_OPEN_CAP_PCT = 80
+```
+
+- `trend`：沪深300 相对 MA20/MA60、20 日收益、5 日收益；
+- `breadth`：上涨占比、站上 MA20 比例；
+- `liquidity`：成交额 / 20 日均额；
+- `sentiment`：情绪分数 250 日分位；
+- `risk`：跌停家数、两融 5 日变化、20 日波动；风险越高分越低。
+- 每项 0–100，按权重合成 `gate_score`；具体映射写进 `overall/gate.py` 常量与单测，不在报告里临时改。
+
+**硬否决（优先于分数）**
+
+任一命中 → `closed`：
+
+- 沪深300 收盘 < MA20，且全市场站上 MA20 比例 <30%；
+- 跌停家数 >50；
+- 成交额 / 20 日均额 <0.65；
+- 两融余额 5 日变化 < -5%；
+- 数据缺失/滞后/`as_of` 不是最新交易日。
+
+**白名单生成**
+
+- 行业：1.4 扫描中的 5 个行业里，`rating` 为超配/标配且 `score >= 60` 的，最多 5 个；
+- 风格：1.4 扫描中评分最高的 1 个风格；
+- `open` 仍保留白名单：不是“所有板块都能买”，而是“闸门打开 + 该主题自身通过”；但白名单不额外缩到 3/2 个，避免与“只操作前 5”口径冲突。
+
+**数据模型**
+
+```sql
+gate_states(
+  id INTEGER PRIMARY KEY,
+  as_of TEXT NOT NULL,
+  status TEXT NOT NULL,             -- open | selective | closed
+  score INTEGER NOT NULL,
+  allowed_json TEXT NOT NULL,       -- [{kind,key,rating,score}]
+  position_cap_pct INTEGER NOT NULL,
+  reasons_json TEXT NOT NULL,       -- 逐项分数/硬否决/缺口
+  snapshot_digest TEXT,
+  report_id INTEGER,                -- 可为空：模型失败也有闸门
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+)
+
+gate_checks(
+  id INTEGER PRIMARY KEY,
+  gate_id INTEGER NOT NULL,
+  requested_kind TEXT NOT NULL,     -- industry | style | market | unknown
+  requested_key TEXT NOT NULL,
+  action TEXT NOT NULL,             -- buy | add | sell | reduce
+  allowed INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)
+```
+
+- `gate_states` 每个交易日最多一条“当前闸门”；重算保留历史，最新一条生效。
+- `gate_checks` 只追加，用于回答“这笔买入当时为什么被拦/放行”。
+- 买入决策（推演、今日推荐、模拟盘）应记录 `gate_id`，便于事后审计。
+
+**API**
+
+```text
+GET  /api/research/gate/latest?refresh=true
+POST /api/research/gate/check
+GET  /api/research/gate/history
+```
+
+`POST /check` 参数：
+
+```json
+{"kind": "industry", "key": "白酒", "action": "buy"}
+```
+
+返回：
+
+```json
+{
+  "allowed": false,
+  "status": "selective",
+  "reason": "白酒不在本周白名单",
+  "gate_id": 12,
+  "as_of": "2026-11-27",
+  "position_cap_pct": 50,
+  "stale": false
+}
+```
+
+- `refresh=true` 用当前面板重算，0 模型调用；无面板/数据缺口时返回 `closed`，不返回“未知”。
+- `check` 必须落 `gate_checks`；`action` 为 `sell/reduce` 时永远 `allowed=true`，只记录不拦截。
+
+**与个股策略的接入点**
+
+| 入口 | 行为 |
+|---|---|
+| 今日推荐 `picks` | 生成前检查闸门；`closed` 返回空清单 + 原因；`selective` 只保留白名单主题；不满足的写入 `skipped` |
+| 模拟盘 `paper/service.py` | 新开仓/加仓调用 `check`；`closed` 或主题不在白名单 → 409；卖出/减仓放行 |
+| 选股器 `screener` | 不拦截查询；结果增加 `executable` / `gate_reason`，前端标“只研究，不可执行” |
+| 个股深度/技术快诊 | 不拦截研究；报告头显示闸门状态；不产生自动买入 |
+| 回测 | 不接入闸门，避免用未来闸门污染历史；只在报告里注明“回测未模拟闸门” |
+
+**展示**
+
+- 主题页「整体研究」顶部固定闸门横幅：`open/selective/closed`、分数、仓位上限、白名单、过期时间、硬否决原因。
+- 选股页、个股页、今日推荐、模拟盘显示同一枚闸门徽章；点击回到整体研究。
+- `closed` 时按钮文案改为「禁止新开仓（可卖出）」，不要只把按钮置灰而不解释。
+
+**复盘与校准**
+
+- 每个交易日保存闸门快照；T+5 / T+20 计算：
+  - `open/selective` 后 5 日沪深300 收益、最大回撤；
+  - `closed` 后 5 日沪深300 收益（衡量是否错过）。
+- `gate_reviews` 记录 `gate_id / as_of / t5_return / t5_drawdown / t20_return / false_open / false_closed`。
+- 样本 <20 只展示、不下结论；**不因短期结果自动改阈值**；阈值改动必须单独提交并写明原因。
+
+**验收**
+
+- `GET /api/research/gate/latest` 在 fixture 上返回 `open/selective/closed` 三组；同一面板连跑三次结果一致。
+- 硬否决 4 条各 1 个用例；任一条命中不得返回 `open`。
+- `closed` 时 `paper buy` 返回 409/拒绝，`paper sell` 成功；`picks/generate` 返回空清单 + 原因。
+- `selective` 时白名单内买入放行、白名单外拒绝；`gate_checks` 每次都有记录。
+- 旧闸门（`as_of` 落后最新交易日）返回 `stale=true`，按 `closed` 拒绝新开仓。
+- 模型生成失败时，闸门仍可由 `refresh=true` 计算并用于拦截；整体报告 `report_id` 可为空。
+- 前端在主题页、选股页、个股页、今日推荐、模拟盘显示一致的闸门状态；`closed` 有明确原因。
+- 复盘：fixture 造 T+5 上涨/下跌样本，`false_open` / `false_closed` 计算与手算一致；样本 <20 不写结论。
+
+**风险**
+
+| 风险 | 对策 |
+|---|---|
+| 闸门变成追涨杀跌的择时 | 阈值预注册；`closed` 只拦新开仓，不拦卖出；按 T+5/T+20 复盘而非当天涨跌 |
+| 模型绕过闸门 | 闸门先算、报告只读；报告里的 `gate` 与数据库不一致直接拒收 |
+| 数据缺失导致“假 open” | 缺数据/滞后一律 `closed`，fail-closed |
+| 白名单过窄导致永远不能买 | 白名单按分数与评级生成；`open` 也保留白名单，避免“一开就全买” |
+| 回测被未来闸门污染 | 回测不接入闸门；闸门只用于实时/模拟操作 |
 
 ## 3. 进化（L3）
 

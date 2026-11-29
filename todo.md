@@ -1,8 +1,8 @@
-﻿# 待办与开发路线
+# 待办与开发路线
 
 > 目标在 [goat.md](goat.md)，实现方案与验收标准在 [spec.md](spec.md)；这里是**执行计划**：做什么、按什么顺序、做完怎么算完成。
 > **已完成的东西不在这里重复**——历史见 [CHANGELOG.md](CHANGELOG.md) 与 `git log`。
-> 现状（2026-11-28）：`main` @ `04bf10e`｜301 测试全绿｜面板 1,346 万根日线 / 44 表｜
+> 现状（2026-11-29）：`main` @ `04bf10e`｜326 测试全绿｜面板 1,346 万根日线 / 44 表｜
 > 12 个预设已有「近一年 × 超额年化」周度排名（`preset_batches`，每周六 09:00 自动跑）。
 
 ## 0. 完成定义（每个任务都要过这五关）
@@ -333,6 +333,243 @@ A 档（P7-0 ~ P7-5、P7-7、P7-8）约 **6.5 天**，可与 P6 并行（不共�
 
 ---
 
+## 5A. P10 整体研究与出手闸门（规划）
+
+> **状态：未开始。** 先定口径，再做确定性扫描与闸门，最后才做模型报告与 UI。
+> 目标与验收见 [goat.md](goat.md) 1.4 / 2.7，详细公式与数据模型见 [spec.md](spec.md) §1.4 / §2.7。
+> 关键约束：整体研究只给方向，不推个股；闸门只拦“新开多头”，不拦研究、卖出、止损、回测。
+
+### 5A.1 已拍板的范围
+
+| 项 | 决定 |
+|---|---|
+| 子主题 | 大盘 1 + 情绪 1 + 风格 6（大盘/小盘/价值/成长代理/红利/低波） |
+| 行业 | 只取 5 个：申万一级 31 行业，按当日净流入/流出的绝对值取前 5 |
+| 题材 | 不纳入整体研究；题材只在单主题研究中回答 |
+| 个股 | **不给具体股票**；主题行只提供下钻入口 |
+| 时间 | 1–3 个月为主判断；1–4 周给触发/证伪 |
+| 产品 | 主题页内二级 tab：`单主题研究 / 整体研究` |
+| 闸门 | 主题侧确定性输出 `open/selective/closed`；只有通过且主题在白名单，个股策略才能新开/加仓 |
+
+### 5A.2 任务表
+
+> 进度（2026-11-29）：P10-0/1/2/3/4 第一版、P10-6 的复盘 API/UI 已落地；P10-5 个股侧硬拦截按用户要求暂不启用（`screener` 仅保留研究标注）；`picks` 尚未建、P10-7 文档收尾待补；P10-8 未做。
+
+| # | 任务 | 依赖 | 验收（能跑/能看） | 预估 |
+|---|---|---|---|---|
+| P10-0 | **口径与 fixture**：把行业 `flow_shock`、6 类风格、闸门权重/阈值写成常量；在 `data/` 造可手算的小面板 fixture | — | 每个公式有手算样例；口径改动必须单独提交并写原因 | 0.5–1 天 |
+| P10-1 | **确定性扫描器**：`overall/scan.py` 输出大盘/情绪/风格/行业 Top5 共 13 行（缺数据可少）；`GET /api/research/overall/context` 不调模型 | P10-0 | context ≤2 s；13 行或缺口明确；连跑三次顺序一致；未来函数用例全绿 | 2 天 |
+| P10-2 | **闸门引擎 + 存储 + API**：`overall/gate.py`、`overall/gate_store.py`、`gate_states` / `gate_checks`；`/gate/latest`、`/gate/check`；缺数据/过期 fail-closed | P10-0/P10-1 | `open/selective/closed` 三组 fixture；4 条硬否决各 1 例；`sell` 永远放行；`gate_checks` 有记录 | 1.5 天 |
+| P10-3 | **整体报告（有界多智能体）**：4 个领域角色并行（大盘/情绪/行业/风格）+ 风险审查（只能降级）+ 配置经理（只引用 13 个 id）+ 确定性 finalizer；SSE、取消、缓存、快照/指纹、数字审计、结构化 watching；模型不得改闸门 | P10-1/P10-2 | 5–7 万 tokens、3–5 分钟；`themes` 数量/种类正确；`gate` 与数据库一致；无个股代码/名称；角色失败可降级不空壳 | 3–4 天 |
+| P10-4 | **UI**：主题页加 `整体研究` tab；闸门横幅、13 行总表、4 个领域角色 + 风险 + 配置经理的角色卡、买入/回避、风格、三情景、缺口、报告历史 | P10-2/P10-3 | 切 tab 不丢状态；`closed` 明确显示“禁止新开仓（可卖出）”；表格可按 kind/rating 过滤 | 2 天 |
+| P10-5 | **个股策略接入**：`picks` 生成前过滤；`paper buy/from-run` 新开/加仓过闸门；`screener` 加 `executable`；选股/个股/模拟盘显示同一徽章 | P10-2 + 2.6（若已建） | `closed` 时 picks 空清单+原因、paper buy 409、paper sell 成功；`selective` 白名单外拒绝 | 1.5 天 |
+| P10-6 | **复盘**：`gate_reviews` 记录 T+5/T+20；`false_open` / `false_closed`；样本 <20 只展示 | P10-2/P10-3 | fixture 手算一致；`/api/research/gate/history` 可见；不自动改阈值 | 1 天 |
+| P10-7 | **文档 + 真实面板验收**：README/USAGE/spec/goat 同步；全量 pytest + 前端 build + 一次真实整体报告 | 全部 | `pytest` 全绿、build 通过、真实报告可打开、闸门能拦截一次模拟买入 | 1 天 |
+| P10-8 | **（可选）真成长数据**：补财报增速后把“成长代理”换成真成长；否则保持代理并显式声明 | P10-1 | 有/无财报两套 fixture；报告不把代理写成事实 | 1–2 天 |
+
+### 5A.3 执行顺序
+
+```text
+P10-0 口径
+  → P10-1 扫描器（先能跑出 13 行）
+  → P10-2 闸门（先能拦/放，不依赖模型）
+  → P10-3 报告（模型只解释，不改闸门）
+  → P10-4 UI
+  → P10-5 个股策略接入
+  → P10-6 复盘
+  → P10-7 文档与真实面板
+```
+
+- **P10-2 必须在 P10-3 前**：闸门是硬前置；模型失败不能导致“没有闸门所以放行”。
+- **P10-5 不能绕过 P10-2**：任何新开仓入口只调 `gate.check`，不各自复制阈值。
+- **P10-8 不阻塞前七项**：第一版明确写“成长代理”，不伪装成真成长。
+
+### 5A.4 数据模型与 API（草案）
+
+```sql
+overall_reports(
+  id, as_of, model, regime, markdown, report_json,
+  snapshot_json, snapshot_digest, number_audit_json,
+  prompt_tokens, completion_tokens, gate_id, created_at
+)
+
+gate_states(
+  id, as_of, status, score, allowed_json, position_cap_pct,
+  reasons_json, snapshot_digest, report_id, created_at, expires_at
+)
+
+gate_checks(
+  id, gate_id, requested_kind, requested_key, action,
+  allowed, reason, created_at
+)
+
+gate_reviews(
+  id, gate_id, as_of, t5_return, t5_drawdown, t20_return,
+  false_open, false_closed, created_at
+)
+```
+
+```text
+GET  /api/research/overall/context
+POST /api/research/overall
+GET  /api/research/overall/stream
+GET  /api/research/overall/reports
+GET  /api/research/overall/reports/{id}
+GET  /api/research/gate/latest?refresh=true
+POST /api/research/gate/check
+GET  /api/research/gate/history
+```
+
+- `overall_reports` 最多保留 50 份；`gate_states` 每交易日一条当前，历史保留。
+- `gate_id` 写进买入决策/模拟盘记录，事后能回答“当时闸门是什么状态”。
+
+### 5A.5 预注册门槛（不事后改）
+
+```python
+INDUSTRY_TOP_N = 5
+GATE_SELECTIVE_SCORE = 45
+GATE_OPEN_SCORE = 65
+GATE_SELECTIVE_CAP_PCT = 50
+GATE_OPEN_CAP_PCT = 80
+
+GATE_WEIGHTS = {
+    "trend": 0.30,
+    "breadth": 0.20,
+    "liquidity": 0.15,
+    "sentiment": 0.15,
+    "risk": 0.20,
+}
+```
+
+- 行业：申万一级，`net_flow_yi = sum(当日映射到该 SW1 的个股 moneyflow)/1e4`，`flow_shock=abs(net_flow_yi)`，按 `flow_shock` 取前 5。
+- 整体研究不做题材行；题材只在单主题研究中回答。
+- 硬否决：沪深300 < MA20 且站上 MA20 比例 <30%；跌停 >50；成交额/20 日均额 <0.65；两融 5 日 < -5%；数据过期。
+- 阈值变更必须单独提交，写明原因；不允许“这次先放宽”。
+
+### 5A.6 不做
+
+- 不做全概念/全行业覆盖排名；整体研究不做题材行，题材只在单主题研究中回答。
+- 不做个股推荐清单；整体研究里的 `buy/avoid` 只能引用主题 id。
+- 不做自动下单；闸门只影响模拟盘/今日推荐/个股策略的新开仓。
+- 不让模型修改闸门、阈值、白名单；模型失败时闸门仍由规则生成。
+- 不用闸门拦卖出/止损/研究/回测；回测不模拟闸门，报告里注明。
+
+### 5A.7 风险与验收命令
+
+| 风险 | 表现 | 对策 |
+|---|---|---|
+| 闸门过拟合 | 回测里很准，实盘一开就错 | 阈值预注册；T+5/T+20 复盘；样本 <20 不下结论；先跑纸面 |
+| 假 open / 假 closed | 数据滞后或缺失仍放行 | fail-closed；`as_of` 必须等于最新交易日；硬否决优先 |
+| 白名单过窄 | 永远不能买 | `open` 也保留白名单；按评分/评级生成；可人工复核但需留痕 |
+| 风格代理误导 | 把“成长代理”当成长 | 报告显式写“代理”；P10-8 补真财报后才改口径 |
+| 模型绕过闸门 | 报告写“可以买”但闸门 closed | 闸门先算；报告 `gate` 与数据库不一致直接拒收/纠正 |
+
+验收命令：
+
+```powershell
+# 后端
+..\.venv\Scripts\python.exe -m pytest backend/tests -q
+# 前端
+node node_modules\vue-tsc\bin\vue-tsc.js --noEmit
+node node_modules\vite\bin\vite.js build
+# 手工
+# 1) /api/research/overall/context 看 13 行
+# 2) /api/research/gate/latest 看 open/selective/closed
+# 3) 造 closed，调 /api/research/gate/check?action=buy 应拒绝；action=sell 应放行
+```
+
+---
+
+## 5B. P11 今日复盘重构（规划）
+
+> **状态：未开始。** 今日复盘是独立的大盘日报，不是整体研究的快速入口；前端做**独立完整日报页面**，后端做有界多智能体，参考整体研究的扫描/校验/快照/SSE/缓存。
+> 目标与 schema 见 [spec.md](spec.md) §1.3.1。
+
+### 5B.1 目标
+
+每个交易日收盘后，快速回答：
+
+```text
+今日总结
+→ 大盘 / 情绪 / 风格 三块状态
+→ 板块分析
+→ 操作建议
+→ 明日观察
+→ 昨日观察对照（最后）
+```
+
+第一版**不做**：
+
+- 不并入主题页；
+- 不照搬整体研究的 13 行总表/三情景；
+- 不显示「是否值得出手」；
+- 不做个股侧硬拦截。
+
+但**要做**有界多智能体（4 领域 + 风险 + 日报主编）。
+
+> 进度（2026-11-30）：P11-0/1/2/3/4/5/6 已完成——`app/daily/`、`/api/daily/*`、6 角色、快照/审计/SSE、独立 `DailyReviewPanel`、`daily_chain.py` 已切到 P11；旧版大盘复盘卡片已删除；真实日报 #32 已生成，后端 329 passed、前端 build 通过。P11-7 角色/成本调优继续按需。
+
+### 5B.2 任务表
+
+| # | 任务 | 依赖 | 验收 | 预估 |
+|---|---|---|---|---|
+| P11-0 | **口径与 schema**：固定三状态、板块、action、watching、yesterday_review 字段；准备 fixture | — | schema 文档 + fixture；三状态无评级字段 | 1 天 |
+| P11-1 | **日报扫描输入**：复用 `overall/scan.py`，压成日报所需的大盘/情绪/风格/申万一级板块切片 | P11-0 | `/api/daily/context` 或内部 context 稳定；不调模型 | 1.5 天 |
+| P11-2 | **有界多智能体日报**：4 个领域角色并行（大盘/情绪/风格/板块）+ 风险审查 + 日报主编；确定性 finalizer；一次修复/规则 fallback/数字审计 | P11-1 | 2–3 万 tokens、2–3 分钟；角色失败可降级；三状态/板块/action 结构正确 | 3 天 |
+| P11-3 | **存储/缓存/SSE**：复用 `topic_reports` 固定主题；SSE 角色/阶段/取消；同 as_of 缓存 | P11-2 | 同 as_of 命中缓存；force 才重算；可取消 | 1.5 天 |
+| P11-4 | **昨日对照放最后**：只对照上一交易日；prediction/trigger 分开；无下一日待验证 | P11-2 | 报告末尾有 yesterday_review；不混入命中率 | 1 天 |
+| P11-5 | **独立日报页面**：`DailyReviewPanel.vue`；今日总结、三状态、板块、操作、明日观察、昨日对照折叠；大盘页只留入口 | P11-2/3 | 独立页面；不并主题页；不显示闸门授权 | 2.5 天 |
+| P11-6 | **兼容 API + 测试 + 文档 + 真实面板** | 全部 | 旧 `/api/topics/today` 可用；全量 pytest/build；真实日报 | 1 天 |
+| P11-7 | **角色/成本调优**：角色 prompt、token 上限、失败降级、SSE 进度 | P11-2 | 6 角色稳定；成本/延迟有上限；可复现 | 1.5 天 |
+
+### 5B.3 API 与数据
+
+```text
+GET  /api/topics/today            # 兼容旧入口
+POST /api/topics/today            # 兼容旧入口
+GET  /api/daily/stream            # SSE 生成
+GET  /api/daily/reports
+GET  /api/daily/reports/{id}
+```
+
+- 第一版继续复用 `topic_reports` 固定主题 `今日市场情绪与所处阶段`，不新建表、不迁移历史。
+- 新字段 `today_summary / market_state / sentiment_state / style_state / sectors / action / watching / yesterday_review / agents / fallback` 放 payload。
+- 复用 `snapshot_json` / `snapshot_digest` / `number_audit_json`。
+
+### 5B.4 验收顺序
+
+```text
+P11-0 schema
+  → P11-1 context
+  → P11-2 多智能体生成
+  → P11-3 缓存/SSE
+  → P11-4 昨日对照
+  → P11-5 前端
+  → P11-6 兼容/测试/真实面板
+```
+
+验收命令：
+
+```powershell
+..\.venv\Scripts\python.exe -m pytest backend/tests -q
+node node_modules\vue-tsc\bin\vue-tsc.js --noEmit
+node node_modules\vite\bin\vite.js build
+```
+
+### 5B.5 风险
+
+| 风险 | 对策 |
+|---|---|
+| 三状态互相矛盾 | 三块都从同一份确定性扫描出发；角色只解释，不各自造数 |
+| 日报变成整体研究全文 | 日报固定五段 + 昨日对照；不复制 13 行全表 |
+| 昨日对照抢在开头 | schema/render 都把 `yesterday_review` 放最后 |
+| 规则 fallback 冒充正常报告 | 存 `fallback=true`，前端显示 badge |
+| 多智能体角色跑偏 | 日报主编只能引用四份角色结论；finalizer 校验三状态/板块/action |
+| 模型复述原始统计 | prompt 结论优先；数字审计；正文控制长度 |
+| 旧历史混用 | 旧 `/topics/today` 继续可读；新报告带 schema/口径标记 |
+
+---
+
 ## 6. 承接旧阶段的未完成项
 
 | # | 任务 | 卡在哪 | 预估 |
@@ -370,6 +607,8 @@ A 档（P7-0 ~ P7-5、P7-7、P7-8）约 **6.5 天**，可与 P6 并行（不共�
 | 第 9 天 | P6-13 AI 自构建（等 B/C/D 有素材、记忆有结论） | E 主题驱动可并行 |
 | 第 9–10 天 | P4-3 与模拟盘打通（按策略信号建仓） | — |
 | 剩余 | P2-5 回放（等 ≥30 条上下文）→ P4-4 锦标赛 | 冷启动并行 |
+
+> P10（整体研究 + 闸门）单独排 **10–14 天**：先 P10-0/1/2 把扫描与闸门跑通（约 4 天），再 P10-3/4 做多智能体报告与 UI（约 5–6 天），P10-5/6 接入个股策略并复盘（约 2.5 天），P10-7 收尾。P10-5 如果 2.6 还没建，先接模拟盘 `paper`，不要为闸门硬造今日推荐。
 
 > P7 记忆检索（§3）与 P6 不共享文件，可并行；决策层 replay 已就绪，P7-6 的 live 配对等 ≥30 上下文 + ≥30 判定。
 
