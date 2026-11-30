@@ -176,7 +176,7 @@ def panel(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------- spec
-def test_spec_rejects_unknown_field():
+def test_spec_rejects_unknown_field(panel):
     with pytest.raises(BacktestError, match="未知字段"):
         service.run({"query": {"filters": [{"field": "pe_ratio", "op": "<", "value": 1}]}},
                     persist=False)

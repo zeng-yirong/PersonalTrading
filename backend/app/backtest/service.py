@@ -103,6 +103,11 @@ def execute(spec, warnings: list[str], persist: bool = True,
             bars = data.load_bars(conn, symbols, days[0], spec.end)
             limits = data.load_limits(conn, ts_codes, days[0], spec.end)
             benchmark = data.load_benchmark(conn, spec.benchmark, days)
+            benchmark_endpoints = conn.execute(
+                "SELECT COUNT(DISTINCT trade_date) FROM index_daily "
+                "WHERE ts_code = ? AND trade_date IN (?, ?) AND close > 0",
+                [spec.benchmark, days[0], days[-1]],
+            ).fetchone()[0] == 2
 
     _add_warnings(warnings, spec, picks, coverage, benchmark)
     simulated = engine.simulate(spec, days, picks, bars, limits, benchmark, warnings)
@@ -112,6 +117,7 @@ def execute(spec, warnings: list[str], persist: bool = True,
         "spec": spec.to_dict(),
         "coverage": coverage,
         "metrics": simulated["metrics"],
+        "benchmark_endpoints": benchmark_endpoints,
         "nav": simulated["nav"],
         "periods": simulated["periods"],
         "trades": simulated["trades"],

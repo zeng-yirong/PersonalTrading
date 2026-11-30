@@ -22,7 +22,7 @@ from typing import Optional
 
 SKILL_DIR = Path(__file__).resolve().parent
 MANIFEST = SKILL_DIR / "manifest.json"
-MAX_SKILLS = 5
+MAX_SKILLS = 6
 MAX_CHARS = 2400          # ≈1.2k 汉字 token，留出余量
 
 

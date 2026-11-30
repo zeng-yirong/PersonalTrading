@@ -1,6 +1,14 @@
 {
   "skills": [
     {
+      "id": "portfolio-decision",
+      "version": "v0.1",
+      "status": "champion",
+      "roles": ["portfolio"],
+      "file": "portfolio-decision.md",
+      "summary": "收盘后按绑定策略生成次日目标仓位，分离计划、成交与复盘。"
+    },
+    {
       "id": "equity-desk",
       "version": "v0.1",
       "status": "champion",

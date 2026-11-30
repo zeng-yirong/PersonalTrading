@@ -48,6 +48,7 @@ export type SectionKey =
   | 'watchlist'
   | 'universe'
   | 'strategy'
+  | 'picks'
   | 'paper'
   | 'topic'
   | 'factor'

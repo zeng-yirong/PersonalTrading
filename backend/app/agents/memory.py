@@ -226,6 +226,18 @@ def sync(limit: Optional[int] = None) -> int:
                     (cursor.lastrowid, item["body"], item["title"]),
                 )
                 written += 1
+        for row in conn.execute(
+            "SELECT d.* FROM paper_book_days d WHERE NOT EXISTS "
+            "(SELECT 1 FROM memory_index m WHERE m.kind='组合复盘' AND m.ref_id=d.id)"
+        ):
+            cursor = conn.execute(
+                "INSERT INTO memory_index(kind,ref_id,title,body,decision,as_of,updated_at) "
+                "VALUES('组合复盘',?,?,?,?,?,?)",
+                (row["id"], row["title"], row["lesson"], row["lesson"], row["day"], now_iso()),
+            )
+            conn.execute("INSERT INTO memory_fts(rowid,body,title) VALUES(?,?,?)",
+                         (cursor.lastrowid, row["lesson"], row["title"]))
+            written += 1
     return written
 
 

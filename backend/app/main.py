@@ -24,6 +24,7 @@ from app.routers import (
     ops,
     overall,
     paper,
+    picks,
     quick,
     research,
     screener,
@@ -79,6 +80,7 @@ app.include_router(overall.router)
 app.include_router(daily.router)
 app.include_router(factors.router)
 app.include_router(paper.router)
+app.include_router(picks.router)
 app.include_router(quick.router)
 app.include_router(strategy.router)
 app.include_router(ops.router)

@@ -1,11 +1,11 @@
-"""每周把全部预设策略跑一遍近一年回测，按超额重排。
+"""每周跑模板、观察中与正式策略的近一年、近两年回测，按组重排。
 
     python scripts/preset_backtest.py              # 全部跑一遍并留档
     python scripts/preset_backtest.py --top 5      # 只打印前 5 名
     python scripts/preset_backtest.py --no-save    # 只看不存
 
-12 个预设共用同一段区间（近一年）、同一调仓周期与持仓数，按**超额年化**排序——
-只看绝对收益的话，普涨年份所有策略都"很好"。
+按短 / 中 / 长分组，各策略用自己的执行参数，组内按近一年**超额年化**排序。
+近两年结果随同一批次落库，供今日推荐核对两段成绩。
 """
 
 from __future__ import annotations

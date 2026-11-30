@@ -205,6 +205,33 @@ CREATE TABLE IF NOT EXISTS strategy_runs (
 
 CREATE INDEX IF NOT EXISTS idx_strategy_runs ON strategy_runs(strategy_id, window, id);
 
+CREATE TABLE IF NOT EXISTS pick_batches (
+    id INTEGER PRIMARY KEY,
+    trade_date TEXT NOT NULL UNIQUE,
+    for_date TEXT,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    fingerprint_json TEXT,
+    ranking_batch_id INTEGER,
+    rule_version TEXT NOT NULL,
+    gate_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_picks (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES pick_batches(id),
+    symbol TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    evidence_json TEXT NOT NULL,
+    UNIQUE(batch_id, symbol),
+    UNIQUE(batch_id, rank)
+);
+CREATE TABLE IF NOT EXISTS pick_reviews (
+    pick_id INTEGER PRIMARY KEY REFERENCES daily_picks(id),
+    result_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS paper_trades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     position_id INTEGER,
@@ -218,6 +245,21 @@ CREATE TABLE IF NOT EXISTS paper_trades (
     run_id INTEGER,
     note TEXT,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_books (
+    slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 5),
+    strategy_id TEXT NOT NULL UNIQUE,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS paper_book_days (
+    id INTEGER PRIMARY KEY,
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 5),
+    day TEXT NOT NULL,
+    title TEXT NOT NULL,
+    lesson TEXT NOT NULL,
+    report TEXT NOT NULL,
+    UNIQUE(slot, day)
 );
 
 CREATE TABLE IF NOT EXISTS paper_nav (

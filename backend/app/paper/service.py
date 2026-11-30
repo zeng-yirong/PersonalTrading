@@ -13,6 +13,7 @@ Rules that matter for a review to mean anything:
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
 from typing import Any, Optional
 
@@ -105,14 +106,16 @@ def trade(
     if side not in {"buy", "sell"}:
         raise PaperError("side 只能是 buy 或 sell")
 
-    account = ensure_account()
+    ensure_account()
     day, price = _latest_close(symbol)
+    if not math.isfinite(price) or price <= 0:
+        raise PaperError("当前收盘价无效，无法成交")
     if shares is None:
         if amount is None:
             raise PaperError("需要指定 shares 或 amount")
         shares = _shares_from_amount(float(amount), price)
     shares = float(shares)
-    if shares <= 0:
+    if not math.isfinite(shares) or not shares.is_integer() or shares <= 0:
         raise PaperError(f"按当前价 {price:.2f} 元，这个金额买不到一手（100 股）")
     if side == "buy" and shares % LOT != 0:
         raise PaperError(f"A 股买入必须是 {LOT} 股的整数倍，收到 {shares:g} 股")
@@ -122,6 +125,8 @@ def trade(
     name = (store.get_symbol(symbol) or {}).get("name") or symbol
 
     with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        account = conn.execute("SELECT cash FROM paper_account WHERE id=1").fetchone()
         if side == "buy":
             if gross + fee > account["cash"] + 1e-6:
                 raise PaperError(

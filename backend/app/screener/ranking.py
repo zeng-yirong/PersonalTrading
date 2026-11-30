@@ -101,6 +101,8 @@ def run_all(
             "label": strategy["name"],
             "horizon": horizon,
             "params": params,
+            "query": strategy["query"],
+            "benchmark_endpoints": bool((result or {}).get("benchmark_endpoints")),
             "status": "ok" if result else "failed",
             "error": error,
             "start": spec.get("start"),
@@ -117,6 +119,11 @@ def run_all(
                     {**base, "start": start_2y, "end": end.isoformat()}, persist=False
                 )
                 long_metrics = _metrics_of(long_result)
+                long_spec = long_result.get("spec") or {}
+                long_metrics.update(
+                    start=long_spec.get("start"), end=long_spec.get("end"),
+                    benchmark_endpoints=bool(long_result.get("benchmark_endpoints")),
+                )
             except Exception as exc:  # noqa: BLE001
                 long_metrics = {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -140,7 +147,7 @@ def run_all(
 
     batch = {
         "created_at": now_iso(),
-        "as_of": rows[0].get("end") if rows else None,
+        "as_of": end.isoformat() if end else None,
         "start": rows[0].get("start") if rows else None,
         "end": rows[0].get("end") if rows else None,
         "rebalance": rebalance,
@@ -210,11 +217,14 @@ def save(batch: dict[str, Any]) -> int:
     return batch_id
 
 
-def latest() -> Optional[dict[str, Any]]:
+def latest(as_of: Optional[date] = None) -> Optional[dict[str, Any]]:
+    where = "WHERE as_of <= ? " if as_of else ""
+    order = "as_of DESC, id DESC" if as_of else "id DESC"
     with connection() as conn:
         row = conn.execute(
             "SELECT id, created_at, as_of, start, end, rebalance, top_n, rows_json "
-            "FROM preset_batches ORDER BY id DESC LIMIT 1"
+            f"FROM preset_batches {where}ORDER BY {order} LIMIT 1",
+            [as_of.isoformat()] if as_of else [],
         ).fetchone()
     if row is None:
         return None

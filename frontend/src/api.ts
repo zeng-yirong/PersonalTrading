@@ -1,3 +1,4 @@
+import type { PaperBook, PaperReport } from './paper'
 import type {
   AgentCalibration,
   AgentRunSummary,
@@ -68,7 +69,15 @@ import type {
   WatchlistItem,
   WatchlistMetric,
 } from './types'
+import type { PickBatch, PickHistory } from './picks'
 const BASE = '/api'
+
+export const picksApi = {
+  current: () => request<PickBatch | null>('/picks'),
+  history: () => request<PickHistory>('/picks/review?days=10'),
+  generate: () => request<PickBatch | { status: 'skipped'; reason: string }>('/picks/generate', { method: 'POST' }),
+  refreshReviews: () => request<{ updated: number }>('/picks/review/refresh', { method: 'POST' }),
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
@@ -267,6 +276,11 @@ export const api = {
   dailyReport: (id: number) => request<DailyReport>(`/daily/reports/${id}`),
 
   paperSummary: () => request<any>('/paper/summary'),
+  paperBooks: () => request<{ books: PaperBook[] }>('/paper/books'),
+  paperHistory: (slot: number) => request<PaperReport[]>(`/paper/books/${slot}/history`),
+  paperClose: () => request<{ day: string; errors: string[] }>('/paper/books/review', {method:'POST'}),
+  paperTrade: (symbol: string, side: string, shares: number) =>
+    request<{trade_date:string;price:number;fee:number}>('/paper/trade', {method:'POST', body:JSON.stringify({symbol,side,shares})}),
   paperPositions: () => request<{ count: number; positions: any[] }>('/paper/positions'),
   paperNav: () => request<{ count: number; series: any[] }>('/paper/nav'),
   paperTrades: (limit = 50) => request<{ count: number; trades: any[] }>(`/paper/trades?limit=${limit}`),

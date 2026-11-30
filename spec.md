@@ -2,7 +2,9 @@
 
 > 目标本身写在 [goat.md](goat.md)——本文件承载**功能设计、实现方案与验收**。
 > 编号与 goat.md 的「目标分层」一一对应（0.x / 1.x / 2.x / 3.x），第 4 节对应「质量属性」。
-> 验收命令默认在 `PersonalTrading/` 目录执行，后端跑在 `127.0.0.1:8010`；涉及模型的用例标了 token 预算，跑之前先确认 `.env` 里的 key。
+> 验收命令默认在仓库根目录执行，后端跑在 `127.0.0.1:8010`；涉及模型的用例标了 token 预算，跑之前先确认 `.env` 里的 key。
+
+执行顺序与剩余任务见 [todo.md](todo.md)。下列索引区分已存在的入口和待建接口；验收条件不等于已经通过验收。
 
 ## 通用约定
 
@@ -25,24 +27,24 @@
 | 1.1 单股研究 | `services/market.py`、`indicators.py`、`fundamentals.py`、`detail.py` | `/api/stocks/{symbol}/detail` |
 | 1.2 多智能体推演 | `agents/graph.py`、`nodes.py`、`prompts.py`、`runner.py`、`guards.py` | `scripts/research.py` |
 | 1.3 主题研究 | `topic/context.py`、`prompts.py`、`service.py` | `scripts/topic.py` |
-| 1.3.1 今日复盘 | `topic/daily.py`、`topic/service.py`，待拆 `daily/` | `/api/topics/today` / 后续 `/api/daily` |
-| 1.4 整体研究 | 待建：`overall/scan.py`、`overall/prompts.py`、`overall/service.py`、`routers/overall.py` | `/api/research/overall/context`、`/api/research/overall` |
+| 1.3.1 今日复盘 | `daily/context.py`、`daily/service.py`、`routers/daily.py` | `/api/daily/today`、`/api/daily/context` |
+| 1.4 整体研究 | `overall/scan.py`、`overall/prompts.py`、`overall/service.py`、`routers/overall.py` | `/api/research/overall/context`、`/api/research/overall` |
 | 2.1 选股器 | `screener/fields.py`、`nl.py`、`snapshot.py` | `scripts/screen.py` |
 | 2.2 回测 | `backtest/spec.py`、`features.py`、`engine.py`、`service.py` | `scripts/backtest.py` |
 | 2.3 模拟盘 + 复盘 | `paper/service.py`、`paper/review.py`、`fees.py` | `scripts/paper.py` |
 | 2.4 统一决策账本 | `ops/ledger.py`、`routers/ops.py` | `scripts/ops.py ledger` / `chain` |
 | 2.5 置信度校准 | `agents/runner.py`、`db.py`、`ops/ledger.py`、`guards.py` | `/api/ledger/calibration` |
-| 2.6 今日推荐 | 待建：`picks/service.py`、`picks/store.py`、`routers/picks.py` | `/api/picks` |
-| 2.7 主题侧出手闸门 | 待建：`overall/gate.py`、`overall/gate_store.py`、`routers/overall.py` | `/api/research/gate/latest`、`/api/research/gate/check` |
+| 2.6 今日推荐 | `picks/service.py`、`picks/store.py`、`picks/review.py`、`routers/picks.py` | `/api/picks`、`/api/picks/review` |
+| 2.7 主题侧出手闸门 | `overall/gate.py`、`overall/store.py`、`routers/overall.py` | `/api/research/gate/latest`、`/api/research/gate/check` |
 | 3.0 技能加载 | `app/skills/`、`agents/runner.py`、`agents/commentary.py` | `pytest`、`commentary` 接口 |
 | 3.0.1 技能进化 | 待建：`scripts/replay.py`、`skill_runs` 表 | 回放 + 配对 bootstrap |
 | 3.1 记忆检索 | `agents/memory.py`、`memory_index` / `memory_fts` | `scripts/memory_eval.py` |
-| 3.1.1 经验记忆 | 待建：`agents/experience.py`、`experiences` / `experience_fts` 表 | `/api/experiences`、`scripts/experience.py` |
+| 3.1.1 经验记忆 | `agents/experience.py`、`experiences` / `experience_recalls` 表 | `/api/experiences`、`scripts/experience.py` |
 | 3.2 因子挖掘 | `factor/library.py`、`promoted.py`、`evaluate.py`、`service.py` | `scripts/factor.py` |
 | 3.2.1 外部因子导入 | `factor/alpha158.py`、`academic.py`、`gtja.py`、`fundamental.py` | `factor.py --source ... --incremental` |
 | 3.3 策略自进化 | `strategy/store.py`、待建 `strategy/generator.py` | `/api/strategies` |
 | 3.4 策略周期分类 | `strategy/horizon.py`、`backtest/engine.py`（新指标） | `python scripts/preset_backtest.py` |
-| 3.5 策略来源 A–E | 待建 `strategy/generator.py`、`strategies.invalidation` | `python scripts/generate.py --source ...` |
+| 3.5 策略来源 A–F | A：`scripts/seed_manual_batch.py`；B–F 生成器待建 | A：失效条件为空返回 400；B–F 见 §3.5 |
 
 ## 0. 数据资产（L0）
 
@@ -609,27 +611,36 @@ GET  /api/research/overall/reports/{id}
 
 ### 2.6 今日推荐
 
-**实现（待建）**
+**状态：首版已实现。** 盘后生成下一交易日早盘关注清单（最多 10 只），并展示最近 10 个应生成清单的交易日及最新一组完整 T+5 结果。研究参考，不下单，也不写模拟持仓。
 
-- **只推荐 champion**：读 `strategies` 表 `status='champion'`，用最近一批 `strategy_runs` 的 1 年 `excess_cagr_pct` 排序，要求 2 年窗口同为正；最多取前 3 个。candidate / watch 一律不进，**没有合格策略就返回空清单 + 原因，不凑数**。
-- **选股**：用策略自己的 `query_json` 跑 `screener/snapshot.py` 的当日快照；按「策略权重（第 1/2/3 名 = 1.0/0.8/0.6）× 策略内排序（有 `sort` 用 `sort`，否则按成交额）」合并去重，最多 10 只；同一策略 ≤4 只、同一行业 ≤3 只。
-- **过滤**：停牌（当日无 K）、ST / *ST、上市 <60 个交易日、20 日均额 <5000 万、次日大概率买不到（今日涨停且换手异常）——最后一种不直接删，标 `chased` 留给复盘区分。
-- **每只输出**：`strategy_id` / `strategy_name`、命中条件、参考入场区间（当日收盘 ±1.5%，次日高开 >3% 标「不追」）、参考仓位（`min(10%, 100 / top_n)`）、失效条件（跌破 MA20 或策略条件失效）、风险点、`as_of`；整份清单标「研究参考，不是买入指令」。
-- **时点与前置检查**：工作日 18:20 作为 `daily_chain.py` 第 4 步（复盘刷新 → 今日复盘 → 自动推演 → 今日推荐）；`daily` 最新日必须 = 当日，否则拒绝生成并写明原因；非交易日不生成，页面展示最近一份并标 `for_date`。
-- **落库**：`daily_picks`（`trade_date`, `for_date`, `strategy_id`, `symbol`, `rank`, `score`, `entry_low`, `entry_high`, `max_position_pct`, `reasons_json`, `invalidation`, `chased`, `created_at`）；`pick_reviews`（`pick_id`, `entry_date`, `entry_price`, `fillable`, `t1_return`, `t1_excess`, `t5_return`, `t5_excess`, `outcome`）。
-- **复盘**：次日**开盘价**入场；一字涨停 / 停牌 / 高开 >3% 记 `fillable=0`，不进命中率；T+1 与 T+5 用复权收盘算相对沪深300 超额；主判定 T+5 超额 >1% 为正确、<-1% 为错误、其余中性。
-- **API / UI**：`GET /api/picks?date=`、`POST /api/picks/generate`、`GET /api/picks/review`；导航新增「今日推荐」，展示清单、来源策略与次日复盘；生成 0 次模型调用（可选点评另算，≤2k tokens 且可关）。
-- **复现**：评分与排序末尾固定 `symbol ASC`；同一份面板 + 同一批 champion 重跑，清单、顺序、仓位完全一致。
+#### 生成规则
 
-**验收**
+1. 信号日记为 T，生成时间须晚于 T 收盘，面板最新日须等于 T；用交易日历取下一交易日 `for_date`，缺日历或面板未就绪时不猜测、不用旧面板补推。周末展示最近一份，并标明实际信号日和目标日。
+2. 只用当前正式策略（`champion`）。取截至 T 的最新有效**整批**排名，1 年与 2 年超额年化都须大于 0，两个窗口都必须完整且有真实基准端点；第一版短/中/长各取组内第一（不足不补位），组间不直接比收益。每条策略的两个窗口来自同一批，单条重跑不替代正式批次。旧排名无完整窗口证据需升级后重跑整批。批次截止距 T 超过 10 个交易日时不推荐，无批次、无合格策略、无命中股分别给原因。
+3. 用每条策略原筛选和排序跑 T 日快照；过滤无日线、ST/*ST、上市不足 60 个交易日、20 日均成交额不足 5000 万或缺少判断所需数据的股票。三组同权，按策略内名次合并，`symbol ASC` 兜底；同股保留全部来源，分配一个主来源（按贡献、本组排名及固定组顺序打破并列）；按主来源每策略最多 4 只，同一行业最多 3 只，总计最多 10 只。行业缺失统一归入「未知」，同样限额。生成不调用模型。
+4. 每股保存收盘原价、可成交价格精度下的闭区间（T 收盘价 ±1.5%）、参考仓位上限 `min(10%, 100% / 实际推荐数)`、策略失效条件、风险与命中证据。大盘闸门只展示并留档，不过滤推荐或拦截个股操作。
 
-- `POST /api/picks/generate` 在面板就绪时 ≤2 s，返回 0–10 只；非空时每个 `strategy_id` 都是 champion，且其 1 年、2 年超额年化都 >0。
-- 同一面板连跑三次，清单、顺序、仓位完全一致。
-- 过滤用例各 1 条：停牌、ST、上市第 59 个交易日、20 日均额 4000 万、今日涨停（次日一字）；被过滤的写进 `skipped` 原因。
-- 面板最新日 ≠ 当日时生成失败并返回原因；周末访问显示最近一份且 `for_date` = 下一交易日。
-- 复盘：一字板样本 `fillable=0` 且不进命中率；`GET /api/picks/review` 返回样本数、T+1/T+5 命中率与平均超额，样本 <20 只标「样本不足」。
-- 口径：清单只能引用 `as_of` 及之前的数据，生成时间晚于 `as_of` 收盘；禁止用旧面板推荐明天。
-- 成本：生成 0 tokens；开启点评时 ≤2k tokens，点评失败不影响清单。
+#### 成交与复盘
+
+- T+1 是 **T 后第一个交易日**，T+5 是 **T 后第五个交易日**。例如正常周的周一盘后生成，周二开盘尝试，周二收盘出 T+1，下一周周一收盘出 T+5。不能用自然日或每只股票自己的 K 线顺延。
+- 只模拟 T+1 **开盘一次**。停牌、一字涨停或开在涨停且引擎规则不允许买入、高开 >3%、开盘价不在 `[entry_low, entry_high]` 内都不成交，分开记录原因；边界价可成交。不等待盘中触价，不追价，不顺延。先判明确不可成交原因，再判区间；行情源不完整无法判别时标「缺数据」，不当成停牌或失败。
+- 成交后，以 T+1 复权开盘价为起点，按 T+1/T+5 复权收盘计毛收益，同时减去沪深 300 从同日开盘到同日收盘的区间收益得到超额；两个窗口共用同一个入场时点。明确标记未扣费，不冒充策略回测净收益。缺复权、基准或目标日收盘数据时不判定，不写 0，不挪用下一天行情。
+- T+5 超额 `> +1%` 为正确、`< -1%` 为错误，其余为中性。命中率分母仅含已判定的非中性样本；中性另报，可成交比例用已完成入场检查的推荐数为分母，未查或缺数据另报。T+1 展示平均超额和样本数，不拿它替代 T+5 主判定。少于 20 条非中性判定只展示，不下有效性结论。
+
+#### 持久化、接口与页面
+
+- SQLite 建 `pick_batches`（信号日、目标日、生成状态/原因、面板指纹、排名批次、规则版本、闸门快照）、`daily_picks`（按批次冻结策略来源、原始条件/命中证据、排名、入场区间、失效条件、仓位）、`pick_reviews`（每股一条，分别保存入场、T+1 和 T+5 的日期、数据状态、收益和判定）。日期与批次内股票去重约束兜底；生成事务原子完成，成功清单同日重跑直接复用；失败或面板未就绪可重试。复盘可重复刷新，不改写原始推荐。
+- API：`GET /api/picks?date=` 查单日，`POST /api/picks/generate` 幂等生成当日，`GET /api/picks/review?days=10` 查历史列表与已完成结果，`POST /api/picks/review/refresh` 刷新到期结果。历史窗口按最近 10 个应生成清单的信号交易日构造，对应目标日；不跳过空清单或未生成日。第一版不回填历史推荐，避免拿当前策略资格倒推历史。
+- 独立页面：顶部是下一交易日清单；下面是近 10 个推荐日，每行显示日期、生成状态、推荐数、可成交/不可成交数、T+1 平均超额和 T+5 完成进度，展开看逐股。另置「最新完整 T+5」：若窗口内没有完整日期，继续查最近的已完成历史批次，并注明日期。完整指**有至少一只成交且所有已成交标的都有 T+5 结果、所有入场均已查明**；全空、全部不可成交、缺数据均不冒充完整成绩。冷启动未到期时展示预计最早判定日（如适用），没有数据就明说。
+- 今日推荐只展示领先正式策略的信号与表现。清单生成与到期结果刷新由模块内手动触发，不接入「今日复盘」或 `daily_chain.py`。系统能力更新由模拟持仓、策略回测、主题研究各自承担；推荐不改写上游。不实现自动交易、自动晋级、盘中触发或推送。
+
+#### 验收
+
+- 策略资格：候选被排除、缺任一窗口/超额不正/批次过期不推荐、各组最多一条；去重保留来源，策略与行业配额准确；同输入重复生成顺序一致且不重复写入。
+- 时点：节假日按交易日历跳过、面板滞后拒绝生成、缺后续数据不抢跑；更新策略或批次后历史清单不变。
+- 成交：区间上下边界成交，轻微出界也不成交；高开 >3%、涨停、停牌和数据缺口分别可查；不得盘中补成交。用手算 fixture 验证复权收益与同区间基准、T+5 中性和命中率分母。
+- 页面：10 日中能同时出现空清单、未生成、数据缺失、待验证和完整结果；窗口内无完整结果时查更早批次；没有真实历史不展示示例为真实成绩。
+- 集成：用至少 15 个连续交易日的 fixture 验证生成 → 成交 → 两个窗口 → UI；真实面板验证默认策略资格和空清单路径；跑后端测试与前端构建，确认整个生成路径为 0 次模型调用。
 
 ### 2.7 主题侧出手闸门
 
@@ -991,13 +1002,13 @@ GET  /api/research/gate/history
 - 策略库面板可按周期筛选；分组后组内 <3 条时只展示不排名（人工判读）。
 - 同一策略连跑三次，五个新指标完全一致（`symbol ASC` 兜底）。
 
-### 3.5 策略来源（A–E）
+### 3.5 策略来源（A–F）
 
 **为什么需要这一节**
 
-策略库的管道已经跑通了（template → candidate → watch → champion，分组参数、门槛、周度排名都在），但库里 `champion = 0`。缺的不是管道，是**候选从哪来**。下面五个来源是允许的入口；除此之外不许直接往库里塞条件（比如"看着像"的随手一写）。
+策略库的管道已经跑通了（template → candidate → watch → champion，分组参数、门槛、周度排名都在），但库里 `champion = 0`。缺的不是管道，是**候选从哪来**。下面六个来源是允许的入口；除此之外不许直接往库里塞条件（比如"看着像"的随手一写）。
 
-五个来源的统一约束：
+六个来源的统一约束：
 
 - 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `theme`）；
 - 都走同一条流水线：分组参数 → 回测（1 年 + 2 年，含费用/涨跌停/T+1）→ `horizon.gate_check` → candidate → 观察 8 周 → champion（人工确认）；

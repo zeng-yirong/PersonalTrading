@@ -1,4 +1,4 @@
-"""工作日收盘后的三段式：复盘刷新 → 生成今日复盘（6 角色）→ 自动推演。
+"""盘后任务：复盘刷新 → 今日复盘 → 自动推演 → 模拟组合复盘。
 
 以前是三个独立的定时任务（18:15 / 18:20 / 18:30），合并的理由：
 
@@ -104,11 +104,24 @@ async def main_async(args: argparse.Namespace) -> int:
     steps: list[dict] = []
 
     steps.append(step_review())
-    steps.append(
-        await step_brief(args.force_brief, not args.no_wait, args.wait_tries, args.wait_seconds)
-    )
+    try:
+        steps.append(await step_brief(
+            args.force_brief, not args.no_wait, args.wait_tries, args.wait_seconds
+        ))
+    except Exception as exc:
+        steps.append({"ok": False, "line": f"今日复盘：[失败] {exc}"})
     if not args.skip_run:
-        steps.append(await step_run(args.rounds, if_due=True))
+        try:
+            steps.append(await step_run(args.rounds, if_due=True))
+        except Exception as exc:
+            steps.append({"ok": False, "line": f"自动推演：[失败] {exc}"})
+    try:
+        from app.paper.books import review_all
+        result = review_all()
+        steps.append({"ok": not result["errors"], "line": f"模拟组合复盘：{result['day']} " +
+                      ("；".join(result["errors"]) or "已完成")})
+    except Exception as exc:
+        steps.append({"ok": False, "line": f"模拟组合复盘：[失败] {exc}"})
 
     print()
     for item in steps:
@@ -121,7 +134,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PersonalTrading 收盘后三段式")
+    parser = argparse.ArgumentParser(description="PersonalTrading 收盘后任务")
     parser.add_argument("--skip-run", action="store_true", help="不做自动推演")
     parser.add_argument("--force-brief", action="store_true", help="强制重算今日复盘")
     parser.add_argument("--rounds", type=int, default=1, help="推演的辩论轮数")

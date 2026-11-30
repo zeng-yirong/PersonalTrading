@@ -62,6 +62,11 @@ const items = computed<NavItem[]>(() => [
     icon: ['M4 5h16', 'M7 10h10', 'M10 15h4', 'M4 20l5-3 4 2 6-4'],
   },
   {
+    key: 'picks',
+    label: '今日推荐',
+    icon: ['M4 11l5 5L20 5', 'M4 21h16', 'M4 4h5'],
+  },
+  {
     key: 'paper',
     label: '模拟持仓',
     icon: ['M4 7h16v10H4z', 'M8 12h8', 'M12 8v8'],

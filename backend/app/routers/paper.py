@@ -9,9 +9,29 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.paper import review as review_module
-from app.paper import service
+from app.paper import books, service
 
 router = APIRouter(prefix="/api/paper", tags=["paper"])
+
+
+@router.get("/books")
+async def book_overview():
+    return await run_in_threadpool(books.dashboard)
+
+
+@router.get("/books/{slot}/history")
+async def book_history(slot: int):
+    if not 0 <= slot <= 5:
+        raise HTTPException(404, "组合不存在")
+    return await run_in_threadpool(books.history, slot)
+
+
+@router.post("/books/review")
+async def book_review():
+    try:
+        return await run_in_threadpool(books.review_all)
+    except service.PaperError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class TradeModel(BaseModel):

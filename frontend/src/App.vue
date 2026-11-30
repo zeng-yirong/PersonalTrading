@@ -14,6 +14,7 @@ import type {
 import AppSidebar from './components/AppSidebar.vue'
 import AgentSection from './components/AgentSection.vue'
 import StrategyPanel from './components/StrategyPanel.vue'
+import PicksPanel from './components/PicksPanel.vue'
 import PaperPanel from './components/PaperPanel.vue'
 import FactorPanel from './components/FactorPanel.vue'
 import MarketOverviewPanel from './components/MarketOverview.vue'
@@ -369,6 +370,7 @@ onBeforeUnmount(() => {
               @select="onSelectSymbol"
               @context="openContext"
             />
+            <PicksPanel v-else-if="section === 'picks'" @select="onSelectSymbol" />
             <PaperPanel
               v-else-if="section === 'paper'"
               @select="onSelectSymbol"
