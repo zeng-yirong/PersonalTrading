@@ -177,6 +177,21 @@ def test_empty_generated_and_retryable_stale_panel_are_distinct(scenario, monkey
     assert store.get(signal)["status"] == "generated"
 
 
+def test_empty_generated_can_be_regenerated_when_a_champion_appears(scenario, monkeypatch):
+    client, signal, _, _, _, strategy, _ = scenario
+    monkeypatch.setattr(strategies, "list_strategies", lambda _: [])
+    first = client.post("/api/picks/generate").json()
+    assert first["status"] == "generated" and not first["picks"]
+    assert "正式策略" in first["reason"]
+    monkeypatch.setattr(
+        strategies, "list_strategies",
+        lambda status: [strategy] if status == "champion" else [],
+    )
+    second = client.post("/api/picks/generate").json()
+    assert second["status"] == "generated"
+    assert [pick["symbol"] for pick in second["picks"]] == ["000001", "000002"]
+
+
 def test_failed_generation_keeps_retryable_evidence(scenario, monkeypatch):
     client, signal, _, _, _, _, _ = scenario
     def fail(_):

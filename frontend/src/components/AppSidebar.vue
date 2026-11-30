@@ -28,11 +28,6 @@ const items = computed<NavItem[]>(() => [
     icon: ['M4 19V5', 'M4 19h16', 'M7 15l4-5 3 3 5-7'],
   },
   {
-    key: 'daily',
-    label: '今日复盘',
-    icon: ['M5 4h14v16H5z', 'M8 8h8', 'M8 12h8', 'M8 16h5'],
-  },
-  {
     key: 'watchlist',
     label: '自选',
     icon: ['M12 3.5l2.6 5.2 5.8.8-4.2 4.1 1 5.7-5.2-2.7-5.2 2.7 1-5.7-4.2-4.1 5.8-.8z'],
@@ -53,7 +48,7 @@ const items = computed<NavItem[]>(() => [
   },
   {
     key: 'topic',
-    label: '主题',
+    label: '研究',
     icon: ['M12 3l9 5-9 5-9-5 9-5z', 'M3 13l9 5 9-5'],
   },
   {

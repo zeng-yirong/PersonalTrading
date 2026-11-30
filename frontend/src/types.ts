@@ -44,7 +44,6 @@ export interface QuestionGroup {
 /** 左侧导航分区。选股与回测合并为「策略回测」，模拟持仓独立（2026-11-27）。 */
 export type SectionKey =
   | 'market'
-  | 'daily'
   | 'watchlist'
   | 'universe'
   | 'strategy'

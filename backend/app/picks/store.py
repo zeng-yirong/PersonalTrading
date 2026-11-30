@@ -65,7 +65,13 @@ def save(day, for_date, status, reason, *, version, fingerprint=None, ranking_id
         key = day.isoformat()
         row = conn.execute("SELECT * FROM pick_batches WHERE trade_date = ?", (key,)).fetchone()
         if row and row["status"] == "generated":
-            return _read(conn, row)
+            has_picks = conn.execute(
+                "SELECT COUNT(*) FROM daily_picks WHERE batch_id = ?", (row["id"],)
+            ).fetchone()[0]
+            if has_picks:
+                return _read(conn, row)
+            # 空清单可以被下一次生成替换（当天还没有值得冻结的推荐）。
+            conn.execute("DELETE FROM pick_batches WHERE id = ?", (row["id"],))
         conn.execute(
             """INSERT INTO pick_batches(trade_date, for_date, status, reason,
                 fingerprint_json, ranking_batch_id, rule_version, gate_json, created_at)

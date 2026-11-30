@@ -43,11 +43,15 @@ def _full_window(record, end, length):
 
 
 def qualified(batch, day, days, champions):
+    if not champions:
+        return [], "还没有正式策略（champion）：请先在策略库把观察期结束的策略升为正式"
     if batch is None:
         return [], "没有有效的整批策略回测"
     end = date.fromisoformat(batch["as_of"])
     if sum(end < session <= day for session in days) > MAX_BATCH_AGE:
         return [], "策略回测批次超过 10 个交易日"
+    if not any(row.get("benchmark_endpoints") for row in batch["rows"]):
+        return [], "策略回测批次缺少完整窗口依据：请重跑 python scripts/preset_backtest.py"
     active = {item["id"]: item for item in champions}
     winners = {}
     for row in batch["rows"]:
@@ -170,8 +174,9 @@ def generate():
         return {"status": "not_ready", "reason": "非已收盘交易日或缺交易日历",
                 "trade_date": day.isoformat(), "picks": []}
     existing = store.get(day)
-    if existing and existing["status"] == "generated":
+    if existing and existing["status"] == "generated" and existing["picks"]:
         return existing
+    # 空清单不冻结当天：策略升正式、回测批次更新后允许重算（store.save 会替换空批次）。
     past = [session for session in days if session <= day]
     target = next((session for session in days if session > day), None)
     if not target or panel.latest_trade_date() != day:

@@ -18,7 +18,6 @@ import PicksPanel from './components/PicksPanel.vue'
 import PaperPanel from './components/PaperPanel.vue'
 import FactorPanel from './components/FactorPanel.vue'
 import MarketOverviewPanel from './components/MarketOverview.vue'
-import DailyReviewPanel from './components/DailyReviewPanel.vue'
 import OpsPanel from './components/OpsPanel.vue'
 import SectionBoundary from './components/SectionBoundary.vue'
 import StockContextMenu from './components/StockContextMenu.vue'
@@ -29,6 +28,7 @@ import WatchlistPanel from './components/WatchlistPanel.vue'
 
 const theme = ref<ThemeMode>(readTheme())
 const section = ref<SectionKey>('market')
+const topicTab = ref<'single' | 'overall' | 'daily'>('daily')
 const detailSymbol = ref<string | null>(null)
 const detailKind = ref<'stock' | 'index'>('stock')
 const currentSymbol = ref<string | null>(null)
@@ -184,6 +184,11 @@ function navigate(next: SectionKey) {
   void nextTick(() => {
     contentScroll.value?.scrollTo({ top: 0 })
   })
+}
+
+function openDaily() {
+  topicTab.value = 'daily'
+  navigate('topic')
 }
 
 async function addToWatchlist(payload: StockRef) {
@@ -347,9 +352,8 @@ onBeforeUnmount(() => {
               @refresh="loadOverview"
               @select="onSelectRef"
               @context="openContext"
-              @open-daily="navigate('daily')"
+              @open-daily="openDaily"
             />
-            <DailyReviewPanel v-else-if="section === 'daily'" />
             <WatchlistPanel
               v-else-if="section === 'watchlist'"
               :items="watchlist"
@@ -376,7 +380,11 @@ onBeforeUnmount(() => {
               @select="onSelectSymbol"
               @context="openContext"
             />
-            <TopicSection v-else-if="section === 'topic'" @context="openContext" />
+            <TopicSection
+              v-else-if="section === 'topic'"
+              v-model:active-tab="topicTab"
+              @context="openContext"
+            />
             <FactorPanel v-else-if="section === 'factor'" />
             <AgentSection
               v-else-if="section === 'agent'"

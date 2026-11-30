@@ -420,7 +420,7 @@ function shortState(value?: string | null) {
 </template>
 
 <style scoped>
-.daily-page { max-width: 1180px; margin: 0 auto; padding: 4px 4px 40px; }
+.daily-page { width: 100%; margin: 0; padding: 0 0 40px; box-sizing: border-box; }
 .daily-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 14px; }
 .daily-head h2 { margin: 2px 0 4px; font-size: 22px; }
 .daily-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

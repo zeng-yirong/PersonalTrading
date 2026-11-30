@@ -1,20 +1,42 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import type { StockContextPayload } from '../types'
+import DailyReviewPanel from './DailyReviewPanel.vue'
 import OverallPanel from './OverallPanel.vue'
 import TopicPanel from './TopicPanel.vue'
 
-defineEmits<{
-  (e: 'context', payload: StockContextPayload): void
+type TopicMode = 'single' | 'overall' | 'daily'
+
+const props = defineProps<{
+  activeTab?: TopicMode
 }>()
 
-const mode = ref<'single' | 'overall'>('single')
-const overallOpened = ref(false)
+const emit = defineEmits<{
+  (e: 'context', payload: StockContextPayload): void
+  (e: 'update:activeTab', value: TopicMode): void
+}>()
 
-function selectMode(next: 'single' | 'overall') {
+const mode = ref<TopicMode>(props.activeTab ?? 'daily')
+const overallOpened = ref(mode.value === 'overall')
+const dailyOpened = ref(mode.value === 'daily')
+
+function selectMode(next: TopicMode) {
   mode.value = next
+  emit('update:activeTab', next)
   if (next === 'overall') overallOpened.value = true
+  if (next === 'daily') dailyOpened.value = true
 }
+
+watch(
+  () => props.activeTab,
+  (next) => {
+    if (next && next !== mode.value) {
+      mode.value = next
+      if (next === 'overall') overallOpened.value = true
+      if (next === 'daily') dailyOpened.value = true
+    }
+  },
+)
 </script>
 
 <template>
@@ -23,10 +45,18 @@ function selectMode(next: 'single' | 'overall') {
       <button
         type="button"
         class="topic-mode-tab"
+        :class="{ active: mode === 'daily' }"
+        @click="selectMode('daily')"
+      >
+        今日复盘
+      </button>
+      <button
+        type="button"
+        class="topic-mode-tab"
         :class="{ active: mode === 'single' }"
         @click="selectMode('single')"
       >
-        单主题研究
+        主题研究
       </button>
       <button
         type="button"
@@ -38,6 +68,7 @@ function selectMode(next: 'single' | 'overall') {
       </button>
     </div>
 
+    <DailyReviewPanel v-if="dailyOpened" v-show="mode === 'daily'" />
     <TopicPanel v-show="mode === 'single'" @context="$emit('context', $event)" />
     <OverallPanel v-if="overallOpened" v-show="mode === 'overall'" />
   </div>
