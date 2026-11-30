@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from app.paper import adapt, agents, compare, runtime
 from app.paper import review as review_module
 from app.paper import books, service
 
@@ -16,7 +17,61 @@ router = APIRouter(prefix="/api/paper", tags=["paper"])
 
 @router.get("/books")
 async def book_overview():
+    # Self-healing: if today's close is not recorded, kick a throttled background
+    # catch-up; the response itself is never blocked by it.
+    await run_in_threadpool(runtime.maybe_kick)
     return await run_in_threadpool(books.dashboard)
+
+
+@router.get("/health")
+async def paper_health():
+    """Health bar: data day, last recorded close, which slots are behind, why."""
+    return await run_in_threadpool(runtime.status)
+
+
+@router.post("/catchup")
+async def paper_catchup():
+    try:
+        return await run_in_threadpool(runtime.catch_up, attempts=1)
+    except service.PaperError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+# ------------------------------------------------------------- agent layer
+@router.get("/agents")
+async def agent_overview():
+    """Five agents: horizon, active policy version and the statistical spread."""
+    return await run_in_threadpool(compare.overview)
+
+
+@router.get("/books/{slot}/policies")
+async def book_policies(slot: int):
+    if not 1 <= slot <= 5:
+        raise HTTPException(404, "组合不存在")
+    return {"policies": await run_in_threadpool(agents.policies, slot)}
+
+
+@router.get("/books/{slot}/journal")
+async def book_journal(slot: int, limit: int = Query(20, ge=1, le=100)):
+    if not 1 <= slot <= 5:
+        raise HTTPException(404, "组合不存在")
+    return {"journal": await run_in_threadpool(agents.journal, slot, limit)}
+
+
+class AdaptModel(BaseModel):
+    day: Optional[str] = None
+    dry_run: bool = False
+
+
+@router.post("/adapt")
+async def adapt_now(payload: AdaptModel) -> dict:
+    from datetime import date
+
+    day = date.fromisoformat(payload.day) if payload.day else None
+    try:
+        return await run_in_threadpool(adapt.run_all, day, dry_run=payload.dry_run)
+    except service.PaperError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/books/{slot}/history")

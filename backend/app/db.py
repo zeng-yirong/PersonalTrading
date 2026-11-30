@@ -271,6 +271,126 @@ CREATE TABLE IF NOT EXISTS paper_nav (
     updated_at TEXT NOT NULL
 );
 
+-- 每个模拟盘的章程：周期固定，杠杆与风险预算有上限。改策略可以，改章程不行。
+CREATE TABLE IF NOT EXISTS paper_mandates (
+    slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 5),
+    horizon TEXT NOT NULL,
+    benchmark TEXT NOT NULL DEFAULT '000300.SH',
+    max_positions INTEGER NOT NULL,
+    cash_floor_pct REAL NOT NULL DEFAULT 5.0,
+    levers_json TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- 策略是可版本化的实体：active 在跑，shadow 是刚被替换/挑战中的对照，retired 只留档。
+CREATE TABLE IF NOT EXISTS paper_policies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 5),
+    version INTEGER NOT NULL,
+    parent_id INTEGER,
+    strategy_id TEXT,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,               -- active | shadow | retired
+    spec_json TEXT NOT NULL,
+    rationale TEXT,
+    evidence_json TEXT,
+    effective_from TEXT,
+    retired_at TEXT,
+    retire_reason TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(slot, version)
+);
+CREATE INDEX IF NOT EXISTS idx_paper_policies_slot
+    ON paper_policies(slot, status, version);
+
+-- 每次自适应裁决：keep / tune / rotate / derisk / revert / reject，全自动也要留理由。
+CREATE TABLE IF NOT EXISTS paper_adaptations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    from_policy INTEGER,
+    to_policy INTEGER,
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    metrics_json TEXT,
+    gate_json TEXT,
+    decided_by TEXT NOT NULL DEFAULT 'auto',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_adaptations_slot
+    ON paper_adaptations(slot, day);
+
+-- 影子账：被替换的旧版本继续按同一成交规则跑一个窗口，用于回答“换策略有没有用”。
+CREATE TABLE IF NOT EXISTS paper_trials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    report TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(policy_id, day)
+);
+
+-- 进化提案：paper 的经验卡 → 对某个模块的具体改动；候选、验证、生效、回滚都留档。
+CREATE TABLE IF NOT EXISTS evolution_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    target TEXT NOT NULL,
+    target_key TEXT,
+    slot INTEGER,
+    payload_json TEXT NOT NULL,
+    rationale TEXT,
+    status TEXT NOT NULL,               -- candidate | validated | promoted | rejected | rolled_back
+    evidence_json TEXT,
+    metrics_json TEXT,
+    policy_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    promoted_at TEXT,
+    rolled_back_at TEXT,
+    rollback_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_evolution_status ON evolution_proposals(status, slot);
+
+-- 退出反事实：卖出后 5/10 个交易日的走势，用来判断这条退出规则是否帮了忙。
+CREATE TABLE IF NOT EXISTS paper_exit_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    exit_day TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    exit_price REAL,
+    fwd5_pct REAL,
+    fwd10_pct REAL,
+    bench_fwd5_pct REAL,
+    bench_fwd10_pct REAL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(policy_id, symbol, exit_day, reason)
+);
+
+-- 每个 Agent 的性格与约束：风格、假设、失效条件、单票上限、调仓错峰、风险预算。
+-- 与 mandate 分开：mandate 是周期与总风险，profile 是“这个 Agent 怎么做”。
+CREATE TABLE IF NOT EXISTS paper_profiles (
+    slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 5),
+    style TEXT NOT NULL,
+    thesis TEXT NOT NULL,
+    invalidation TEXT NOT NULL,
+    evaluation_focus TEXT NOT NULL,
+    risk_budget_pct REAL NOT NULL,
+    max_weight_pct REAL NOT NULL,
+    rebalance_offset INTEGER NOT NULL DEFAULT 0,
+    top_n INTEGER NOT NULL,
+    limit_pct REAL NOT NULL,
+    stop_loss_pct REAL NOT NULL DEFAULT 0,
+    take_profit_pct REAL NOT NULL DEFAULT 0,
+    max_holding_days INTEGER NOT NULL DEFAULT 0,
+    sector_cap_pct REAL NOT NULL DEFAULT 0,
+    min_amount REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_reviews (
     run_id INTEGER PRIMARY KEY,
     symbol TEXT NOT NULL,
@@ -497,6 +617,8 @@ def _migrate(conn) -> None:
         ("agent_runs", "skill_version", "TEXT"),
         ("agent_runs", "as_of", "TEXT"),
         ("paper_positions", "entry_adj", "REAL"),
+        ("paper_book_days", "policy_id", "INTEGER"),
+        ("paper_books", "policy_id", "INTEGER"),
         ("strategies", "horizon", "TEXT DEFAULT 'long'"),
         ("strategies", "provenance_json", "TEXT"),
         ("strategies", "invalidation", "TEXT"),

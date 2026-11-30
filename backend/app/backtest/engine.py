@@ -3,12 +3,13 @@
 The rules are the paper account's rules, applied to history:
 
 * a signal is computed on the close of the rebalance day, and the order is filled
-  at the **next open** — using the signal day's close to trade would be free
-  look-ahead;
-* a limit-up open cannot be bought and a limit-down open cannot be sold; a blocked
-  sell is retried on the next day instead of being assumed away;
-* positions are tracked by **adjusted** open (``open * adj_factor``), so a split or
-  a cash dividend is a return rather than a fake gap in the equity curve;
+  on the **next** day — at that day's open by default, or at its close when the
+  spec asks for ``fill="close"`` (e.g. to mirror a paper book that trades the
+  close); using the signal day's price to trade would be free look-ahead;
+* a limit-up fill price cannot be bought and a limit-down fill price cannot be
+  sold; a blocked sell is retried on the next day instead of being assumed away;
+* positions are tracked by **adjusted** fill price (``price * adj_factor``), so a
+  split or a cash dividend is a return rather than a fake gap in the equity curve;
 * the same fees as ``app.fees`` are charged, and lot size is 100 shares.
 
 Positions are equal-weighted with the cash available after the previous period is
@@ -85,6 +86,10 @@ def simulate(
         raise ValueError("区间内没有可执行的调仓日（信号日之后缺少交易日）")
 
     slip = spec.slippage_bps / 10_000.0
+    # The fill price is one bar field for the limit check, the trade record and
+    # the position basis; only the field name changes with the mode.
+    fill_key = "close" if spec.fill == "close" else "open"
+    fill_label = "收盘" if fill_key == "close" else "开盘"
     cash = float(spec.initial_cash)
     positions: list[Position] = []
     periods: list[dict[str, Any]] = []
@@ -107,14 +112,14 @@ def simulate(
             if not position.sell_due:
                 continue
             bar = bars.get(position.symbol, {}).get(day)
-            if bar is None or bar.get("open") is None:
+            if bar is None or bar.get(fill_key) is None:
                 continue  # suspended: retry next day
             limit = limits.get((position.ts_code, day))
             down = limit[1] if limit else None
-            if down and bar["open"] <= down * DOWN_TOLERANCE:
+            if down and bar[fill_key] <= down * DOWN_TOLERANCE:
                 blocked_sells += 1
                 continue  # limit-down: nobody is buying
-            exit_adj = float(bar["open"]) * float(bar.get("adj") or 1.0)
+            exit_adj = float(bar[fill_key]) * float(bar.get("adj") or 1.0)
             proceeds = position.basis * (exit_adj / position.entry_adj)
             fee = fees("sell", proceeds)
             cash += proceeds - fee
@@ -126,7 +131,7 @@ def simulate(
                     "name": position.name,
                     "weight": _weight(position.cost, record["equity"]),
                     "entry_price": round(position.fill_price, 3),
-                    "exit_price": round(float(bar["open"]), 3),
+                    "exit_price": round(float(bar[fill_key]), 3),
                     "return": round((proceeds - fee) / position.cost - 1, 6),
                     "exit_date": day.isoformat(),
                 }
@@ -142,25 +147,25 @@ def simulate(
                     "name": position.name,
                     "side": "sell",
                     "shares": position.shares,
-                    "price": round(float(bar["open"]), 3),
+                    "price": round(float(bar[fill_key]), 3),
                     "fee": fee,
                     "period": position.period + 1,
                 }
             )
 
-        # 3. buys at the open of the day after the signal
+        # 3. buys at the fill price of the day after the signal
         if day in plan:
             signal, picks = plan[day]
             tradable = []
             for pick in picks:
                 bar = bars.get(pick["symbol"], {}).get(day)
-                if bar is None or bar.get("open") is None:
+                if bar is None or bar.get(fill_key) is None:
                     continue  # suspended
                 limit = limits.get((pick["ts_code"], day))
                 up = limit[0] if limit else None
-                if up and bar["open"] >= up * LIMIT_TOLERANCE:
+                if up and bar[fill_key] >= up * LIMIT_TOLERANCE:
                     skipped_buys += 1
-                    continue  # limit-up open: cannot get filled
+                    continue  # limit-up at the fill price: cannot get filled
                 tradable.append((pick, bar))
 
             equity = cash
@@ -178,7 +183,7 @@ def simulate(
                 "note": "",
             }
             for pick, bar in tradable:
-                fill = float(bar["open"]) * (1 + slip)
+                fill = float(bar[fill_key]) * (1 + slip)
                 # The fee is charged on top of the notional, so a budget equal to
                 # the whole cash pile cannot buy a single lot. Step down until the
                 # order (notional + fee) fits.
@@ -300,9 +305,11 @@ def simulate(
         nav_rows, periods, bench, trades, spec, days, skipped_buys, blocked_sells
     )
     if skipped_buys:
-        warnings.append(f"{skipped_buys} 次买入因开盘涨停被跳过（无法成交）")
+        warnings.append(f"{skipped_buys} 次买入因{fill_label}涨停被跳过（无法成交）")
     if blocked_sells:
-        warnings.append(f"{blocked_sells} 次卖出因跌停未能成交，顺延到下一个交易日")
+        # "跌停" alone was the historical wording for the open mode; keep it.
+        sell_block = "跌停" if fill_key == "open" else "收盘跌停"
+        warnings.append(f"{blocked_sells} 次卖出因{sell_block}未能成交，顺延到下一个交易日")
 
     return {
         "nav": [

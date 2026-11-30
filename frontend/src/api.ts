@@ -1,4 +1,4 @@
-import type { PaperBook, PaperReport } from './paper'
+import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
 import type {
   AgentCalibration,
   AgentRunSummary,
@@ -277,6 +277,19 @@ export const api = {
 
   paperSummary: () => request<any>('/paper/summary'),
   paperBooks: () => request<{ books: PaperBook[] }>('/paper/books'),
+  paperAgents: () => request<PaperOverview>('/paper/agents'),
+  paperHealth: () => request<PaperHealth>('/paper/health'),
+  evolutionProposals: () =>
+    request<{ proposals: EvolutionProposal[] }>('/evolution/proposals'),
+  paperCatchup: () =>
+    request<{ ok: boolean; skipped?: boolean; reason?: string }>('/paper/catchup', {
+      method: 'POST',
+      body: '{}',
+    }),
+  paperJournal: (slot: number) =>
+    request<{ journal: PaperJournalEntry[] }>(`/paper/books/${slot}/journal`),
+  paperAdapt: (dryRun = true) =>
+    request<any>('/paper/adapt', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }),
   paperHistory: (slot: number) => request<PaperReport[]>(`/paper/books/${slot}/history`),
   paperClose: () => request<{ day: string; errors: string[] }>('/paper/books/review', {method:'POST'}),
   paperTrade: (symbol: string, side: string, shares: number) =>

@@ -10,6 +10,7 @@
 | P7 / P8 记忆 | 保留现有工具，积累真实配对样本 | ≥30 条上下文且 ≥30 条已判定；经验评测另需 active 卡 |
 | P10 整体研究 | 核对个股执行入口；目前只展示闸门，不承诺已拦截买入 | 接入后验证关闭时拒绝新开/加仓、仍允许卖出 |
 | P11 今日复盘 | 用相邻两个交易日的真实日报核对昨日观察 | 预测计命中率，条件计触发率，缺后续数据标待验证 |
+| 进化层 P3/P4 | P0–P2 已落地（2026-12-01）；P3/P4 见 §5D，等 4–6 周真实样本再开 | 模块参数/策略先验过回测门；skill 附注有 replay A/B 与过期 |
 
 ## 0. 完成定义（每个任务都要过这五关）
 
@@ -488,7 +489,7 @@ node node_modules\vite\bin\vite.js build
 
 ## 5B. P11 今日复盘
 
-> **已交付**：独立日报页面、六角色生成、缓存、SSE 与盘后任务链。下表保留验收项；昨日对照仍需下一交易日真实数据验证。
+> **已交付**：研究第三个 tab、六角色生成、缓存、SSE 与盘后任务链。下表保留验收项；昨日对照仍需下一交易日真实数据验证。
 > 目标与 schema 见 [spec.md](spec.md) §1.3.1。
 
 ### 5B.1 目标
@@ -513,7 +514,7 @@ node node_modules\vite\bin\vite.js build
 
 但**要做**有界多智能体（4 领域 + 风险 + 日报主编）。
 
-> 进度（2026-11-30）：P11-0/1/2/3/4/5/6 已完成——`app/daily/`、`/api/daily/*`、6 角色、快照/审计/SSE、独立 `DailyReviewPanel`、`daily_chain.py` 已切到 P11；旧版大盘复盘卡片已删除；真实日报 #32 已生成，后端 329 passed、前端 build 通过。P11-7 角色/成本调优继续按需。
+> 进度（2026-11-30）：P11-0/1/2/3/4/5/6 已完成——`app/daily/`、`/api/daily/*`、6 角色、快照/审计/SSE、独立 `DailyReviewPanel`、`daily_chain.py` 已切到 P11；旧版大盘复盘卡片已删除；真实日报 #33 已生成，昨日对照完成（0/2），后端 330 passed、前端 build 通过。P11-7 角色/成本调优继续按需。
 
 ### 5B.2 任务表
 
@@ -524,7 +525,7 @@ node node_modules\vite\bin\vite.js build
 | P11-2 | **有界多智能体日报**：4 个领域角色并行（大盘/情绪/风格/板块）+ 风险审查 + 日报主编；确定性 finalizer；一次修复/规则 fallback/数字审计 | P11-1 | 2–3 万 tokens、2–3 分钟；角色失败可降级；三状态/板块/action 结构正确 | 3 天 |
 | P11-3 | **存储/缓存/SSE**：复用 `topic_reports` 固定主题；SSE 角色/阶段/取消；同 as_of 缓存 | P11-2 | 同 as_of 命中缓存；force 才重算；可取消 | 1.5 天 |
 | P11-4 | **昨日对照放最后**：只对照上一交易日；prediction/trigger 分开；无下一日待验证 | P11-2 | 报告末尾有 yesterday_review；不混入命中率 | 1 天 |
-| P11-5 | **独立日报页面**：`DailyReviewPanel.vue`；今日总结、三状态、板块、操作、明日观察、昨日对照折叠；大盘页只留入口 | P11-2/3 | 独立页面；不并主题页；不显示闸门授权 | 2.5 天 |
+| P11-5 | **研究第三 tab**：`DailyReviewPanel.vue` 挂到 `TopicSection`；今日总结、三状态、板块、操作、明日观察、昨日对照折叠；大盘页只留入口 | P11-2/3 | 研究 tab；不新增一级导航；不显示闸门授权 | 2.5 天 |
 | P11-6 | **兼容 API + 测试 + 文档 + 真实面板** | 全部 | 旧 `/api/topics/today` 可用；全量 pytest/build；真实日报 | 1 天 |
 | P11-7 | **角色/成本调优**：角色 prompt、token 上限、失败降级、SSE 进度 | P11-2 | 6 角色稳定；成本/延迟有上限；可复现 | 1.5 天 |
 
@@ -587,6 +588,35 @@ node node_modules\vite\bin\vite.js build
 | PICKS-2 | 实现开盘成交判定、T+1/T+5 刷新、近 10 日及最近完整 T+5 查询 | 区间边界、缺数据、节假日、收益和命中率分母可手算复核 |
 | PICKS-3 | 增加独立导航、当期清单、近 10 日可展开历史、完整 T+5 摘要 | 测试数据端到端；无真实历史时显示实际状态 |
 | PICKS-4 | 保留手动生成和结果刷新，不接入盘后复盘或任务链；同步 README / USAGE / DESIGN | 后端测试与前端构建通过；用真实面板核查手动生成及结果 |
+
+## 5D. 进化层 P3/P4（以后再做）
+
+> 状态：P0–P2 已落地（2026-12-01）——类型化 `attribution.codes`、退出后 T+5/T+10 反事实、paper→经验卡（3 账或 3 个不重叠周）、`paper_param.limit_pct` 提案注入自适应候选池。
+> 本节只记后续，**不排期**；建议 P2 跑满 4–6 周、有 ≥20 条独立经验证据后再开。
+
+### 5D.1 前置与边界
+
+- 前置：P2 的卡片/提案状态可查、回滚可复现；`experiences` 里 `source='paper'` 的卡有足够独立证据；回测引擎支持 `fill="close"`。
+- 不做：自动改写核心 skill 正文；把组合层经验注入个股推演 prompt；无闸门的 LLM 自由改参数。
+- 总开关：`EVOLUTION_ENABLED`（未建，EVO-P3-0 一并加），关闭时不生成新提案、不应用新参数，但保留已有审计。
+
+### 5D.2 任务表
+
+| # | 任务 | 依赖 | 验收（能跑/能看） | 预估 |
+|---|---|---|---|---|
+| EVO-P3-0 | **模块参数注册表**：`module_params(module, key, value_json, version, status, proposal_id, effective_from, expires_at)`；读方抽象 `evolution.params.active(module, key, default)`；先接回测默认值（止损/行业上限/现金缓冲/调仓周期）与 Ops 告警，不接实时信号 | P0–P2 + 回测 `fill=close` | 参数有界、有到期日；5–10 条代表策略两窗口中位数改善才生效；20 个交易日后不达标自动回滚；关闭总开关后行为回到默认 | 2 天 |
+| EVO-P3-1 | **paper 参数扩展**：`stop_loss / take_profit / sector_cap / rebalance` 以 policy spec override 形式生效，影子版本保留原 profile，做同策略单变量 A/B | EVO-P3-0 + 现有 `paper_trials` | 同一策略只差一个参数，跑满 20 日给出配对差；不通过不改版本；回滚后卡片/提案状态一致 | 1.5 天 |
+| EVO-P3-2 | **策略先验**：`strategy_priors(key, value_json, status, evidence, expires_at)`，只调策略库排序/种子选择，权重有界（如 ±10%），不碰实时选股 | EVO-P3-0 + P6 策略库 | prior 生效前后同一批策略排名可对比；样本外两窗口改善才生效；90 天衰减/过期 | 2 天 |
+| EVO-P4-1 | **skill 附注**：`skill_notes(role, text, version, status, evidence, expires_at)`；`skills.prompt_suffix(role)` 合并 active 附注，`skill_calls` 记录带附注版本；只给 `trader / risk_manager / topic / screener` | P2 + EVO-P3 验证器 | 附注有证据、有 60 天过期；`agents/replay.run_paired` ≥30 条样本或影子精确率不降；跑不赢自动退役 | 2 天 |
+| EVO-P4-2 | **提案看板与溯源链**：lesson → card → proposal → 模块版本 → 下游指标；展示生效前后对比、回滚按钮、全局预算（每模块每 20 日 ≤1 次、每月提案上限） | EVO-P3-0/EVO-P4-1 | 任一参数/skill 变更可一键回溯到原始 paper 日；越预算时拒绝执行；回滚有记录 | 1–1.5 天 |
+| EVO-P4-3 | **（可选）LLM 提议器**：只读卡片/证据/当前参数，输出 strict JSON 提案；必须走 EVO-P3 的验证器，不允许直接写库 | P2 卡片 + EVO-P3 验证器 | 非法 JSON/越界参数直接拒绝；提案与规则生成走同一张表、同一门槛 | 2–3 天 |
+
+### 5D.3 顺序与验收命令
+
+1. EVO-P3-0 → EVO-P3-1（先参数、后 paper 覆盖）→ EVO-P3-2（先排序、后策略库）。
+2. EVO-P4-1 必须在 EVO-P3 的验证器跑通之后；EVO-P4-2 随 EVO-P3-0 一起做最小版；EVO-P4-3 最后。
+3. 每阶段验收：`pytest backend/tests -q` 全绿；`python scripts/evolve.py list` 能看到提案/回滚；真实面板跑一次「观察→提案→生效→回滚」闭环。
+4. 论文级结论暂不追求：5 本账的样本只支撑执行/组合层规则，alpha 类先行只进候选。
 
 ## 6. 承接旧阶段的未完成项
 

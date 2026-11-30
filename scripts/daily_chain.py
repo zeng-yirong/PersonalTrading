@@ -1,4 +1,4 @@
-"""盘后任务：复盘刷新 → 今日复盘 → 自动推演 → 模拟组合复盘。
+"""盘后任务：复盘刷新 → 今日复盘 → 自动推演 → 模拟组合复盘 →（周六）自适应。
 
 以前是三个独立的定时任务（18:15 / 18:20 / 18:30），合并的理由：
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,7 @@ from app.daily import service as daily_service  # noqa: E402
 from app.db import init_db  # noqa: E402
 from app.market.freshness import wait_until_fresh  # noqa: E402
 from app.ops import review as review_job  # noqa: E402
+from app.paper import service as paper_service  # noqa: E402
 from app.agents import daily  # noqa: E402
 from app.agents.llm import LLMError  # noqa: E402
 
@@ -46,6 +48,25 @@ def step_review() -> dict:
     if data.get("judged"):
         line += f"（命中率 {data.get('hit_rate_pct')}%）"
     return {"ok": True, "line": line, "data": data}
+
+
+def step_paper_review(tries: int = 2, delay: float = 30.0) -> dict:
+    """Close the books, retrying once: the panel is often still being written."""
+    last: Exception | None = None
+    for attempt in range(1, max(1, tries) + 1):
+        try:
+            from app.paper.books import review_all
+
+            result = review_all()
+            return {"ok": not result["errors"], "line": f"模拟组合复盘：{result['day']} " +
+                    ("；".join(result["errors"]) or "已完成")}
+        except Exception as exc:  # noqa: BLE001 - retried, then reported
+            last = exc
+            if attempt < tries:
+                print(f"[警告] 模拟组合复盘第 {attempt} 次失败：{exc}，{delay:.0f}s 后重试",
+                      file=sys.stderr)
+                time.sleep(delay)
+    return {"ok": False, "line": f"模拟组合复盘：[失败] {last}"}
 
 
 async def step_brief(force: bool, wait: bool, tries: int, interval: float) -> dict:
@@ -116,12 +137,22 @@ async def main_async(args: argparse.Namespace) -> int:
         except Exception as exc:
             steps.append({"ok": False, "line": f"自动推演：[失败] {exc}"})
     try:
-        from app.paper.books import review_all
-        result = review_all()
-        steps.append({"ok": not result["errors"], "line": f"模拟组合复盘：{result['day']} " +
-                      ("；".join(result["errors"]) or "已完成")})
+        steps.append(step_paper_review())
     except Exception as exc:
         steps.append({"ok": False, "line": f"模拟组合复盘：[失败] {exc}"})
+
+    # 自适应只在周六跑：每日调参必然过拟合，而周任务已经等得到一整周的新数据。
+    weekly = args.adapt or paper_service.market_now().weekday() == 5
+    if not args.skip_adapt and weekly:
+        try:
+            from app.paper import adapt
+            report = adapt.run_all()
+            summary = "；".join(
+                f"组合 {item['slot']} {item['decision']}" for item in report["results"]
+            )
+            steps.append({"ok": True, "line": f"模拟自适应：{report['day']} {summary}"})
+        except Exception as exc:  # noqa: BLE001 - 自适应失败不阻断其他步骤
+            steps.append({"ok": False, "line": f"模拟自适应：[失败] {exc}"})
 
     print()
     for item in steps:
@@ -141,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-wait", action="store_true", help="不等面板写完")
     parser.add_argument("--wait-tries", type=int, default=3)
     parser.add_argument("--wait-seconds", type=float, default=30.0)
+    parser.add_argument("--adapt", action="store_true", help="强制跑一次模拟盘自适应（默认只在周六）")
+    parser.add_argument("--skip-adapt", action="store_true", help="跳过模拟盘自适应")
     args = parser.parse_args(argv)
     try:
         return asyncio.run(main_async(args))

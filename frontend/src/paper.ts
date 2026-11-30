@@ -1,10 +1,50 @@
-﻿export interface PaperReport {
+export interface PaperReport {
   day?:string; next_day?:string; skill?:string; lesson?:string; note?:string;
   cash:number; total:number; daily:number|null; pnl:number; excess:number|null;
   positions:{symbol:string;name:string;shares:number;market_value:number|null}[];
-  orders:{symbol:string;name:string;current:number;target:number;delta:number}[];
+  orders:{symbol:string;name:string;current:number;target:number;delta:number;reason?:string|null}[];
   fills:{symbol:string;delta:number;price:number|null;fee:number;status:string}[];
   memories?:{title:string;as_of:string;decision:string}[];
-  proposal?:{status:string;rule:string;evidence:string[]}|null;
+  execution?:{cash_shortage_days:number;note:string}|null;
+  policy_id?:number|null; policy_version?:number|null; horizon?:string|null; label?:string|null;
 }
-export interface PaperBook extends PaperReport {slot:number;name:string;error:string|null}
+export interface PaperBook extends PaperReport {
+  slot:number; name:string; error:string|null;
+  version?:number|null; policy_id?:number|null;
+}
+export interface PaperAgent {
+  slot:number; name:string; version:number|null; strategy_id:string|null;
+  horizon:string; label:string; since:string|null; days:number;
+  style?:string|null; thesis?:string|null; invalidation?:string|null; focus?:string|null;
+  risk_budget_pct?:number|null; max_weight_pct?:number|null;
+  rebalance_offset?:number|null; top_n?:number|null;
+  stop_loss_pct?:number|null; take_profit_pct?:number|null;
+  max_holding_days?:number|null; sector_cap_pct?:number|null; min_amount?:number|null;
+  total_return_pct:number; excess_pct:number|null; max_drawdown_pct:number;
+  trades:number; changes:number; policy_only_pct:number;
+}
+export interface PaperPair {
+  a:number; b:number; n:number;
+  mean_diff_pct:number|null; low_pct:number|null; high_pct:number|null;
+  annualised_diff_pct:number|null; t:number|null; p:number|null; designed:boolean;
+}
+export interface PaperShadow {
+  slot:number; kind:string; name:string; shadow_version:number; since:string; days:number;
+  active_vs_shadow_pct:number; daily_mean_pct:number|null;
+}
+export interface PaperHealth {
+  day:string|null; closed:boolean; last_review:string|null; recorded:Record<string,string|null>;
+  missing:number[]; errors:Record<string,string>; can_catchup:boolean;
+  state:{running:boolean; last_attempt:string|null; last_ok:string|null; last_error:string|null};
+}
+export interface PaperOverview {agents:PaperAgent[]; pairs:PaperPair[]; shadows:PaperShadow[]}
+export interface EvolutionProposal {
+  id:number; source:string; scope:string; target:string; target_key:string|null;
+  slot:number|null; payload:Record<string,any>; rationale:string; status:string;
+  policy_id:number|null; created_at:string; promoted_at:string|null;
+  rolled_back_at:string|null; rollback_reason:string|null;
+}
+export interface PaperJournalEntry {
+  id:number; slot:number; day:string; trigger:string; decision:string; reason:string;
+  from_policy:number|null; to_policy:number|null; decided_by:string;
+}

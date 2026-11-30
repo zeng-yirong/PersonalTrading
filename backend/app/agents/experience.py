@@ -213,6 +213,61 @@ def _item(row: Any) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------- extract
+def upsert_card(
+    *,
+    scope: str,
+    scope_key: str,
+    trigger: dict[str, Any],
+    lesson: str,
+    action: dict[str, Any],
+    evidence: dict[str, Any],
+    source: str = "paper",
+    as_of: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create/merge a candidate card from a non-review source (e.g. paper books).
+
+    Evidence is deduplicated by ``(kind, ref_id)`` so replaying the same book day
+    cannot inflate the count. Cards stay ``candidate``; injecting them is a
+    separate, deliberate step.
+    """
+    ensure_schema()
+    fingerprint = _fingerprint(scope, scope_key, trigger, lesson)
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM experiences WHERE fingerprint = ?", (fingerprint,)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO experiences(fingerprint, scope, scope_key, source, trigger_json, "
+                "lesson, action_json, evidence_json, confidence, status, as_of, created_at, "
+                "updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?)",
+                (
+                    fingerprint, scope, scope_key, source,
+                    json.dumps(trigger, ensure_ascii=False), lesson,
+                    json.dumps(action, ensure_ascii=False),
+                    json.dumps([evidence], ensure_ascii=False),
+                    _confidence(1), _iso(as_of), now_iso(), now_iso(),
+                ),
+            )
+            return {"created": True, "status": "candidate", "fingerprint": fingerprint}
+        items = json.loads(row["evidence_json"] or "[]")
+        key = (evidence.get("kind"), evidence.get("ref_id"))
+        if any((item.get("kind"), item.get("ref_id")) == key for item in items):
+            return {"created": False, "merged": False, "status": row["status"],
+                    "fingerprint": fingerprint}
+        items.append(evidence)
+        payload = json.dumps(items[-80:], ensure_ascii=False)
+        confidence = _confidence(len(items))
+        latest = max(filter(None, [_iso(row["as_of"]), _iso(as_of)]), default=None)
+        conn.execute(
+            "UPDATE experiences SET evidence_json = ?, confidence = ?, as_of = ?, "
+            "updated_at = ?, version = version + 1 WHERE id = ?",
+            (payload, confidence, latest, now_iso(), row["id"]),
+        )
+        return {"created": False, "merged": True, "status": row["status"],
+                "fingerprint": fingerprint, "evidence_count": len(items)}
+
+
 def _patterns(features: dict[str, Any], position: float, outcome: str) -> list[dict]:
     """Deterministic failure patterns; every card must be decision-actionable."""
     index_20d = _as_float(features.get("index_20d"))
@@ -631,7 +686,7 @@ def evaluation(limit: int = 500) -> dict[str, Any]:
 
 # --------------------------------------------------------------------- reads
 def list_experiences(
-    status: str = "", scope: str = "", q: str = "", limit: int = 50
+    status: str = "", scope: str = "", q: str = "", limit: int = 50, source: str = ""
 ) -> list[dict[str, Any]]:
     ensure_schema()
     sql = "SELECT * FROM experiences WHERE 1 = 1"
@@ -642,6 +697,9 @@ def list_experiences(
     if scope:
         sql += " AND scope = ?"
         params.append(scope)
+    if source:
+        sql += " AND source = ?"
+        params.append(source)
     if q.strip():
         sql += " AND lesson LIKE ?"
         params.append(f"%{q.strip()}%")

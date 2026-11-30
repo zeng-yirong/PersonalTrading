@@ -9,12 +9,15 @@ Rules that matter for a review to mean anything:
   transfer fee), so a strategy that churns cannot look profitable by accident.
 * **NAV is reconstructed from trades**, not stored incrementally, so a re-run of
   the same trade list always yields the same curve.
+* **Valuation is adjustment-consistent**: the same ``close × adj_factor / entry``
+  ratio as :func:`positions`, so a split moves neither the position page nor the
+  curve, and both always add up to the same total.
 """
 
 from __future__ import annotations
 
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.data import store
@@ -32,10 +35,17 @@ from app.services.benchmark import BENCHMARK
 from app.services import benchmark as benchmark_service
 
 DEFAULT_CASH = 1_000_000.0
+MARKET_TZ = timezone(timedelta(hours=8))
+CLOSE_HOUR = 15
 
 
 class PaperError(RuntimeError):
     pass
+
+
+def market_now() -> datetime:
+    """Wall clock in the A-share timezone. Tests freeze this to stay deterministic."""
+    return datetime.now(MARKET_TZ)
 
 
 # ------------------------------------------------------------------ helpers
@@ -47,9 +57,15 @@ def _latest_close(symbol: str) -> tuple[date, float]:
     return bar["trade_date"], float(bar["close"])
 
 
-def _close_on(symbol: str, day: date) -> Optional[float]:
-    bars = store.get_daily(symbol, start=day, end=day, limit=1)
-    return float(bars[-1]["close"]) if bars else None
+def _require_session_closed(day: date) -> None:
+    """A fill at ``day``'s close is only knowable after that session ended."""
+    now = market_now()
+    if day > now.date():
+        raise PaperError(f"行情日 {day} 晚于今天，不能按收盘价成交")
+    if day == now.date() and now.hour < CLOSE_HOUR:
+        raise PaperError(
+            f"{day} 尚未收盘，{CLOSE_HOUR}:00 后再按收盘价成交（盘中请用实时行情判断）"
+        )
 
 
 # ------------------------------------------------------------------ account
@@ -78,6 +94,12 @@ def _account_row(row) -> dict[str, Any]:
 
 
 def reset(initial_cash: float = DEFAULT_CASH) -> dict[str, Any]:
+    """Wipe the manual account.
+
+    The manual book's daily snapshots and their memory rows belong to that
+    account, so they go too. Slots 1–5 are independent strategy books with their
+    own cash: wiping them would destroy weeks of validation records.
+    """
     if initial_cash <= 0:
         raise PaperError("初始资金必须大于 0")
     with connection() as conn:
@@ -85,12 +107,47 @@ def reset(initial_cash: float = DEFAULT_CASH) -> dict[str, Any]:
         conn.execute("DELETE FROM paper_positions")
         conn.execute("DELETE FROM paper_nav")
         conn.execute("DELETE FROM paper_account")
+        manual_ids = [
+            int(row[0])
+            for row in conn.execute("SELECT id FROM paper_book_days WHERE slot = 0")
+        ]
+        conn.execute("DELETE FROM paper_book_days WHERE slot = 0")
+        _forget_book_memories(conn, manual_ids)
         conn.execute(
             "INSERT INTO paper_account(id, name, initial_cash, cash, created_at) "
             "VALUES(1, ?, ?, ?, ?)",
             ("模拟账户", initial_cash, initial_cash, now_iso()),
         )
     return ensure_account()
+
+
+def _forget_book_memories(conn, ref_ids: list[int]) -> None:
+    """Drop the memory index rows for deleted manual snapshots.
+
+    ``memory`` is lazily initialised, so on a fresh database neither table may
+    exist yet; deleting from them unconditionally would break ``reset`` there.
+    """
+    if not ref_ids:
+        return
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('memory_index', 'memory_fts')"
+        )
+    }
+    if "memory_index" not in tables:
+        return
+    for ref in ref_ids:
+        if "memory_fts" in tables:
+            conn.execute(
+                "DELETE FROM memory_fts WHERE rowid IN "
+                "(SELECT id FROM memory_index WHERE kind = '组合复盘' AND ref_id = ?)",
+                (ref,),
+            )
+        conn.execute(
+            "DELETE FROM memory_index WHERE kind = '组合复盘' AND ref_id = ?", (ref,)
+        )
 
 
 # ------------------------------------------------------------------ trading
@@ -108,6 +165,7 @@ def trade(
 
     ensure_account()
     day, price = _latest_close(symbol)
+    _require_session_closed(day)
     if not math.isfinite(price) or price <= 0:
         raise PaperError("当前收盘价无效，无法成交")
     if shares is None:
@@ -179,8 +237,6 @@ def trade(
                     "WHERE id = ?",
                     (day.isoformat(), position_id),
                 )
-                conn.execute("UPDATE paper_positions SET closed_at = ? WHERE id = ?",
-                             (day.isoformat(), position_id))
             else:
                 conn.execute(
                     "UPDATE paper_positions SET shares = ? WHERE id = ?",
@@ -228,11 +284,6 @@ def trade_from_run(run_id: int, fraction: float = 1.0) -> dict[str, Any]:
         )
 
     account = ensure_account()
-    equity = account["cash"]  # no leverage; holdings valued separately below
-    with connection() as conn:
-        held = conn.execute(
-            "SELECT COALESCE(SUM(shares), 0) FROM paper_positions WHERE status = 'open'"
-        ).fetchone()[0]
     equity = account["cash"] + _positions_value()
     budget = equity * float(pct) / 100.0 * fraction
     if budget <= 0:
@@ -335,10 +386,12 @@ def summary() -> dict[str, Any]:
 
 # ---------------------------------------------------------------------- NAV
 def rebuild_nav() -> int:
-    """Replay trades against daily closes to produce the equity curve.
+    """Replay trades against adjusted closes to produce the equity curve.
 
-    Suspended symbols carry their last known close instead of dropping to zero —
-    a halt is not a -100% move.
+    Valuation follows :func:`positions`: ``close × 当前复权因子 / 入场复权因子``.
+    Without that ratio a split would show up as a -50% day on the curve while the
+    position page stayed flat. Suspended symbols carry their last known close
+    instead of dropping to zero — a halt is not a -100% move.
     """
     account = ensure_account()
     with connection() as conn:
@@ -357,43 +410,82 @@ def rebuild_nav() -> int:
         return 0
 
     symbols = sorted({row["symbol"] for row in trades_rows})
-    closes: dict[str, dict[date, float]] = {}
+    bars_by_symbol: dict[str, list[tuple[date, float, Optional[float]]]] = {}
     for symbol in symbols:
-        closes[symbol] = {
-            bar["trade_date"]: float(bar["close"])
+        bars_by_symbol[symbol] = [
+            (
+                bar["trade_date"],
+                float(bar["close"]),
+                float(bar["adj_factor"]) if bar.get("adj_factor") else None,
+            )
             for bar in store.get_daily(symbol, start=first_day, limit=5000)
-        }
+        ]
     benchmark_closes = _benchmark_series(first_day, last_day)
 
     by_day: dict[date, list] = {}
     for row in trades_rows:
         by_day.setdefault(date.fromisoformat(row["trade_date"]), []).append(row)
 
+    # Forward-filled view per symbol: the last close and factor seen up to today.
+    stream: dict[str, dict[str, Any]] = {
+        symbol: {"index": 0, "close": None, "adj": None} for symbol in symbols
+    }
+
+    def advance(symbol: str, day: date) -> dict[str, Any]:
+        state = stream[symbol]
+        rows = bars_by_symbol[symbol]
+        while state["index"] < len(rows) and rows[state["index"]][0] <= day:
+            _, close, adj = rows[state["index"]]
+            state["close"] = close
+            if adj:
+                state["adj"] = adj
+            state["index"] += 1
+        return state
+
     cash = account["initial_cash"]
-    held: dict[str, float] = {}
-    last_price: dict[str, float] = {}
+    # symbol -> {"shares": float, "entry_adj": float | None}; entry_adj is blended
+    # on buys exactly like ``trade`` does, so the curve and the position page agree.
+    held: dict[str, dict[str, Any]] = {}
     benchmark_base = None
     payload = []
 
     for day in days:
+        for symbol in symbols:
+            advance(symbol, day)
+
         for row in by_day.get(day, []):
+            symbol = row["symbol"]
+            state = stream[symbol]
             if row["side"] == "buy":
                 cash -= row["amount"] + row["fee"]
-                held[row["symbol"]] = held.get(row["symbol"], 0.0) + row["shares"]
+                position = held.setdefault(symbol, {"shares": 0.0, "entry_adj": None})
+                entry_adj = state["adj"]
+                old_adj = position["entry_adj"]
+                if old_adj and entry_adj:
+                    position["entry_adj"] = (
+                        old_adj * position["shares"] + entry_adj * row["shares"]
+                    ) / (position["shares"] + row["shares"])
+                else:
+                    position["entry_adj"] = old_adj or entry_adj
+                position["shares"] += row["shares"]
             else:
                 cash += row["amount"] - row["fee"]
-                held[row["symbol"]] = held.get(row["symbol"], 0.0) - row["shares"]
+                position = held.get(symbol)
+                if position:
+                    position["shares"] -= row["shares"]
+                    if position["shares"] <= 1e-6:
+                        del held[symbol]
 
         market_value = 0.0
-        for symbol, count in held.items():
-            if count <= 0:
+        for symbol, position in held.items():
+            state = stream[symbol]
+            close = state["close"]
+            if close is None:
                 continue
-            price = closes[symbol].get(day)
-            if price is not None:
-                last_price[symbol] = price
-            price = last_price.get(symbol)
-            if price:
-                market_value += count * price
+            entry_adj = position["entry_adj"]
+            # Same fallback as ``positions``: no factor on either side → raw close.
+            price = close * state["adj"] / entry_adj if entry_adj and state["adj"] else close
+            market_value += position["shares"] * price
 
         benchmark = benchmark_closes.get(day)
         if benchmark_base is None and benchmark:

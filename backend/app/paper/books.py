@@ -1,33 +1,30 @@
-﻿"""Independent simulation books. Each committed close is an immutable checkpoint."""
+"""Independent, self-adapting simulation books.
+
+Each slot has a fixed mandate (horizon) and a versioned policy. A committed close
+is an immutable checkpoint; a policy change never rewrites yesterday's report.
+"""
 import json
 import math
+import threading
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import timedelta
 
 from app import skills
 from app.agents import memory
 from app.data import store
 from app.db import connection
 from app.fees import fees, shares_for
-from app.paper import service
+from app.paper import agents, service
 from app.screener.query import ScreenQuery, run
 from app.services import benchmark
-from app.strategy import store as strategies
 from app.strategy.horizon import params_for
+
+_REVIEW_LOCK = threading.Lock()
 
 
 def bindings():
-    library = strategies.list_strategies()
-    with connection() as c:
-        c.execute('BEGIN IMMEDIATE')
-        rows = dict(c.execute('SELECT slot,strategy_id FROM paper_books').fetchall())
-        available = iter(s for s in library if s['status'] not in ('paused', 'retired') and s['id'] not in rows.values())
-        for slot in range(1, 6):
-            if slot not in rows and (s := next(available, None)):
-                c.execute('INSERT INTO paper_books(slot,strategy_id) VALUES(?,?)', (slot, s['id']))
-                rows[slot] = s['id']
-    lookup = {s['id']: s for s in library}
-    return {i: lookup.get(rows.get(i)) for i in range(1, 6)}
+    """Active policy per slot (slots 1–5); seeds version 1 on first use."""
+    return agents.ensure_policies()
 
 
 def blank():
@@ -50,7 +47,17 @@ def dashboard():
             report = latest(c, slot) or blank()
             if not slot:
                 report.update(cash=manual['cash'], total=manual['total'], positions=manual['positions'], pnl=manual['pnl_pct'])
-            result.append(dict(**report, slot=slot, name=s.get('name', '未绑定策略') if slot else '我的手动组合', error=errors.get(slot)))
+            row = dict(report)
+            row.update(
+                slot=slot,
+                name=s.get('name', '未绑定策略') if slot else '我的手动组合',
+                version=s.get('version') if slot else None,
+                horizon=s.get('horizon') if slot else None,
+                label=s.get('label') if slot else '手动',
+                policy_id=s.get('id') if slot else None,
+                error=errors.get(slot),
+            )
+            result.append(row)
         return {'books': result}
 
 
@@ -59,8 +66,8 @@ def history(slot):
         return [json.loads(r[0]) for r in c.execute('SELECT report FROM paper_book_days WHERE slot=? ORDER BY day DESC', (slot,))]
 
 
-def candidates(s, day, count):
-    query = ScreenQuery.from_dict(s['query'])
+def candidates(policy, day, count):
+    query = ScreenQuery.from_dict(policy['spec']['query'])
     query.limit = min(count, query.limit)
     data = run(query)
     if str(data['as_of']) != str(day):
@@ -68,10 +75,94 @@ def candidates(s, day, count):
     return data['rows']
 
 
-def simulate(prev, strategy, day, days):
+def _select_targets(rows, count, limit_pct, max_weight, sector_cap):
+    """Pick names in rank order while respecting per-name and per-sector caps.
+
+    A blocked sector simply leaves cash uninvested instead of silently exceeding
+    the cap; the next candidate gets its room.
+    """
+    chosen: dict[str, tuple[dict, float]] = {}
+    sector_weight: dict[str, float] = {}
+    blocked = 0
+    base = limit_pct / count
+    for row in rows:
+        if len(chosen) >= count:
+            break
+        symbol = row.get('symbol')
+        if not symbol or symbol in chosen:
+            continue
+        industry = row.get('industry') or '未分类'
+        room = base
+        if sector_cap:
+            room = min(room, sector_cap - sector_weight.get(industry, 0.0))
+        weight = min(room, max_weight)
+        if weight <= 0.01:
+            if sector_cap:
+                blocked += 1
+            continue
+        chosen[symbol] = (row, weight)
+        sector_weight[industry] = sector_weight.get(industry, 0.0) + weight
+    return chosen, blocked
+
+
+def _exit_reasons(positions, day, days, profile):
+    """Stop / take-profit / time exit, evaluated on the close for the next fill."""
+    index_of = {str(item): index for index, item in enumerate(days)}
+    today = index_of.get(str(day))
+    stop = float(profile.get('stop_loss_pct') or 0.0)
+    take = float(profile.get('take_profit_pct') or 0.0)
+    max_hold = int(profile.get('max_holding_days') or 0)
+    reasons: dict[str, str] = {}
+    for symbol, position in positions.items():
+        shares = float(position.get('shares') or 0)
+        if shares <= 0:
+            continue
+        average = float(position.get('avg_cost') or position.get('price') or 0)
+        price = float(position.get('price') or 0)
+        if average <= 0 or price <= 0:
+            continue
+        pnl = (price / average - 1) * 100
+        entry = index_of.get(str(position.get('entry_day') or ''))
+        held = (today - entry + 1) if today is not None and entry is not None else 0
+        reason = None
+        if stop and pnl <= -stop:
+            reason = f'止损 {pnl:+.1f}%'
+        elif take and pnl >= take:
+            reason = f'止盈 {pnl:+.1f}%'
+        elif max_hold and held >= max_hold:
+            reason = f'持有 {held} 日到期'
+        if reason:
+            reasons[symbol] = reason
+    return reasons
+
+
+def simulate(prev, policy, day, days):
+    """One trading day for one policy. ``policy`` is versioned, not a strategy row."""
     prior = prev or blank()
+    # A new policy never inherits the previous policy's pending plan: those orders
+    # were sized for another strategy, and the new version starts with a clean
+    # rebalance clock. Statements after a switch therefore begin from cash/positions,
+    # not from someone else's to-do list.
+    switched = bool(prev) and prior.get('policy_id') != policy['id']
+    if switched:
+        prior = dict(prior)
+        prior['orders'] = []
+        prior['rebalance'] = None
+        prior['next_day'] = str(day)
+    spec = policy.get('spec') or {}
+    profile = policy.get('profile') or {}
+    params = params_for(str(policy['horizon']), spec.get('params'))
+    cash_floor = float(policy.get('cash_floor_pct') or 0.0)
+    limit_pct = min(float(spec.get('limit_pct', 95.0)), max(0.0, 100.0 - cash_floor))
+    max_weight = float(profile.get('max_weight_pct') or 100.0)
+    offset = int(profile.get('rebalance_offset') or 0)
     cash = prior['cash']
     positions = {p['symbol']: dict(p) for p in prior['positions']}
+    # Older snapshots predate cost/entry metadata; seed them so exits have a basis.
+    for position in positions.values():
+        position.setdefault('avg_cost', position.get('price'))
+        position.setdefault('entry_day', str(prior.get('day') or day))
+        position.setdefault('industry', None)
     bars = {}
     def bar(symbol):
         if symbol not in bars:
@@ -97,61 +188,269 @@ def simulate(prev, strategy, day, days):
             reason = '可用现金不足'
         if not reason:
             pos = positions.setdefault(symbol, dict(symbol=symbol, name=order['name'], shares=0, price=price))
+            if qty > 0:
+                if pos['shares'] <= 0:
+                    pos['avg_cost'] = price
+                    pos['entry_day'] = str(day)
+                else:
+                    pos['avg_cost'] = round(
+                        (float(pos.get('avg_cost') or price) * pos['shares'] + price * qty)
+                        / (pos['shares'] + qty),
+                        4,
+                    )
+                if order.get('industry'):
+                    pos['industry'] = order['industry']
             pos['shares'] += qty
             cash = round(cash + (gross if qty < 0 else -gross) - fee, 2)
             if not pos['shares']:
                 del positions[symbol]
         fills.append(dict(symbol=symbol, delta=qty, plan_day=prior['day'],
                           status=reason or '已成交', price=None if reason else price,
-                          fee=0 if reason else fee))
+                          fee=0 if reason else fee, reason=order.get('reason')))
     for symbol, p in positions.items():
         p['price'] = bar(symbol).get('close') or p['price']
         p['market_value'] = round(p['shares'] * p['price'], 2)
     total = round(cash + sum(p['market_value'] for p in positions.values()), 2)
-    params = params_for(strategy['horizon'], strategy['params'])
+    exits = _exit_reasons(positions, day, days, profile)
     last = prior.get('rebalance')
-    due = not last or sum(str(d) > last and d <= day for d in days) >= params['rebalance']
+    if last is None:
+        # Stagger the first rebalance so five agents do not all trade the same day.
+        index_of = {str(item): index for index, item in enumerate(days)}
+        position = index_of.get(str(day), 0)
+        due = offset == 0 or (position + offset) % max(1, params['rebalance']) == 0
+    else:
+        due = sum(str(d) > last and d <= day for d in days) >= params['rebalance']
     orders = []
-    if strategy['status'] in ('paused', 'retired'):
-        note = '策略已暂停或淘汰，不生成新委托'
+    selection = None
+    sector_cap = float(profile.get('sector_cap_pct') or 0.0)
+    min_amount = float(profile.get('min_amount') or 0.0)
+    if policy['status'] not in ('active', 'shadow'):
+        note = '策略已退役，不生成新委托'
     elif due:
         count = max(1, params['top_n'])
-        selected = {r['symbol']: r for r in candidates(strategy, day, count) if r.get('close') and r['close'] > 0}
+        rows = [
+            row for row in candidates(policy, day, count * 3)
+            if row.get('close') and row['close'] > 0
+        ]
+        if min_amount:
+            # Missing turnover is treated as unknown, not as zero: old snapshots
+            # and tests without the field should not silently lose every name.
+            rows = [
+                row for row in rows
+                if not (row.get('avg_amount_20d') or row.get('amount'))
+                or float(row.get('avg_amount_20d') or row.get('amount')) >= min_amount
+            ]
+        selected, sector_blocked = _select_targets(
+            rows, count, limit_pct, max_weight, sector_cap
+        )
+        selection = {
+            'candidates': len(rows),
+            'selected': len(selected),
+            'sector_blocked': sector_blocked,
+            'eligible_pct': round(limit_pct, 2),
+        }
         for symbol in sorted(positions.keys() | selected.keys()):
             p = positions.get(symbol, {})
-            row = selected.get(symbol)
-            weight = 95 / count if row else 0
-            target = shares_for(total * weight / 100, row['close']) if row else 0
-            orders.append(dict(symbol=symbol, name=(row or p)['name'], current=round(100*p.get('market_value', 0)/total, 2), target=round(weight, 2), delta=target-p.get('shares', 0)))
+            row, weight = selected.get(symbol, (None, 0.0))
+            reason = exits.get(symbol)
+            if reason:
+                weight = 0.0
+            target = shares_for(total * weight / 100, row['close']) if row and weight else 0
+            orders.append(dict(
+                symbol=symbol,
+                name=(row or p).get('name') or symbol,
+                current=round(100*p.get('market_value', 0)/total, 2),
+                target=round(weight, 2),
+                delta=target - p.get('shares', 0),
+                reason=reason,
+                industry=(row or p).get('industry'),
+            ))
         last = str(day)
-        note = f'调仓日 · {sum(o["delta"] != 0 for o in orders)} 笔计划' if orders else '未选中标的，保持现金'
+        planned = sum(1 for order in orders if order['delta'] != 0)
+        note = f'调仓日 · {planned} 笔计划' if planned else '未选中标的，保持现金'
+        if exits:
+            note += f' · 退出 {len(exits)} 笔（止损/止盈/到期）'
+    elif exits:
+        for symbol in sorted(exits):
+            p = positions[symbol]
+            orders.append(dict(
+                symbol=symbol,
+                name=p.get('name') or symbol,
+                current=round(100*p.get('market_value', 0)/total, 2),
+                target=0.0,
+                delta=-p.get('shares', 0),
+                reason=exits[symbol],
+                industry=p.get('industry'),
+            ))
+        reasons_text = '、'.join(sorted(set(exits.values())))
+        note = f'非调仓日 · 退出 {len(exits)} 笔（{reasons_text}）'
     else:
         note = '非调仓日，维持现仓'
-    return dict(cash=cash, positions=list(positions.values()), total=total, daily=round((total/prior['total']-1)*100, 2), pnl=round((total/service.DEFAULT_CASH-1)*100, 2), orders=orders, fills=fills, rebalance=last, note=note)
+    return dict(
+        cash=cash,
+        positions=list(positions.values()),
+        total=total,
+        daily=round((total/prior['total']-1)*100, 2) if prior.get('total') else None,
+        pnl=round((total/service.DEFAULT_CASH-1)*100, 2),
+        orders=orders,
+        fills=fills,
+        rebalance=last,
+        note=note,
+        selection=selection,
+        policy_id=policy['id'],
+        policy_version=policy['version'],
+        horizon=policy['horizon'],
+        label=policy['label'],
+        switched=switched,
+    )
 
 
-def upgrade_proposal(c, day, fills):
-    """Only propose a review of execution rules, never infer alpha from a few trades."""
+def execution_flags(c, day, fills):
+    """Repeated cash shortfalls are an execution rule problem, fixed automatically.
+
+    No human review: the adaptive layer tightens the cash buffer (see
+    ``adapt.cash_shortage_fix``). This helper only records the evidence on the day's
+    snapshot so the reason survives even if the weekly job has not run yet.
+    """
     reason = '可用现金不足'
     if not any(f['status'] == reason for f in fills):
         return None
-    evidence = {str(day)}
+    days = {str(day)}
     for row in c.execute(
         'SELECT day,report FROM paper_book_days WHERE slot>0 AND day<? AND day>=? ORDER BY day DESC',
         (str(day), str(day-timedelta(days=90))),
     ):
         if any(f['status'] == reason for f in json.loads(row['report'])['fills']):
-            evidence.add(row['day'])
-        if len(evidence) >= 3:
-            return {'status': '待人工评审', 'rule': '复核买单现金预留：不同交易日反复出现现金不足',
-                    'evidence': sorted(evidence)}
-    return None
+            days.add(row['day'])
+    if len(days) < 3:
+        return None
+    return {'cash_shortage_days': len(days), 'note': '反复现金不足，自适应将自动收紧仓位上限'}
+
+
+def _attribution(prev, report, previous, day, bench, slot=0, policy=None) -> dict:
+    """Split the day into execution, cost and exposure; no fake precision.
+
+    Besides the human-readable ``drivers`` this emits **typed codes** — the
+    machine-readable layer the evolution pipeline builds hypotheses from.
+    """
+    fills = report.get('fills') or []
+    executed = [fill for fill in fills if fill['status'] == '已成交']
+    misses = Counter(fill['status'] for fill in fills if fill['status'] != '已成交')
+    fee = round(sum(float(fill.get('fee') or 0) for fill in executed), 2)
+    day_return = None
+    if prev and previous and str(prev.get('day')) == str(previous) and prev.get('total'):
+        day_return = round((float(report['total']) / float(prev['total']) - 1) * 100, 4)
+    benchmark_return = None
+    start, end = bench.get(previous), bench.get(day)
+    if start and end:
+        benchmark_return = round((end / start - 1) * 100, 4)
+    excess = (
+        round(day_return - benchmark_return, 4)
+        if day_return is not None and benchmark_return is not None
+        else None
+    )
+    total = float(report.get('total') or 0)
+    fee_drag = round(fee / total * 100, 4) if total else None
+    drivers: list[str] = []
+    if misses:
+        drivers.append(
+            '执行偏差：' + '、'.join(f'{reason} {count} 笔' for reason, count in misses.items())
+        )
+    if excess is not None and abs(excess) >= 0.3:
+        drivers.append(
+            '持仓偏离（选股/仓位）' + ('贡献正超额' if excess > 0 else '拖累')
+            + f' {excess:+.2f}pp'
+        )
+    if fee_drag is not None and fee_drag >= 0.05:
+        drivers.append(f'成本吃掉 {fee_drag:.2f}%')
+    if not drivers:
+        drivers.append('无显著偏差')
+
+    codes: list[dict] = []
+    reason_codes = {
+        '可用现金不足': 'execution.cash_shortage',
+        '计划已过期，未补单': 'execution.plan_expired',
+        '缺行情或停牌': 'execution.suspended',
+    }
+    for reason, count in misses.items():
+        codes.append({'code': reason_codes.get(reason, 'execution.other'), 'count': count})
+    for fill in executed:
+        reason = str(fill.get('reason') or '')
+        if reason.startswith('止损'):
+            codes.append({'code': 'exit.stop_hit', 'count': 1})
+        elif reason.startswith('止盈'):
+            codes.append({'code': 'exit.take_profit', 'count': 1})
+        elif '到期' in reason:
+            codes.append({'code': 'exit.time_exit', 'count': 1})
+    selection = report.get('selection') or {}
+    if selection.get('sector_blocked'):
+        codes.append({
+            'code': 'exposure.sector_blocked',
+            'count': int(selection['sector_blocked']),
+            'value': selection.get('eligible_pct'),
+        })
+    if fee_drag is not None and fee_drag >= 0.05:
+        codes.append({'code': 'cost.fee_drag', 'value': fee_drag})
+    if excess is not None:
+        codes.append({'code': 'result.excess', 'value': excess})
+
+    context = {
+        'slot': int(slot),
+        'policy_id': (policy or {}).get('id'),
+        'policy_version': (policy or {}).get('version'),
+        'horizon': (policy or {}).get('horizon') or 'manual',
+        'profile': ((policy or {}).get('profile') or {}).get('style'),
+    }
+    return {
+        'buys': sum(1 for fill in executed if fill['delta'] > 0),
+        'sells': sum(1 for fill in executed if fill['delta'] < 0),
+        'executed': len(executed),
+        'missed': sum(misses.values()),
+        'misses': dict(misses),
+        'fee': fee,
+        'fee_drag_pct': fee_drag,
+        'day_return_pct': day_return,
+        'benchmark_return_pct': benchmark_return,
+        'excess_pct': excess,
+        'drivers': drivers,
+        'codes': codes,
+        'context': context,
+    }
+
+
+def _lesson_text(title, report, attribution) -> str:
+    parts = [
+        f'{title}：成交 {attribution["executed"]} 笔'
+        f'（买 {attribution["buys"]} / 卖 {attribution["sells"]}）'
+    ]
+    if attribution['missed']:
+        parts.append(f'未成交 {attribution["missed"]} 笔')
+    if attribution['day_return_pct'] is not None:
+        parts.append(f'当日 {attribution["day_return_pct"]:+.2f}%')
+    if attribution['benchmark_return_pct'] is not None:
+        parts.append(f'基准 {attribution["benchmark_return_pct"]:+.2f}%')
+    if attribution['excess_pct'] is not None:
+        parts.append(f'超额 {attribution["excess_pct"]:+.2f}pp')
+    if attribution['fee']:
+        parts.append(f'费用 {attribution["fee"]:.0f} 元（{attribution["fee_drag_pct"]:.3f}%）')
+    parts.append('归因：' + '；'.join(attribution['drivers']))
+    return '；'.join(parts)
 
 
 def review_all():
+    """Run the close once. Concurrent calls (page + catch-up) are rejected, not interleaved."""
+    if not _REVIEW_LOCK.acquire(blocking=False):
+        raise service.PaperError('已有收盘复盘在运行，请稍后重试')
+    try:
+        return _review_once()
+    finally:
+        _REVIEW_LOCK.release()
+
+
+def _review_once():
     day = store.latest_trade_date()
     days = store.get_trade_days()
-    now = datetime.now(timezone(timedelta(hours=8)))
+    now = service.market_now()
     if not day or day not in days or day > now.date() or (day == now.date() and now.hour < 15):
         raise service.PaperError('没有已收盘的交易日行情')
     future = next((d for d in days if d > day), None)
@@ -165,10 +464,10 @@ def review_all():
             raise service.PaperError('当日日线疑似未写完，请稍后重试')
     errors = []
     index = benchmark.series(day, day).get(day)
+    day_bench = benchmark.series(previous, day) if previous else {}
     books = bindings()
     memory.sync()
     service.ensure_account()
-    references = memory.search('组合复盘', as_of=str(day-timedelta(days=1)), limit=3)
     for slot in range(6):
         try:
             with connection() as c:
@@ -181,8 +480,8 @@ def review_all():
                     if not s:
                         raise service.PaperError('策略库没有足够的可用策略')
                     r = simulate(prev, s, day, days)
-                    title = f'组合 {slot} · {s["name"]}'
-                    r.update(strategy_id=s['id'], skill=skills.for_role('portfolio').label)
+                    title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
+                    r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
                 else:
                     # Manual orders remain exclusively in the original account.
                     m = service.summary()
@@ -191,20 +490,44 @@ def review_all():
                     title = '我的手动组合'
                 if prev and prev['day'] != str(previous):
                     r['daily'] = None
-                base = prev.get('benchmark_base') if prev else index
+                base = (prev.get('benchmark_base') if prev else None) or index
                 excess = round(r['pnl']-(index/base-1)*100, 2) if slot and base and index else None
-                n = sum(f['status']=='已成交' for f in r['fills'])
-                lesson = f'{title}：成交 {n} 笔，未成交 {len(r["fills"])-n} 笔；累计收益 {r["pnl"]:.2f}%。{r["note"]}。'
-                misses = Counter(f['status'] for f in r['fills'] if f['status'] != '已成交')
-                if misses:
-                    lesson += '执行偏差：' + '；'.join(f'{reason} {count} 笔' for reason, count in misses.items())
-                r['proposal'] = upgrade_proposal(c, day, r['fills']) if slot else None
+                attribution = _attribution(
+                    prev, r, previous, day, day_bench,
+                    slot=slot, policy=s if slot else None,
+                )
+                lesson = _lesson_text(title, r, attribution)
+                # Each agent reads only its own lessons; the board is not shared.
+                references = memory.search(
+                    '组合复盘', as_of=str(day - timedelta(days=1)), limit=3, book_slot=slot
+                )
+                r['execution'] = execution_flags(c, day, r['fills']) if slot else None
+                r['attribution'] = attribution
                 r.update(day=str(day), next_day=str(future), title=title, lesson=lesson, memories=references, benchmark_base=base, excess=excess)
-                c.execute('INSERT INTO paper_book_days(slot,day,title,lesson,report) VALUES(?,?,?,?,?)', (slot,str(day),'组合复盘｜'+title,lesson,json.dumps(r,ensure_ascii=False)))
+                c.execute(
+                    'INSERT INTO paper_book_days(slot,day,title,lesson,report,policy_id) '
+                    'VALUES(?,?,?,?,?,?)',
+                    (slot, str(day), '组合复盘｜'+title, lesson,
+                     json.dumps(r, ensure_ascii=False), r.get('policy_id')),
+                )
                 c.execute('UPDATE paper_books SET last_error=NULL WHERE slot=?',(slot,))
         except Exception as exc:
             errors.append(f'组合 {slot}：{exc}')
             with connection() as c:
                 c.execute('UPDATE paper_books SET last_error=? WHERE slot=?',(f'{day}：{exc}',slot))
+    # 影子账、风控熔断与回滚：每天都要推进，才能回答“换策略有没有用”。
+    try:
+        from app.paper import adapt
+
+        errors.extend(adapt.daily(day))
+    except Exception as exc:  # noqa: BLE001 - 影子账失败不该回滚正账
+        errors.append(f'影子账：{exc}')
+    # 退出反事实：卖出后 5/10 日走势，供进化层判断退出规则是否有效。
+    try:
+        from app.paper import outcomes
+
+        outcomes.backfill()
+    except Exception as exc:  # noqa: BLE001 - 回填失败不影响当日账本
+        errors.append(f'退出反事实：{exc}')
     memory.sync()
     return {'day':str(day), 'errors':errors}

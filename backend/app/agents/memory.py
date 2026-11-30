@@ -38,6 +38,7 @@ _SCHEMA = (
         kind TEXT NOT NULL,
         ref_id INTEGER NOT NULL,
         symbol TEXT,
+        book_slot INTEGER,          -- 组合复盘归属的模拟盘，NULL 表示非组合记忆
         title TEXT,
         body TEXT NOT NULL,
         as_of TEXT,
@@ -57,6 +58,14 @@ def ensure_schema() -> None:
     with connection() as conn:
         for statement in _SCHEMA:
             conn.execute(statement)
+        # Old databases predate per-book memory; add the column in place.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_index)")}
+        if "book_slot" not in columns:
+            conn.execute("ALTER TABLE memory_index ADD COLUMN book_slot INTEGER")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memory_slot "
+            "ON memory_index(kind, book_slot, as_of DESC)"
+        )
 
 
 def _clip(text: str, limit: int = MAX_BODY) -> str:
@@ -226,14 +235,21 @@ def sync(limit: Optional[int] = None) -> int:
                     (cursor.lastrowid, item["body"], item["title"]),
                 )
                 written += 1
+        # Old rows were indexed before per-book memory existed: backfill their slot.
+        conn.execute(
+            "UPDATE memory_index SET book_slot = "
+            "(SELECT slot FROM paper_book_days d WHERE d.id = memory_index.ref_id) "
+            "WHERE kind = '组合复盘' AND book_slot IS NULL"
+        )
         for row in conn.execute(
             "SELECT d.* FROM paper_book_days d WHERE NOT EXISTS "
             "(SELECT 1 FROM memory_index m WHERE m.kind='组合复盘' AND m.ref_id=d.id)"
         ):
             cursor = conn.execute(
-                "INSERT INTO memory_index(kind,ref_id,title,body,decision,as_of,updated_at) "
-                "VALUES('组合复盘',?,?,?,?,?,?)",
-                (row["id"], row["title"], row["lesson"], row["lesson"], row["day"], now_iso()),
+                "INSERT INTO memory_index(kind,ref_id,book_slot,title,body,decision,as_of,updated_at) "
+                "VALUES('组合复盘',?,?,?,?,?,?,?)",
+                (row["id"], int(row["slot"]), row["title"], row["lesson"],
+                 row["lesson"], row["day"], now_iso()),
             )
             conn.execute("INSERT INTO memory_fts(rowid,body,title) VALUES(?,?,?)",
                          (cursor.lastrowid, row["lesson"], row["title"]))
@@ -255,6 +271,7 @@ def _row_to_item(row: Any, group: str = "检索结果") -> dict[str, Any]:
         "kind": row["kind"],
         "ref_id": row["ref_id"],
         "symbol": row["symbol"],
+        "book_slot": row["book_slot"] if "book_slot" in row.keys() else None,
         "title": row["title"],
         "as_of": row["as_of"],
         "decision": row["decision"],
@@ -419,9 +436,14 @@ def for_industry(
 
 
 def search(
-    text: str, as_of: Optional[str] = None, limit: int = 20
+    text: str, as_of: Optional[str] = None, limit: int = 20,
+    book_slot: Optional[int] = None,
 ) -> list[dict[str, Any]]:
-    """Free-text recall over stored conclusions (FTS5 trigram, LIKE fallback)."""
+    """Free-text recall over stored conclusions (FTS5 trigram, LIKE fallback).
+
+    ``book_slot`` restricts the recall to one paper book's own lessons, which is
+    what makes each agent's memory independent instead of a shared bulletin board.
+    """
     query = (text or "").strip()
     if not query:
         return []
@@ -432,7 +454,7 @@ def search(
         rows: list[Any] = []
         if len(query) >= 3:
             sql = (
-                "SELECT m.kind, m.ref_id, m.symbol, m.title, m.as_of, m.decision, "
+                "SELECT m.kind, m.ref_id, m.book_slot, m.symbol, m.title, m.as_of, m.decision, "
                 "r.outcome AS outcome FROM memory_fts f "
                 "JOIN memory_index m ON m.id = f.rowid "
                 "LEFT JOIN agent_reviews r ON r.run_id = m.ref_id AND m.kind = '推演' "
@@ -442,6 +464,9 @@ def search(
             if cutoff:
                 sql += " AND date(m.as_of) <= date(?)"
                 params.append(cutoff)
+            if book_slot is not None:
+                sql += " AND m.book_slot = ?"
+                params.append(int(book_slot))
             sql += (
                 " ORDER BY bm25(memory_fts) + "
                 "0.01 * MAX(0, julianday('now') - julianday(m.as_of)), m.as_of DESC LIMIT ?"
@@ -453,7 +478,7 @@ def search(
                 rows = []
         if not rows:
             sql = (
-                "SELECT m.kind, m.ref_id, m.symbol, m.title, m.as_of, m.decision, "
+                "SELECT m.kind, m.ref_id, m.book_slot, m.symbol, m.title, m.as_of, m.decision, "
                 "r.outcome AS outcome FROM memory_index m "
                 "LEFT JOIN agent_reviews r ON r.run_id = m.ref_id AND m.kind = '推演' "
                 "WHERE (m.body LIKE ? OR m.title LIKE ?)"
@@ -462,6 +487,9 @@ def search(
             if cutoff:
                 sql += " AND date(m.as_of) <= date(?)"
                 params.append(cutoff)
+            if book_slot is not None:
+                sql += " AND m.book_slot = ?"
+                params.append(int(book_slot))
             sql += " ORDER BY m.as_of DESC, m.id DESC LIMIT ?"
             params.append(limit)
             rows = conn.execute(sql, params).fetchall()

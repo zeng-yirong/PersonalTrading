@@ -275,8 +275,9 @@ onActivated(() => {
     <div v-if="reviews.length" style="margin-top: 14px">
       <div class="sub-meta" style="margin: 0 0 8px">
         复盘：T+5 / T+20 表现<span v-if="stats?.total">
-          ｜已满 20 日 {{ stats.total }} 条，命中率 {{ stats.hit_rate }}%，平均超额
-          {{ pct(stats.avg_excess_20d) }}</span>
+          ｜已判定 {{ stats.total }} 条，命中率 {{ stats.hit_rate }}%，平均超额
+          {{ pct(stats.avg_excess_20d) }}</span><span v-else-if="stats?.neutral">
+          ｜{{ stats.neutral }} 条落在中性区间（|T+20| &lt; 1%，不计对错）</span>
       </div>
       <div class="screen-table-wrap">
         <table class="screen-table">

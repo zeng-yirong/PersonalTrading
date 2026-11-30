@@ -1,4 +1,4 @@
-﻿"""End-to-end checkpoints against isolated SQLite and DuckDB files."""
+"""End-to-end checkpoints against isolated SQLite and DuckDB files."""
 from datetime import date, timedelta
 
 import pytest
@@ -39,8 +39,10 @@ def test_books_daily_cycle(panel, monkeypatch):
     assert not d1['fills'] and d1['orders'][0]['delta'] > 0
     assert d1['next_day'] == str(days[1])
     assert d1['skill'] == 'portfolio-decision@v0.1'
+    assert '归因' in d1['lesson'] and d1['attribution']['drivers']
     assert len(books.history(1)) == 1
     assert len(memory.search('组合复盘')) == 6
+    assert all(item['book_slot'] == 1 for item in memory.search('组合复盘', book_slot=1))
     close(1)
     assert not books.review_all()['errors']
     d2 = books.history(1)[0]
@@ -48,6 +50,7 @@ def test_books_daily_cycle(panel, monkeypatch):
     assert d2['fills'][0]['fee'] > 0 and 0 < d2['cash'] < service.DEFAULT_CASH
     assert d2['positions'][0]['shares'] == d1['orders'][0]['delta']
     assert d2['memories'] and all(m['as_of'] == str(days[0]) for m in d2['memories'])
+    assert all(m.get('book_slot') == 1 for m in d2['memories'])
     assert not books.review_all()['errors'] and len(books.history(1)) == 2
     assert service.positions()[0]['shares'] == 100
     memory.rebuild()
@@ -79,6 +82,21 @@ def test_failed_strategy_is_retryable(panel, monkeypatch):
     assert not books.review_all()['errors']
     assert all(len(books.history(i)) == 1 for i in range(6))
     assert not books.dashboard()['books'][3]['error']
+
+
+def test_reset_clears_only_the_manual_book(panel, monkeypatch):
+    monkeypatch.setattr(books, 'candidates', lambda *args: [])
+    service.trade('600000', 'buy', shares=100)
+    assert not books.review_all()['errors']
+    assert len(books.history(0)) == 1
+    assert len(memory.search('组合复盘')) == 6
+
+    service.reset()
+
+    # 手动账户与它的快照/记忆一起清空，1–5 号策略组合保留自己的成绩。
+    assert books.history(0) == []
+    assert all(len(books.history(i)) == 1 for i in range(1, 6))
+    assert len(memory.search('组合复盘')) == 5
 
 
 def test_real_strategy_snapshot(panel):

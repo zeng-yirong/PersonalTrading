@@ -23,6 +23,8 @@ DEFAULT_TOP_N = 10
 DEFAULT_CASH = 1_000_000.0
 DEFAULT_SLIPPAGE_BPS = 5.0
 DEFAULT_BENCHMARK = "000300.SH"
+DEFAULT_FILL = "open"
+FILL_CHOICES = ("open", "close")
 
 MAX_TOP_N = 50
 MAX_REBALANCE = 250
@@ -46,6 +48,7 @@ class Spec:
     initial_cash: float = DEFAULT_CASH
     slippage_bps: float = DEFAULT_SLIPPAGE_BPS
     benchmark: str = DEFAULT_BENCHMARK
+    fill: str = DEFAULT_FILL
     title: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -58,6 +61,7 @@ class Spec:
             "initial_cash": self.initial_cash,
             "slippage_bps": self.slippage_bps,
             "benchmark": self.benchmark,
+            "fill": self.fill,
             "query": self.query.to_dict(),
         }
 
@@ -156,6 +160,13 @@ def from_dict(
 
     benchmark = str(payload.get("benchmark") or DEFAULT_BENCHMARK).strip()
 
+    raw_fill = payload.get("fill")
+    fill = str(raw_fill if raw_fill not in (None, "") else DEFAULT_FILL).strip().lower()
+    if fill not in FILL_CHOICES:
+        raise BacktestError(
+            f"成交模式 fill 只能是 {' 或 '.join(FILL_CHOICES)}：{raw_fill}"
+        )
+
     for item in query.filters:
         if item.field not in BY_NAME:  # pragma: no cover - validated by from_dict
             raise BacktestError(f"未知字段 {item.field}")
@@ -169,6 +180,7 @@ def from_dict(
         initial_cash=initial_cash,
         slippage_bps=slippage,
         benchmark=benchmark,
+        fill=fill,
         title=str(payload.get("title") or query.title or ""),
     )
     return spec, warnings
@@ -183,6 +195,7 @@ def describe() -> dict[str, Any]:
             "initial_cash": DEFAULT_CASH,
             "slippage_bps": DEFAULT_SLIPPAGE_BPS,
             "benchmark": DEFAULT_BENCHMARK,
+            "fill": DEFAULT_FILL,
             "lookback_years": 1,
         },
         "limits": {
@@ -190,6 +203,7 @@ def describe() -> dict[str, Any]:
             "rebalance": MAX_REBALANCE,
             "max_years": MAX_YEARS,
             "min_window_days": MIN_WINDOW_DAYS,
+            "fill_choices": list(FILL_CHOICES),
         },
         "rebalance_choices": list(REBALANCE_CHOICES),
         "unsupported_fields": UNSUPPORTED,

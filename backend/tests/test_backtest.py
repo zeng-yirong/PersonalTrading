@@ -32,6 +32,7 @@ def _spec(**overrides) -> Spec:
         top_n=overrides.pop("top_n", 1),
         initial_cash=overrides.pop("initial_cash", 100_000.0),
         slippage_bps=overrides.pop("slippage_bps", 0.0),
+        fill=overrides.pop("fill", "open"),
     )
 
 
@@ -43,6 +44,17 @@ def _bars(price_map: dict[str, list[float]], days: list[date], adj: float = 1.0)
             for day, price in zip(days, prices)
         }
     return output
+
+
+def _oc_bars(symbol: str, opens: list[float], closes: list[float],
+             days: list[date], adj: float = 1.0):
+    """Bars whose open and close differ, so the fill's price field is observable."""
+    return {
+        symbol: {
+            day: {"open": open_, "close": close, "adj": adj}
+            for day, open_, close in zip(days, opens, closes)
+        }
+    }
 
 
 def _picks(day: date, symbol: str) -> dict[date, list[dict]]:
@@ -231,6 +243,31 @@ def test_spec_bounds_rebalance_and_positions():
         spec_module.from_dict({"slippage_bps": 500}, **bounds)
 
 
+def test_spec_parses_fill_mode():
+    from app.backtest import spec as spec_module
+
+    bounds = {"panel_start": date(2026, 1, 2), "panel_end": date(2026, 6, 30)}
+    default_spec, _ = spec_module.from_dict({}, **bounds)
+    assert default_spec.fill == "open"
+    assert default_spec.to_dict()["fill"] == "open"
+
+    close_spec, _ = spec_module.from_dict({"fill": "close"}, **bounds)
+    assert close_spec.fill == "close"
+    assert close_spec.to_dict()["fill"] == "close"
+
+    described = spec_module.describe()
+    assert described["defaults"]["fill"] == "open"
+    assert "close" in described["limits"]["fill_choices"]
+
+
+def test_spec_rejects_unknown_fill():
+    from app.backtest import spec as spec_module
+
+    bounds = {"panel_start": date(2026, 1, 2), "panel_end": date(2026, 6, 30)}
+    with pytest.raises(BacktestError, match="fill"):
+        spec_module.from_dict({"fill": "mid"}, **bounds)
+
+
 # ------------------------------------------------------------------ features
 def test_features_respect_announcement_date(panel):
     days = panel
@@ -308,6 +345,74 @@ def test_engine_defers_a_limit_down_sell():
     result = engine.simulate(spec, days, picks, bars, limits, {}, [])
     holding = result["periods"][0]["holdings"][0]
     assert holding["exit_date"] == days[4].isoformat()
+
+
+def test_engine_fill_mode_picks_open_or_close_on_the_same_bars():
+    days = [date(2026, 3, 2) + timedelta(days=index) for index in range(6)]
+    opens = [10.0, 10.0, 10.1, 10.2, 10.3, 10.4]
+    closes = [10.0, 10.6, 10.7, 10.8, 10.9, 11.0]
+    bars = _oc_bars("600001", opens, closes, days)
+    picks = _picks(days[0], "600001")
+
+    opened = engine.simulate(_spec(), days, picks, bars, {}, {}, [])
+    assert opened["periods"][0]["entry_date"] == days[1].isoformat()
+    assert opened["periods"][0]["holdings"][0]["entry_price"] == pytest.approx(opens[1])
+
+    closed = engine.simulate(_spec(fill="close"), days, picks, bars, {}, {}, [])
+    assert closed["periods"][0]["entry_date"] == days[1].isoformat()
+    assert closed["periods"][0]["holdings"][0]["entry_price"] == pytest.approx(closes[1])
+    buy = next(item for item in closed["trades"] if item["side"] == "buy")
+    assert buy["price"] == pytest.approx(closes[1])
+
+
+def test_engine_fill_close_sells_at_the_close():
+    days = [date(2026, 3, 2) + timedelta(days=index) for index in range(6)]
+    opens = [10.0] * 6
+    closes = [10.0, 10.5, 11.0, 11.5, 12.0, 12.5]
+    bars = _oc_bars("600001", opens, closes, days)
+    picks = {days[0]: [{"symbol": "600001", "ts_code": "600001.SH",
+                        "name": "甲", "close": 10.0}],
+             days[2]: []}
+    result = engine.simulate(_spec(rebalance=2, fill="close"), days, picks, bars, {}, {}, [])
+    holding = result["periods"][0]["holdings"][0]
+    assert holding["exit_date"] == days[3].isoformat()
+    assert holding["exit_price"] == pytest.approx(closes[3])
+
+
+def test_engine_fill_close_skips_a_limit_up_close():
+    days = [date(2026, 3, 2) + timedelta(days=index) for index in range(6)]
+    opens = [10.0] * 6
+    closes = [10.0, 10.9, 10.5, 10.5, 10.5, 10.5]
+    bars = _oc_bars("600001", opens, closes, days)
+    # 收盘 10.9 恰好涨停、开盘 10.0 没涨停：只有收盘模式买不进。
+    limits = {("600001.SH", days[1]): (10.9, 9.0)}
+    warnings: list[str] = []
+    result = engine.simulate(_spec(fill="close"), days, _picks(days[0], "600001"),
+                             bars, limits, {}, warnings)
+    assert result["periods"][0]["holdings"] == []
+    assert "收盘涨停" in warnings[0]
+
+    # 同一行情开盘模式仍能成交：涨跌停判断用的是成交价本身。
+    opened = engine.simulate(_spec(), days, _picks(days[0], "600001"),
+                             bars, limits, {}, [])
+    assert opened["periods"][0]["holdings"][0]["entry_price"] == pytest.approx(opens[1])
+
+
+def test_engine_limit_up_warning_matches_fill_mode():
+    days = [date(2026, 3, 2) + timedelta(days=index) for index in range(6)]
+    bars = _oc_bars("600001", [10.0] * 6, [10.0] * 6, days)
+    limits = {("600001.SH", days[1]): (10.0, 9.0)}
+
+    open_warnings: list[str] = []
+    engine.simulate(_spec(), days, _picks(days[0], "600001"),
+                    bars, limits, {}, open_warnings)
+    assert "开盘涨停" in open_warnings[0]
+    assert "收盘" not in open_warnings[0]
+
+    close_warnings: list[str] = []
+    engine.simulate(_spec(fill="close"), days, _picks(days[0], "600001"),
+                    bars, limits, {}, close_warnings)
+    assert "收盘涨停" in close_warnings[0]
 
 
 def test_schedule_drops_an_uninvestable_tail():

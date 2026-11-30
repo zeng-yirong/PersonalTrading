@@ -17,6 +17,7 @@ from app.routers import (
     backtest,
     daily,
     experiences,
+    evolution,
     factors,
     market,
     memory,
@@ -38,6 +39,9 @@ from app.routers import (
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    from app.paper import runtime
+
+    runtime.start_background()
     yield
 
 
@@ -86,6 +90,7 @@ app.include_router(strategy.router)
 app.include_router(ops.router)
 app.include_router(memory.router)
 app.include_router(experiences.router)
+app.include_router(evolution.router)
 
 
 @app.get("/")

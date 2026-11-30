@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     agent_temperature: float = 0.25
     agent_timeout: float = 120.0
 
+    # Paper books: catch up the latest close on startup (and retry if data is late).
+    paper_catchup_on_start: bool = True
+    paper_catchup_retries: int = 3
+    paper_catchup_delay: float = 60.0
+    paper_catchup_kick_seconds: float = 300.0
+
     # Memory retrieval (goat 3.1): as-of bounded, with an explicit window.
     memory_window_days: int = 180
     memory_topic_window_days: int = 365
