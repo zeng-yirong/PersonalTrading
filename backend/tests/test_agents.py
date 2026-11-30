@@ -538,3 +538,25 @@ def test_usage_accumulates():
         "total_tokens": 19,
         "calls": 2,
     }
+
+
+class _TruncatedThenJson(ChatClient):
+    def __init__(self) -> None:
+        super().__init__(api_key="test", model="test", base_url="http://test")
+        self.calls = 0
+
+    async def complete(self, system, user, **kwargs):  # type: ignore[override]
+        self.calls += 1
+        if self.calls == 1:
+            self.last_finish_reason = "length"
+            return '{"broken":'
+        self.last_finish_reason = "stop"
+        return '{"ok": true}'
+
+
+def test_json_retry_when_completion_was_truncated():
+    client = _TruncatedThenJson()
+    result = asyncio.run(client.complete_json("system", "user", max_tokens=1600))
+    assert result == {"ok": True}
+    assert client.calls == 2
+

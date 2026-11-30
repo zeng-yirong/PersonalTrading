@@ -366,7 +366,7 @@ def _make_manager(client: ChatClient):
                 prompts.SYSTEM_RESEARCH_MANAGER,
                 user,
                 RESEARCH_MANAGER_FIELDS,
-                max_tokens=1600,
+                max_tokens=3200,
             )
         except LLMError as exc:
             return {"errors": [f"research_manager: {exc}"]}
@@ -410,7 +410,7 @@ def _make_trader(client: ChatClient):
                 client,
                 prompts.SYSTEM_TRADER + skills.prompt_suffix("trader"),
                 user,
-                max_tokens=2200,
+                max_tokens=3600,
             )
         except LLMError as exc:
             return {"errors": [f"trader: {exc}"]}

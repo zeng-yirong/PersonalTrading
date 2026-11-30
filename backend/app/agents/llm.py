@@ -82,6 +82,7 @@ class ChatClient:
     timeout: float = 0.0
     temperature: Optional[float] = None   # replay sets 0.0; normal runs use settings
     usage: Usage = field(default_factory=Usage)
+    last_finish_reason: str = ""
 
     def __post_init__(self) -> None:
         self.model = self.model or settings.agent_model or settings.deepseek_model
@@ -158,6 +159,9 @@ class ChatClient:
                 int(usage.get("completion_tokens") or 0),
             )
             choices = body.get("choices") or []
+            self.last_finish_reason = (
+                str(choices[0].get("finish_reason") or "") if choices else ""
+            )
             message = (choices[0].get("message") if choices else {}) or {}
             content = (message.get("content") or "").strip()
             if not content:
@@ -175,18 +179,34 @@ class ChatClient:
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
     ) -> dict[str, Any]:
+        budget = max_tokens or settings.agent_max_tokens
         text = await self.complete(
-            system, user, json_mode=True, max_tokens=max_tokens, temperature=temperature
+            system, user, json_mode=True, max_tokens=budget, temperature=temperature
         )
+        if self.last_finish_reason == "length":
+            # Reasoning models can spend the whole completion budget on
+            # reasoning_content and leave a truncated JSON tail. Retry once
+            # with a larger budget before treating it as a parse failure.
+            budget = min(16000, max(budget + 1200, int(budget * 1.8)))
+            text = await self.complete(
+                system
+                + "\n\n【输出格式】只输出一个 JSON 对象，第一个字符必须是 {，"
+                "最后一个字符必须是 }；不要输出任何思考过程或 markdown 代码块。",
+                f"{user}\n\n上一次输出因长度被截断，请直接输出完整 JSON。",
+                json_mode=True,
+                max_tokens=budget,
+                temperature=0.0,
+            )
         parsed = _extract_json(text)
         if parsed is None and "{" in text:
-            # One repair round: cheap insurance against a stray prose prefix, and
-            # against reasoning models that emit their thinking before the JSON.
+            # One repair round: cheap insurance against a stray prose prefix,
+            # and against reasoning models that emit their thinking before
+            # the JSON.
             repair = await self.complete(
                 "把下面的内容原样转换成合法 JSON 对象，只输出 JSON，不要解释。",
                 text[:6000],
                 json_mode=True,
-                max_tokens=max_tokens,
+                max_tokens=budget,
                 temperature=0.0,
             )
             parsed = _extract_json(repair)
@@ -200,7 +220,7 @@ class ChatClient:
                 "最后一个字符必须是 }；不要输出任何思考过程、英文推理或 markdown 代码块。",
                 f"{user}\n\n上一次输出不是合法 JSON。请严格按上面的要求重新输出。",
                 json_mode=True,
-                max_tokens=max_tokens,
+                max_tokens=budget,
                 temperature=0.0,
             )
             parsed = _extract_json(retry)
