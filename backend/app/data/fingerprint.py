@@ -66,3 +66,37 @@ def _compute(through: Optional[date] = None) -> dict[str, Any]:
         "digest": digest,
         "built_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+
+
+def window(start: date, end: date) -> dict[str, Any]:
+    """窗口指纹：同一段区间，数据被“原地改值”也能看出来。
+
+    只比“行数 + 最新日期”不够：Tushare 会原地修值（复权因子、成交额、股息率），
+    行数不变但同一段回测会跑出不同结果（2026-12-01 实测：低波红利 2025-11-27~
+    2026-11-27 两次回测一笔 230 笔成交、一笔 100 笔）。所以对区间内的关键数值取和
+    再算摘要，成本约 1–2 秒（一年 × 5000 只的一次聚合）。
+    """
+    parts = [f"{start.isoformat()}~{end.isoformat()}"]
+    with store.session(read_only=True) as conn:
+        # 用整数和，不用 SUM(DOUBLE)：DuckDB 的浮点求和受并行顺序影响，
+        # 同一份数据连算两次摘要都可能不同（实测过）。整数和是精确的，顺序无关。
+        row = conn.execute(
+            "SELECT COUNT(*), SUM(CAST(ROUND(close * 100, 0) AS BIGINT)), "
+            "SUM(CAST(ROUND(volume, 0) AS BIGINT)) "
+            "FROM daily WHERE trade_date BETWEEN ? AND ?",
+            [start, end],
+        ).fetchone()
+        parts.append(f"daily:{int(row[0] or 0)}:{row[1]}:{row[2]}")
+        if store.table_exists(conn, "daily_basic"):
+            row = conn.execute(
+                "SELECT COUNT(*), SUM(CAST(ROUND(total_mv / 1000, 0) AS BIGINT)), "
+                "SUM(CAST(ROUND(dv_ttm * 100, 0) AS BIGINT)) "
+                "FROM daily_basic WHERE trade_date BETWEEN ? AND ?",
+                [start, end],
+            ).fetchone()
+            parts.append(f"basic:{int(row[0] or 0)}:{row[1]}:{row[2]}")
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "digest": hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:12],
+    }

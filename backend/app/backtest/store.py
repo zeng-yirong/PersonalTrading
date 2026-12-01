@@ -1,4 +1,4 @@
-"""Persistence for backtest runs.
+﻿"""Persistence for backtest runs.
 
 One row per run, with the equity curve and the per-period detail stored as JSON.
 The panel can rebuild the same result from the spec, so what is stored here is
@@ -19,8 +19,8 @@ def save(result: dict[str, Any]) -> int:
     with connection() as conn:
         cursor = conn.execute(
             "INSERT INTO backtest_runs(title, spec_json, metrics_json, nav_json, "
-            "periods_json, trades_json, warnings_json, source_run_id, created_at, comparisons_json) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "periods_json, trades_json, warnings_json, source_run_id, created_at, comparisons_json, "
+            "fingerprint) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 result.get("title") or "",
                 json.dumps(result["spec"], ensure_ascii=False),
@@ -32,6 +32,7 @@ def save(result: dict[str, Any]) -> int:
                 result.get("source_run_id"),
                 now_iso(),
                 json.dumps(result.get("comparisons") or [], ensure_ascii=False),
+                result.get("fingerprint"),
             ),
         )
         run_id = int(cursor.lastrowid)

@@ -1,4 +1,4 @@
-"""SQLite persistence layer.
+﻿"""SQLite persistence layer.
 
 The project deliberately uses the standard library ``sqlite3`` module so a
 local install has no database server dependency.
@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS strategy_scans (
     best_top_n INTEGER,
     steady INTEGER NOT NULL DEFAULT 0,
     evidence_json TEXT NOT NULL,
+    fingerprint TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -633,6 +634,8 @@ def _migrate(conn) -> None:
         ("strategies", "horizon", "TEXT DEFAULT 'long'"),
         ("strategies", "provenance_json", "TEXT"),
         ("strategies", "invalidation", "TEXT"),
+        ("strategy_scans", "fingerprint", "TEXT"),
+        ("backtest_runs", "fingerprint", "TEXT"),
         ("watchlist", "added_trade_date", "TEXT"),
         ("watchlist", "added_close", "REAL"),
         ("watchlist", "added_adj", "REAL"),

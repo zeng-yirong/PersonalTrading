@@ -823,8 +823,12 @@ export interface StrategyRecommendation {
   steady: boolean
   horizon: string
   reason: string
+  /** 扫描时的数据指纹与当前不一致 → 结果不可比，建议重扫 */
+  stale?: boolean
+  stale_note?: string
   scan?: {
     id: number
+    fingerprint?: string | null
     best_rebalance: number | null
     best_top_n: number | null
     steady: boolean

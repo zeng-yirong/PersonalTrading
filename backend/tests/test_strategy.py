@@ -321,3 +321,46 @@ def test_backtest_run_marks_manual_params(app_db, monkeypatch):
 
     assert captured["rebalance"] == 7 and captured["top_n"] == 3
     assert result["spec"]["params_source"] == "manual"
+
+def test_scan_marks_stale_when_data_changed(app_db):
+    from app.strategy import recommend
+
+    recommend.save_scan(
+        "low-volatility",
+        _grid({3: 2.0, 5: 3.0}),
+        recommend.recommend_from_grid(_grid({3: 2.0, 5: 3.0}), "long"),
+        fingerprint="oldfingerprint",
+    )
+    fresh = recommend.effective(store.get("low-volatility"), current_fp="newfingerprint")
+    assert fresh["stale"] is True
+    assert "建议重扫" in fresh["stale_note"]
+
+    same = recommend.effective(store.get("low-volatility"), current_fp="oldfingerprint")
+    assert same["stale"] is False
+
+
+def test_window_fingerprint_is_stable_and_sensitive():
+    """同一窗口连算两次摘要必须一致；整数和才能做到（浮点求和不稳定）。"""
+    from datetime import date, timedelta
+
+    from app.data import fingerprint
+
+    try:
+        end = fingerprint.current()["as_of"]
+    except Exception:  # pragma: no cover - 没有面板时跳过
+        import pytest as _pytest
+
+        _pytest.skip("没有面板数据")
+    if not end:
+        import pytest as _pytest
+
+        _pytest.skip("面板为空")
+    last = date.fromisoformat(end)
+    start = last - timedelta(days=365)
+
+    first = fingerprint.window(start, last)["digest"]
+    second = fingerprint.window(start, last)["digest"]
+    assert first == second
+
+    shifted = fingerprint.window(start + timedelta(days=7), last)["digest"]
+    assert shifted != first

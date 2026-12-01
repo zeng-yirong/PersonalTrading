@@ -534,6 +534,9 @@ onActivated(() => {
           <span class="reco-badge">推荐 {{ recommendation.rebalance }} 日 / {{ recommendation.top_n }} 只</span>
           <span class="sub-meta">来源：{{ SOURCE_TEXT[recommendation.source] }}（{{ recommendation.reason }}）</span>
           <span v-if="paramsManual" class="reco-manual">已改：按手动参数跑</span>
+          <span v-if="recommendation.stale" class="reco-stale" :title="recommendation.stale_note">
+            ⚠ 数据已变，建议重扫
+          </span>
           <button type="button" class="btn ghost" @click="resetParams">恢复推荐</button>
           <button type="button" class="btn ghost" :disabled="scanBusy" @click="scanParams">
             {{ scanBusy ? '扫描中…' : '扫描参数' }}

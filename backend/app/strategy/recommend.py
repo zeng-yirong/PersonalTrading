@@ -8,8 +8,11 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import date, timedelta
 from typing import Any, Callable, Optional
 
+from app.data import fingerprint as fingerprint_mod
 from app.db import connection, now_iso
 from app.strategy import horizon as horizon_mod
 
@@ -108,11 +111,12 @@ def save_scan(
     strategy_id: str,
     points: list[dict[str, Any]],
     result: dict[str, Any],
+    fingerprint: str = "",
 ) -> int:
     with connection() as conn:
         cursor = conn.execute(
             "INSERT INTO strategy_scans(strategy_id, params_json, best_rebalance, best_top_n, "
-            "steady, evidence_json, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            "steady, evidence_json, fingerprint, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 strategy_id,
                 json.dumps({"rebalance": list(GRID_REBALANCE), "top_n": list(GRID_TOP_N)}),
@@ -120,6 +124,7 @@ def save_scan(
                 result.get("top_n"),
                 1 if result.get("steady") else 0,
                 json.dumps(points, ensure_ascii=False),
+                fingerprint,
                 now_iso(),
             ),
         )
@@ -127,6 +132,7 @@ def save_scan(
 
 
 def _row(row: Any) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "strategy_id": row["strategy_id"],
@@ -134,16 +140,55 @@ def _row(row: Any) -> dict[str, Any]:
         "best_top_n": row["best_top_n"],
         "steady": bool(row["steady"]),
         "evidence": json.loads(row["evidence_json"] or "[]"),
+        "fingerprint": row["fingerprint"] if "fingerprint" in keys else None,
         "created_at": row["created_at"],
     }
 
 
-def effective(strategy: dict[str, Any]) -> dict[str, Any]:
+_FP_CACHE: Optional[tuple[float, str]] = None
+
+
+def window_bounds() -> tuple[date, date]:
+    from app.backtest import service as backtest_service
+
+    _first, last, _coverage = backtest_service.panel_bounds()
+    return last - timedelta(days=365), last
+
+
+def current_fingerprint(force: bool = False) -> str:
+    """当前面板在扫描窗口上的指纹（缓存 5 分钟，避免列表接口反复聚合）。
+
+    面板被占用 / 不可用时返回空串：指纹只是"结果可比性"的辅助信息，
+    不能因为它让策略列表整个 500。
+    """
+    global _FP_CACHE
+    if not force and _FP_CACHE and time.time() - _FP_CACHE[0] < 300:
+        return _FP_CACHE[1]
+    try:
+        start, end = window_bounds()
+        digest = fingerprint_mod.window(start, end)["digest"]
+    except Exception:  # noqa: BLE001 - 面板锁定 / 缺表都不该阻断接口
+        return ""
+    _FP_CACHE = (time.time(), digest)
+    return digest
+
+
+def effective(strategy: dict[str, Any], current_fp: Optional[str] = None) -> dict[str, Any]:
     """解析顺序：策略显式 params > 扫描结论 > 周期默认。"""
     own = {key: value for key, value in (strategy.get("params") or {}).items() if value}
     horizon = horizon_mod.normalise(strategy.get("horizon") or "long")
     defaults = horizon_mod.params_for(horizon, {})
     scan = latest_scan(strategy["id"])
+
+    stale = False
+    stale_note = ""
+    if scan and scan.get("fingerprint"):
+        digest = current_fp if current_fp is not None else current_fingerprint()
+        if digest and digest != scan["fingerprint"]:
+            stale = True
+            stale_note = (
+                "数据已变（扫描时 " + scan["fingerprint"] + "，当前 " + digest + "），建议重扫"
+            )
 
     if own.get("rebalance") and own.get("top_n"):
         return {
@@ -154,6 +199,8 @@ def effective(strategy: dict[str, Any]) -> dict[str, Any]:
             "horizon": horizon,
             "reason": "策略自己存的参数",
             "scan": scan,
+            "stale": stale,
+            "stale_note": stale_note,
         }
     if scan and scan["steady"] and scan["best_rebalance"]:
         return {
@@ -164,6 +211,8 @@ def effective(strategy: dict[str, Any]) -> dict[str, Any]:
             "horizon": horizon,
             "reason": scan.get("reason") or "扫描得出的稳健区间",
             "scan": scan,
+            "stale": stale,
+            "stale_note": stale_note,
         }
     return {
         "rebalance": int(defaults["rebalance"]),
@@ -173,6 +222,8 @@ def effective(strategy: dict[str, Any]) -> dict[str, Any]:
         "horizon": horizon,
         "reason": (scan.get("reason") if scan else f"{horizon} 默认参数"),
         "scan": scan,
+        "stale": stale,
+        "stale_note": stale_note,
     }
 
 
@@ -181,7 +232,12 @@ def scan(
     runner: Callable[[dict[str, Any], int, int], dict[str, Any]],
     persist: bool = True,
 ) -> dict[str, Any]:
-    """跑 15 个网格点并给出推荐；``runner(query, rebalance, top_n) -> metrics``。"""
+    """跑 15 个网格点并给出推荐；``runner(query, rebalance, top_n) -> metrics``。
+
+    指纹在跑之前取：它代表"这 15 个点基于哪份数据"。跑完再取会被自己的回测
+    连接干扰（实测取到空串）。
+    """
+    digest = current_fingerprint(force=True)
     points: list[dict[str, Any]] = []
     for top_n in GRID_TOP_N:
         for rebalance in GRID_REBALANCE:
@@ -208,6 +264,7 @@ def scan(
     )
     result["grid"] = {"rebalance": list(GRID_REBALANCE), "top_n": list(GRID_TOP_N)}
     result["points"] = points
+    result["fingerprint"] = digest
     if persist:
-        result["id"] = save_scan(strategy["id"], points, result)
+        result["id"] = save_scan(strategy["id"], points, result, fingerprint=digest)
     return result

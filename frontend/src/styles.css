@@ -3962,3 +3962,7 @@ details.note summary {
   font-size: 11px;
   color: var(--warn);
 }
+.reco-stale {
+  font-size: 11px;
+  color: var(--warn);
+}

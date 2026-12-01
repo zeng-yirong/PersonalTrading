@@ -14,6 +14,7 @@ from typing import Any, Optional
 from app.backtest import budget, data, engine, features, store
 from app.backtest import spec as spec_module
 from app.data import store as panel
+from app.data import fingerprint
 from app.fees import COMMISSION_MIN, COMMISSION_RATE, LOT, STAMP_RATE, TRANSFER_RATE
 from app.screener import query as screen_query
 
@@ -162,6 +163,8 @@ def execute(spec, warnings: list[str], persist: bool = True,
         "trades": simulated["trades"],
         "warnings": warnings,
         "source_run_id": source_run_id,
+        # 数据指纹：同一窗口、同一参数下，指纹不同就说明数据被改过，结果不可比。
+        "fingerprint": fingerprint.window(spec.start, spec.end)["digest"],
     }
     if persist:
         run_id = store.save(result)

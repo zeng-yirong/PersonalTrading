@@ -1,4 +1,4 @@
-"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
+﻿"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ async def list_all(
     status: str = Query("", description="candidate / watch / champion / retired / paused"),
 ) -> dict[str, Any]:
     items = await run_in_threadpool(store.list_strategies, status)
+    current_fp = await run_in_threadpool(recommend.current_fingerprint)
     enriched = await run_in_threadpool(lambda: [store.with_metrics(item) for item in items])
     # 同状态内先按周期分组（短线 → 中线 → 长线），再按近一年超额排。
     order = {"champion": 0, "watch": 1, "candidate": 2, "template": 3, "paused": 4, "retired": 5}
@@ -60,7 +61,9 @@ async def detail(strategy_id: str) -> dict[str, Any]:
     if item is None:
         raise HTTPException(status_code=404, detail=f"策略 {strategy_id} 不存在")
     enriched = await run_in_threadpool(store.with_metrics, item)
-    enriched["recommended"] = await run_in_threadpool(recommend.effective, item)
+    enriched["recommended"] = await run_in_threadpool(
+        lambda: recommend.effective(item, current_fp=recommend.current_fingerprint())
+    )
     return enriched
 
 
