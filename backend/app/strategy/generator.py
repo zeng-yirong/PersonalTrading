@@ -54,15 +54,61 @@ def _hash(payload: dict[str, Any]) -> str:
     ).hexdigest()[:10]
 
 
-def from_factors(limit: int = 10) -> list[dict[str, Any]]:
-    """两个因子 × 各自切点 × 兜底条件，按固定顺序枚举（可复现）。"""
+def live_quantiles() -> dict[str, dict[str, float]]:
+    """从当前快照取分位切点（同一数据指纹下可复现）。
+
+    负向因子取 p20/p40（越低越好），正向因子取 p60/p80（越高越好）。
+    取不到就返回空字典，调用方回落到写死的切点。
+    """
+    from app.data import store as panel
+
+    fields = list(FACTOR_CUTS)
+    try:
+        with panel.session(read_only=True) as conn:
+            row = conn.execute(
+                "SELECT " + ", ".join(
+                    f"quantile_cont({name}, [0.2, 0.4, 0.6, 0.8])" for name in fields
+                ) + " FROM screen_snapshot"
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 没快照 / 面板被占用就回落
+        return {}
+    if row is None:
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for index, name in enumerate(fields):
+        values = row[index]
+        if not values or len(values) != 4:
+            continue
+        out[name] = {"p20": float(values[0]), "p40": float(values[1]),
+                     "p60": float(values[2]), "p80": float(values[3])}
+    return out
+
+
+def from_factors(
+    limit: int = 10, quantiles: dict[str, dict[str, float]] | None = None
+) -> list[dict[str, Any]]:
+    """两个因子 × 各自切点 × 兜底条件，按固定顺序枚举（可复现）。
+
+    ``quantiles`` 有值时用实时分位（p20/p40 或 p60/p80），否则用 ``FACTOR_CUTS`` 里
+    写死的切点——写死的那套只是"没有快照时的退路"。
+    """
+    live = quantiles or {}
+
+    def cuts_of(name: str) -> tuple[float, float]:
+        spec = FACTOR_CUTS[name]
+        q = live.get(name)
+        if not q:
+            return spec["cuts"]
+        low, high = (q["p20"], q["p40"]) if spec["sign"] < 0 else (q["p60"], q["p80"])
+        return (round(low, 4), round(high, 4))
+
     names = sorted(FACTOR_CUTS)
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for i, first in enumerate(names):
         for second in names[i + 1:]:
-            for cut_a in FACTOR_CUTS[first]["cuts"]:
-                for cut_b in FACTOR_CUTS[second]["cuts"]:
+            for cut_a in cuts_of(first):
+                for cut_b in cuts_of(second):
                     filters = [
                         {
                             "field": first,
@@ -120,40 +166,81 @@ def from_factors(limit: int = 10) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def neighbourhood(strategy: dict[str, Any], ratio: float = 0.2) -> list[dict[str, Any]]:
-    """每个数值阈值生成 ±ratio 两个变体；只用于稳健性判断，不选最优。"""
+    """阈值 ±ratio、双阈值同时变动、以及周期变体；只用于稳健性判断，不选最优。"""
     base = strategy["query"]
     filters = list(base.get("filters") or [])
     items: list[dict[str, Any]] = []
-    for index, item in enumerate(filters):
-        if not isinstance(item.get("value"), (int, float)):
-            continue
+
+    def variant(values: dict[int, float], tag: str, fields: list[str]) -> dict[str, Any]:
+        varied = [dict(f) for f in filters]
+        for index, value in values.items():
+            varied[index] = {**varied[index], "value": value}
+        query = {**base, "filters": varied}
+        return {
+            "id": f"c-{_hash(query)}",
+            "name": f"{strategy['name']}（{'/'.join(fields)} {tag}）",
+            "hypothesis": (
+                f"把 {'/'.join(fields)} 的阈值同向{'放宽' if tag == 'down' else '收紧'} 20%，"
+                "结论不应翻转；翻转说明策略依赖单点。"
+            ),
+            "invalidation": "邻域内多数变体转为亏损，说明结论依赖单点阈值时停用。",
+            "horizon": strategy.get("horizon") or "long",
+            "query": query,
+            "provenance": {
+                "origin": "neighbourhood",
+                "parent": strategy["id"],
+                "varied": fields,
+                "direction": tag,
+                "verified": False,
+            },
+        }
+
+    numeric = [
+        (index, item.get("field"))
+        for index, item in enumerate(filters)
+        if isinstance(item.get("value"), (int, float))
+    ]
+    # 1) 单阈值 ±20%
+    for index, field in numeric:
         for factor, tag in ((1 - ratio, "down"), (1 + ratio, "up")):
-            value = item["value"] * factor
-            value = round(value, 4) if isinstance(item["value"], float) else int(round(value))
-            varied = [dict(f) for f in filters]
-            varied[index] = {**item, "value": value}
-            query = {**base, "filters": varied}
-            items.append(
-                {
-                    "id": f"c-{_hash(query)}",
-                    "name": f"{strategy['name']}（{item['field']} {tag}）",
-                    "hypothesis": (
-                        f"若策略真的有效，把 {item['field']} 的阈值 {item['op']} {item['value']} "
-                        f"放宽/收紧 20% 到 {value}，结论不应翻转。"
-                    ),
-                    "invalidation": "邻域内多数变体转为亏损，说明结论依赖单点阈值时停用。",
-                    "horizon": strategy.get("horizon") or "long",
-                    "query": query,
-                    "provenance": {
-                        "origin": "neighbourhood",
-                        "parent": strategy["id"],
-                        "varied": item["field"],
-                        "direction": tag,
-                        "value": value,
-                        "verified": False,
-                    },
-                }
-            )
+            value = filters[index]["value"] * factor
+            value = round(value, 4) if isinstance(filters[index]["value"], float) else int(round(value))
+            items.append(variant({index: value}, tag, [field]))
+    # 2) 双阈值同时变动（只取前两个数值条件）
+    if len(numeric) >= 2:
+        for factor, tag in ((1 - ratio, "down"), (1 + ratio, "up")):
+            values = {}
+            for index, _field in numeric[:2]:
+                raw = filters[index]["value"]
+                value = raw * factor
+                values[index] = round(value, 4) if isinstance(raw, float) else int(round(value))
+            items.append(variant(values, tag, [field for _i, field in numeric[:2]]))
+
+    # 3) 周期变体：条件不变，换观察窗口（短线/中线/长线各留一条）
+    current = strategy.get("horizon") or "long"
+    for horizon in horizon_mod.HORIZONS:
+        if horizon == current:
+            continue
+        items.append(
+            {
+                "id": f"c-{_hash({'q': base, 'h': horizon, 'p': strategy['id']})}",
+                "name": f"{strategy['name']}（{horizon} 周期）",
+                "hypothesis": (
+                    f"同一条条件换到 {horizon} 周期仍成立，说明信号不依赖某个调仓节奏。"
+                ),
+                "invalidation": "换周期后超额转负，说明收益来自节奏而非信号本身时停用。",
+                "horizon": horizon,
+                "query": base,
+                "provenance": {
+                    "origin": "neighbourhood",
+                    "parent": strategy["id"],
+                    "varied": ["horizon"],
+                    "direction": "switch",
+                    "horizon": horizon,
+                    "verified": False,
+                },
+            }
+        )
     return items
 
 
@@ -174,41 +261,51 @@ def _latest_periods(strategy_id: str) -> list[dict[str, Any]]:
 
 
 def profile_query(
-    strategy: dict[str, Any], best: bool = True, min_sample: int = 5
+    strategy: dict[str, Any],
+    best: bool = True,
+    periods: int = 3,
+    min_sample: int = 5,
 ) -> dict[str, Any]:
-    """从某一期持仓反推条件；样本不足直接拒绝。"""
-    periods = _latest_periods(strategy["id"])
-    if not periods:
+    """从「最好的 N 期」或「最差的 N 期」持仓画像反推条件（多期聚合，降低单期偶然）。"""
+    recorded = _latest_periods(strategy["id"])
+    if not recorded:
         raise ValueError("这条策略还没有落库的每期持仓，先跑一次回测（P6-12a）")
-    chosen = max(periods, key=lambda p: p.get("excess") or 0) if best else min(
-        periods, key=lambda p: p.get("excess") or 0
-    )
-    holdings = chosen.get("holdings") or []
-    if len(holdings) < min_sample:
-        raise ValueError(f"这一期只有 {len(holdings)} 只持仓，样本不足以支撑画像（需 ≥{min_sample}）")
-    symbols = [item["symbol"] for item in holdings]
-    marks = ",".join("?" for _ in symbols)
-    with connection() as conn:
-        pass  # SQLite 连接不查面板；画像走 DuckDB
+    ordered = sorted(recorded, key=lambda p: p.get("excess") or 0, reverse=best)[: max(1, periods)]
+
+    symbols: list[str] = []
+    dates: list[str] = []
+    for period in ordered:
+        day = period.get("exit_date") or period.get("entry_date")
+        if day:
+            dates.append(day)
+        symbols.extend(item["symbol"] for item in period.get("holdings") or [])
+    symbols = sorted(set(symbols))
+    if len(symbols) < min_sample:
+        raise ValueError(f"{len(ordered)} 期合计只有 {len(symbols)} 只持仓，样本不足以支撑画像（需 ≥{min_sample}）")
+
     from app.data import store as panel
 
-    exit_date = chosen.get("exit_date") or chosen.get("entry_date")
+    rows: list[tuple] = []
     with panel.session(read_only=True) as conn:
-        rows = conn.execute(
-            f"SELECT symbol, total_mv, pe_ttm, turnover_rate FROM daily_basic "
-            f"WHERE trade_date = ? AND symbol IN ({marks})",
-            [exit_date, *symbols],
-        ).fetchall()
+        for day in dates:
+            marks = ",".join("?" for _ in symbols)
+            rows.extend(
+                conn.execute(
+                    f"SELECT total_mv, pe_ttm, turnover_rate FROM daily_basic "
+                    f"WHERE trade_date = ? AND symbol IN ({marks})",
+                    [day, *symbols],
+                ).fetchall()
+            )
     if len(rows) < min_sample:
-        raise ValueError(f"画像数据不足：{exit_date} 只有 {len(rows)} 只可查")
+        raise ValueError(f"画像数据不足：{len(rows)} 条可用记录")
 
     def quantile(values: list[float], q: float) -> float:
-        ordered = sorted(values)
-        return ordered[min(len(ordered) - 1, int(q * (len(ordered) - 1)))]
+        ordered_values = sorted(values)
+        return ordered_values[min(len(ordered_values) - 1, int(q * (len(ordered_values) - 1)))]
 
-    mv = [float(r[1]) for r in rows if r[1]]
-    pe = [float(r[2]) for r in rows if r[2] and float(r[2]) > 0]
-    turnover = [float(r[3]) for r in rows if r[3]]
+    mv = [float(r[0]) for r in rows if r[0]]
+    pe = [float(r[1]) for r in rows if r[1] and float(r[1]) > 0]
+    turnover = [float(r[2]) for r in rows if r[2]]
     filters: list[dict[str, Any]] = []
     if mv:
         filters.append({"field": "total_mv", "op": ">=", "value": quantile(mv, 0.2)})
@@ -218,13 +315,13 @@ def profile_query(
     if turnover:
         filters.append({"field": "turnover_rate", "op": ">=", "value": round(quantile(turnover, 0.2), 2)})
 
+    label = "最优" if best else "最差"
     return {
-        "id": f"d-{_hash({'s': strategy['id'], 'best': best, 'period': chosen.get('index')})}",
-        "name": f"{strategy['name']}（{'最优' if best else '最差'}期画像）",
+        "id": f"d-{_hash({'s': strategy['id'], 'best': best, 'periods': len(ordered), 'q': filters})}",
+        "name": f"{strategy['name']}（{label} {len(ordered)} 期画像）",
         "hypothesis": (
-            f"「{strategy['name']}」{(chosen.get('entry_date') or '')} 那一期"
-            f"{'跑赢' if best else '跑输'}基准 {round((chosen.get('excess') or 0) * 100, 2)}%，"
-            "持仓画像（市值/估值/换手）反推成条件后仍应有类似暴露。"
+            f"「{strategy['name']}」{label}的 {len(ordered)} 期持仓在市值/估值/换手上高度一致，"
+            "把这组特征写成条件后仍应有类似暴露。"
         ),
         "invalidation": "画像条件在样本外无法复现超额，或持仓特征随市场漂移（市值中位数翻倍）时停用。",
         "horizon": strategy.get("horizon") or "long",
@@ -236,7 +333,7 @@ def profile_query(
         "provenance": {
             "origin": "profile",
             "parent": strategy["id"],
-            "period": chosen.get("index"),
+            "periods": [p.get("index") for p in ordered],
             "sample": len(rows),
             "verified": False,
         },
@@ -266,6 +363,19 @@ def from_ai(
     payload.setdefault("champions", [item["name"] for item in store.list_strategies("champion")])
     payload.setdefault("watch", [item["name"] for item in store.list_strategies("watch")])
     payload.setdefault("factors", list(FACTOR_CUTS))
+    # 记忆：最近的经验/复盘结论（只给几行，别把 prompt 撑爆）
+    try:
+        from app.agents import memory
+
+        payload.setdefault("memory", [item.get("body", "")[:120] for item in memory.recent(4)])
+    except Exception:  # noqa: BLE001 - 记忆不可用不影响生成
+        payload.setdefault("memory", [])
+    # 技能：把策略评审口径的头几行塞进 system，约束模型别写"赌一把"的假设
+    try:
+        skill = Path(__file__).resolve().parents[1] / "skills" / "strategy-review.md"
+        payload.setdefault("skill", skill.read_text(encoding="utf-8")[:700])
+    except Exception:  # noqa: BLE001
+        payload.setdefault("skill", "")
     raw = composer(payload)
     items: list[dict[str, Any]] = []
     for entry in raw[:limit]:
@@ -302,6 +412,8 @@ def from_ai(
                         "champions": len(payload["champions"]),
                         "watch": len(payload["watch"]),
                         "factors": payload["factors"],
+                        "memory": len(payload.get("memory") or []),
+                        "skill": bool(payload.get("skill")),
                     },
                     "verified": False,
                 },
@@ -313,6 +425,21 @@ def from_ai(
 # ---------------------------------------------------------------------------
 # 共用：入库 + 回测
 # ---------------------------------------------------------------------------
+
+def log_ai_usage(
+    model: str, prompt_tokens: int, completion_tokens: int, candidates: int, batch: str = ""
+) -> None:
+    """F 的 token 记账：不记的话，"AI 生成很便宜"就只是一句感觉。"""
+    try:
+        with connection() as conn:
+            conn.execute(
+                "INSERT INTO ai_generations(model, prompt_tokens, completion_tokens, "
+                "candidates, batch, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                (model, prompt_tokens, completion_tokens, candidates, batch, now_iso()),
+            )
+    except Exception:  # noqa: BLE001 - 记账失败不该影响生成
+        pass
+
 
 def insert(items: list[dict[str, Any]], batch: str = "") -> int:
     """入库；``provenance.batch`` 记批次，方便以后按批复盘。"""

@@ -386,8 +386,11 @@ def test_neighbourhood_varies_thresholds_both_ways(app_db):
     parent = store.get("low-volatility")
     items = generator.neighbourhood(parent)
     assert len(items) >= 4
-    values = {(item["provenance"]["varied"], item["provenance"]["direction"]) for item in items}
-    assert ("pe_ttm", "down") in values and ("pe_ttm", "up") in values
+    values = {
+        (tuple(item["provenance"]["varied"]), item["provenance"]["direction"])
+        for item in items
+    }
+    assert (("pe_ttm",), "down") in values and (("pe_ttm",), "up") in values
     assert all(item["provenance"]["parent"] == parent["id"] for item in items)
 
 
@@ -565,4 +568,69 @@ def test_retire_suggestions_never_change_status(app_db, monkeypatch):
     items = retire_rules.suggest()
     assert any(row["id"] == "low-volatility" and row["suggest"] for row in items)
     assert store.get("low-volatility")["status"] == before      # 建议不动状态
+
+# ------------------------------------------------------------------ 生成器扩展（B/C/D/F）
+def test_factor_combo_uses_live_quantiles_when_given():
+    from app.strategy import generator
+
+    quantiles = {
+        "a_vstd_20": {"p20": 0.11, "p40": 0.22, "p60": 0.33, "p80": 0.44},
+        "a_vstd_5": {"p20": 0.55, "p40": 0.66, "p60": 0.77, "p80": 0.88},
+    }
+    items = generator.from_factors(limit=400, quantiles=quantiles)
+    values = set()
+    for item in items:
+        for f in item["query"]["filters"]:
+            if f["field"] == "a_vstd_20":
+                values.add(f["value"])
+    assert values <= {0.11, 0.22}
+
+
+def test_neighbourhood_has_horizon_variants(app_db):
+    from app.strategy import generator
+
+    items = generator.neighbourhood(store.get("low-volatility"))
+    horizon_items = [i for i in items if i["provenance"].get("varied") == ["horizon"]]
+    assert horizon_items
+    assert {i["horizon"] for i in horizon_items} == {"short", "mid"}
+    # 双阈值同时变动
+    pairs = [i for i in items if len(i["provenance"].get("varied") or []) >= 2]
+    assert pairs
+
+
+def test_profile_aggregates_multiple_periods(app_db, monkeypatch):
+    from app.strategy import generator
+
+    periods = [
+        {"index": 1, "exit_date": "2026-01-05", "excess": 0.05,
+         "holdings": [{"symbol": "600519"}, {"symbol": "000001"}, {"symbol": "600036"}]},
+        {"index": 2, "exit_date": "2026-02-05", "excess": 0.03,
+         "holdings": [{"symbol": "600519"}, {"symbol": "000002"}, {"symbol": "601318"}]},
+    ]
+    monkeypatch.setattr(generator, "_latest_periods", lambda _sid: periods)
+
+    class FakeConn:
+        def execute(self, _sql, params):
+            day = params[0]
+            rows = [
+                (1e10, 10.0, 2.0), (2e10, 12.0, 3.0), (3e10, 15.0, 4.0),
+            ]
+            return type("R", (), {"fetchall": staticmethod(lambda: rows)})()
+
+    class FakeSession:
+        def __enter__(self):
+            return FakeConn()
+
+        def __exit__(self, *args):
+            return False
+
+    from app.data import store as panel
+
+    monkeypatch.setattr(panel, "session", lambda **_kwargs: FakeSession())
+
+    item = generator.profile_query(store.get("low-volatility"), periods=2)
+    assert item["provenance"]["origin"] == "profile"
+    assert len(item["provenance"]["periods"]) == 2
+    fields = {f["field"] for f in item["query"]["filters"]}
+    assert {"total_mv", "pe_ttm", "turnover_rate"} <= fields
 

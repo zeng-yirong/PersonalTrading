@@ -175,6 +175,17 @@ export const api = {
     request<StrategyRow & { recommended: StrategyRecommendation }>(
       `/strategies/${encodeURIComponent(id)}`,
     ),
+  strategyCreate: (payload: {
+    name: string
+    query: ScreenQueryPayload
+    horizon: string
+    invalidation: string
+    notes?: string
+  }) =>
+    request<StrategyRow>("/strategies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   strategyScan: (id: string) =>
     request<StrategyScanResult>(`/strategies/${encodeURIComponent(id)}/scan`, {
       method: 'POST',

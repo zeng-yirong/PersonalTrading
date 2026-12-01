@@ -23,6 +23,7 @@ const fields = ref<Record<string, ScreenField>>({})
 const asOf = ref('')
 const symbolCount = ref(0)
 const showQuery = ref(false)
+const savedNote = ref('')
 
 const PRESETS_FALLBACK: { label: string; text: string }[] = [
   { label: '低估值蓝筹', text: '市盈率低于15、ROE大于15%、市值超过500亿' },
@@ -149,6 +150,36 @@ function openContext(row: Record<string, unknown>, event: MouseEvent) {
   })
 }
 
+async function saveCandidate() {
+  const query = result.value?.query
+  if (!query) return
+  const name = window.prompt("策略名称：", query.title || "我的策略")
+  if (name === null) return
+  const horizon = window.prompt("周期（short / mid / long）：", "mid")
+  if (horizon === null) return
+  const invalidation = window.prompt(
+    "失效条件（必填，什么情况下停用）：",
+    "组合连续 4 周跑输沪深300 时停用",
+  )
+  if (invalidation === null) return
+  if (!invalidation.trim()) {
+    error.value = "必须写失效条件：没有停用条件的策略等于永远不淘汰"
+    return
+  }
+  try {
+    await api.strategyCreate({
+      name: name.trim() || query.title || "我的策略",
+      query,
+      horizon: (horizon || "mid").trim(),
+      invalidation: invalidation.trim(),
+      notes: result.value?.query?.explanation || "",
+    })
+    savedNote.value = "已存为候选策略，去「策略回测 → 策略库」查看"
+  } catch (exc) {
+    error.value = `存为候选失败：${exc instanceof Error ? exc.message : String(exc)}`
+  }
+}
+
 onMounted(async () => {
   void loadPresets()
   try {
@@ -270,9 +301,14 @@ function pct(value: number | null | undefined, digits = 2): string {
           {{ result.query?.title || '筛选结果' }}——{{ result.query?.explanation }}
           ｜命中 <strong>{{ result.total_matched }}</strong> 只，展示 {{ result.returned }} 只
         </div>
-        <button class="btn ghost" :disabled="!result.query" @click="sendBacktest">
-          用这些条件回测
-        </button>
+        <div style="display: flex; gap: 8px; align-items: center">
+          <button class="btn ghost" :disabled="!result.query" @click="sendBacktest">
+            用这些条件回测
+          </button>
+          <button class="btn ghost" :disabled="!result.query" @click="saveCandidate">
+            存为候选策略
+          </button>
+        </div>
       </div>
 
       <div v-if="result.gate" class="screen-gate" :class="`screen-gate-${result.gate.status}`">

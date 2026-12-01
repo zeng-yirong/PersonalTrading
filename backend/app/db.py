@@ -237,6 +237,17 @@ CREATE TABLE IF NOT EXISTS strategy_events (
 
 CREATE INDEX IF NOT EXISTS idx_strategy_events ON strategy_events(strategy_id, id);
 
+-- F（AI 自构建）的 token 记账。
+CREATE TABLE IF NOT EXISTS ai_generations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    candidates INTEGER,
+    batch TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pick_batches (
     id INTEGER PRIMARY KEY,
     trade_date TEXT NOT NULL UNIQUE,

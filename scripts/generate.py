@@ -50,6 +50,8 @@ def _ai_composer(model: str = ""):
                 "观察中": payload["watch"],
                 "可用因子": payload["factors"],
                 "可用字段": payload["fields"],
+                "历史结论（不是事实）": payload.get("memory") or [],
+                "评审口径": payload.get("skill") or "",
                 "要求": "给 3–5 条与现有策略思路不同的候选",
             },
             ensure_ascii=False,
@@ -60,12 +62,21 @@ def _ai_composer(model: str = ""):
             )
         except Exception as exc:  # noqa: BLE001
             raise SystemExit(f"模型调用失败：{exc}") from exc
+        items: list[dict] = []
         if isinstance(reply, dict):
             for key in ("strategies", "data", "items", "candidates"):
                 value = reply.get(key)
                 if isinstance(value, list):
-                    return value
-        return []
+                    items = value
+                    break
+        usage = getattr(client, "usage", None)
+        generator.log_ai_usage(
+            getattr(client, "model", "") or "default",
+            getattr(usage, "prompt_tokens", 0) or 0,
+            getattr(usage, "completion_tokens", 0) or 0,
+            len(items),
+        )
+        return items
 
     return compose
 
