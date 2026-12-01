@@ -456,3 +456,61 @@ def test_dedupe_pauses_duplicates(app_db):
     assert store.get(second["id"])["status"] == "paused"
     assert store.get(third["id"])["status"] == "candidate"
     assert "相关性去重" in (store.get(second["id"])["retire_reason"] or "")
+# ------------------------------------------------------------------ 自动更新（生命周期）
+def test_entering_watch_records_start_time(app_db):
+    store.set_status("low-volatility", "candidate", "先转候选")
+    item = store.set_status("low-volatility", "watch", "进观察")
+    assert item["watch_since"]
+    events = store.list_events("low-volatility")
+    assert events[0]["to_status"] == "watch"
+    assert events[0]["actor"] == "manual"
+
+
+def test_lifecycle_promotes_only_after_eight_weeks(app_db):
+    from app.strategy import lifecycle
+
+    store.set_status("low-volatility", "candidate", "先转候选")
+    store.set_status("low-volatility", "watch", "进观察")
+    store.save_run("low-volatility", "1y", {
+        "periods": 12, "excess_cagr_pct": 9.0, "max_drawdown_pct": -12.0, "hit_rate_pct": 60.0,
+        "gate": {"passed": True, "checks": [], "failures": []},
+    })
+
+    # 刚进观察：不能晋级
+    result = lifecycle.run()
+    assert not [row for row in result["promoted"] if row["id"] == "low-volatility"]
+    assert any(row["id"] == "low-volatility" for row in result["waiting"])
+
+    # 把观察起点改到 60 天前：应自动晋级
+    from app.db import connection
+
+    with connection() as conn:
+        conn.execute(
+            "UPDATE strategies SET watch_since = '2026-09-01T00:00:00+08:00' WHERE id = ?",
+            ("low-volatility",),
+        )
+    result = lifecycle.run()
+    promoted = {row["id"] for row in result["promoted"]}
+    assert "low-volatility" in promoted
+    assert store.get("low-volatility")["status"] == "champion"
+    assert store.list_events("low-volatility")[0]["actor"] == "auto:lifecycle"
+
+
+def test_lifecycle_demotes_champion_when_gate_fails(app_db):
+    from app.strategy import lifecycle
+
+    store.set_status("low-volatility", "candidate", "先转候选")
+    store.set_status("low-volatility", "watch", "进观察")
+    store.set_status("low-volatility", "champion", "人工转正")
+    store.save_run("low-volatility", "1y", {
+        "periods": 12, "excess_cagr_pct": -5.0, "max_drawdown_pct": -40.0, "hit_rate_pct": 30.0,
+        "gate": {"passed": False, "checks": [], "failures": ["最大回撤 ≥-25%"]},
+    })
+
+    result = lifecycle.run()
+    assert {row["id"] for row in result["demoted"]} == {"low-volatility"}
+    assert store.get("low-volatility")["status"] == "watch"
+    event = store.list_events("low-volatility")[0]
+    assert event["to_status"] == "watch" and "自动降级" in (event["reason"] or "")
+    assert event["actor"] == "auto:lifecycle"
+

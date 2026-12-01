@@ -1,4 +1,4 @@
-export type AssetType = 'stock' | 'etf'
+﻿export type AssetType = 'stock' | 'etf'
 
 export interface WatchlistItem {
   symbol: string
@@ -708,6 +708,7 @@ export interface StrategyRow {
   retired_at?: string | null
   retire_reason?: string | null
   invalidation?: string | null
+  watch_since?: string | null
   provenance?: { origin?: string; rationale?: string; verified?: boolean; note?: string } | null
   query: ScreenQueryPayload
   params?: Record<string, number>

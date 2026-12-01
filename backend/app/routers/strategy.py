@@ -28,6 +28,7 @@ class CreateModel(BaseModel):
 class StatusModel(BaseModel):
     status: str
     reason: str = ""
+    actor: str = "web"
 
 
 @router.get("")
@@ -93,6 +94,12 @@ async def scan_params(strategy_id: str) -> dict[str, Any]:
     return result
 
 
+@router.get("/{strategy_id}/events")
+async def event_history(strategy_id: str, limit: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
+    """状态变更审计：谁（manual/web/auto）在什么时候把策略从哪改到哪、为什么。"""
+    return {"events": await run_in_threadpool(store.list_events, strategy_id, limit)}
+
+
 @router.get("/{strategy_id}/scans")
 async def scan_history(strategy_id: str, limit: int = Query(5, ge=1, le=20)) -> dict[str, Any]:
     return {"scans": await run_in_threadpool(recommend.list_scans, strategy_id, limit)}
@@ -133,7 +140,7 @@ async def change_status(strategy_id: str, payload: StatusModel) -> dict[str, Any
         )
     try:
         item = await run_in_threadpool(
-            lambda: store.set_status(strategy_id, payload.status, payload.reason)
+            lambda: store.set_status(strategy_id, payload.status, payload.reason, payload.actor)
         )
     except store.StrategyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

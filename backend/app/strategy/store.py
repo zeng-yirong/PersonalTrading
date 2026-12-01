@@ -1,4 +1,4 @@
-"""策略库：实体、状态机、以及"最近一批成绩"的读取。
+﻿"""策略库：实体、状态机、以及"最近一批成绩"的读取。
 
 策略以前只是 `presets.json` 里的常量——不能新增、不能下架、不能留档。这里把它变成
 一张表，并把"每周跑一次"的结果写进 `strategy_runs`（1 年 / 2 年两个窗口各一行）。
@@ -109,6 +109,7 @@ def _row_to_strategy(row: Any) -> dict[str, Any]:
         "retire_reason": row["retire_reason"],
         "notes": row["notes"],
         "invalidation": row["invalidation"] if "invalidation" in row.keys() else None,
+        "watch_since": row["watch_since"] if "watch_since" in row.keys() else None,
         "provenance": (
             json.loads(row["provenance_json"])
             if "provenance_json" in row.keys() and row["provenance_json"]
@@ -195,7 +196,9 @@ def _next_index() -> int:
     return int(row[0] or 0) + 1
 
 
-def set_status(strategy_id: str, status: str, reason: str = "") -> dict[str, Any]:
+def set_status(
+    strategy_id: str, status: str, reason: str = "", actor: str = "manual"
+) -> dict[str, Any]:
     current = get(strategy_id)
     if current is None:
         raise StrategyError(f"策略 {strategy_id} 不存在")
@@ -209,16 +212,52 @@ def set_status(strategy_id: str, status: str, reason: str = "") -> dict[str, Any
             f"不允许从 {current['status']} 直接改成 {status}"
             f"（可改为：{'/'.join(sorted(item for item in allowed if item))}）"
         )
+    stamp = now_iso()
     with connection() as conn:
         conn.execute(
             "UPDATE strategies SET status = ?, "
             "promoted_at = CASE WHEN ? = 'champion' THEN ? ELSE promoted_at END, "
             "retired_at = CASE WHEN ? = 'retired' THEN ? ELSE retired_at END, "
-            "retire_reason = CASE WHEN ? IN ('retired', 'paused') THEN ? ELSE retire_reason END "
+            "retire_reason = CASE WHEN ? IN ('retired', 'paused') THEN ? ELSE retire_reason END, "
+            # 进入观察时记起点，自动晋级靠它算「观察满 8 周」。
+            "watch_since = CASE WHEN ? = 'watch' AND watch_since IS NULL THEN ? "
+            "ELSE watch_since END "
             "WHERE id = ?",
-            (status, status, now_iso(), status, now_iso(), status, reason or "人工淘汰", strategy_id),
+            (
+                status,
+                status, stamp,
+                status, stamp,
+                status, reason or "人工淘汰",
+                status, stamp,
+                strategy_id,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO strategy_events(strategy_id, from_status, to_status, reason, "
+            "metrics_json, actor, created_at) VALUES(?, ?, ?, ?, NULL, ?, ?)",
+            (strategy_id, current["status"], status, reason, actor, stamp),
         )
     return get(strategy_id) or {}
+
+
+def list_events(strategy_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    """状态变更历史（自动更新必须可审计）。"""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM strategy_events WHERE strategy_id = ? ORDER BY id DESC LIMIT ?",
+            (strategy_id, limit),
+        ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "from_status": row["from_status"],
+            "to_status": row["to_status"],
+            "reason": row["reason"],
+            "actor": row["actor"],
+            "created_at": row["created_at"],
+        }
+        for row in rows
+    ]
 
 
 def clone(strategy_id: str, name: str = "") -> dict[str, Any]:

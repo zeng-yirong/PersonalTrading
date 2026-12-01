@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS strategies (
     retire_reason TEXT,
     notes TEXT,
     invalidation TEXT,           -- 失效条件：什么情况下停用（人工假设必填）
+    watch_since TEXT,            -- 进入观察的时间（自动晋级的计时起点）
     provenance_json TEXT         -- 来源：origin / 依据 / 建立时的面板日期
 );
 
@@ -221,6 +222,20 @@ CREATE TABLE IF NOT EXISTS strategy_scans (
 );
 
 CREATE INDEX IF NOT EXISTS idx_strategy_scans ON strategy_scans(strategy_id, id);
+
+-- 策略状态变更审计：自动更新的前提是每一步都能查。
+CREATE TABLE IF NOT EXISTS strategy_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT NOT NULL,
+    reason TEXT,
+    metrics_json TEXT,
+    actor TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_events ON strategy_events(strategy_id, id);
 
 CREATE TABLE IF NOT EXISTS pick_batches (
     id INTEGER PRIMARY KEY,
@@ -636,6 +651,7 @@ def _migrate(conn) -> None:
         ("strategies", "horizon", "TEXT DEFAULT 'long'"),
         ("strategies", "provenance_json", "TEXT"),
         ("strategies", "invalidation", "TEXT"),
+        ("strategies", "watch_since", "TEXT"),
         ("strategy_scans", "fingerprint", "TEXT"),
         ("strategy_runs", "periods_json", "TEXT"),
         ("strategy_runs", "nav_json", "TEXT"),

@@ -1,4 +1,4 @@
-# 实现方案与验收标准
+﻿# 实现方案与验收标准
 
 > 目标本身写在 [goat.md](goat.md)——本文件承载**功能设计、实现方案与验收**。
 > 编号与 goat.md 的「目标分层」一一对应（0.x / 1.x / 2.x / 3.x），第 4 节对应「质量属性」。
@@ -1010,6 +1010,7 @@ GET  /api/research/gate/history
   - `long`：20 日 / 10 只；门槛 = 期数 ≥12、超额年化 >0、回撤 ≥-25%、胜率 ≥50%
 - `strategies.horizon` 字段（迁移幂等）；`presets.json` 每个预设标注周期；种子导入时带上。
 - 回测引擎新增五个指标：`avg_holding_days`、`turnover_pct`（年化单边换手）、`fee_drag_pct`（年化费用占净资产）、`win_loss_ratio`、`skipped_buys`（涨停买不进次数）。
+- **自动更新**（2026-12-02）：`watch_since` 记观察起点；每周自动跑 `lifecycle.run()`——观察满 8 周且最近一次仍过门槛 → 自动升 champion；champion 最近一次不过门槛 → 自动降回 watch（不直接淘汰，淘汰开关独立）；每次状态变化写 `strategy_events`（from/to/reason/actor），可审计。
 - **相关性去重**（2026-12-01）：`strategy_runs.nav_json` 存日净值；`dedupe.plan()` 按日收益相关 ≥0.8 分族，每族按「状态 > 近一年超额」保留一条，其余转 `paused` 并写理由——同一份风险不能当多个独立证据。
 - 排名**分组进行**：先按 short → mid → long，再在组内按超额年化；`rank` 是组内名次，不跨组混排。
 - **推荐参数**（2026-12-01）：每条策略可带自己的回测参数。解析顺序 = 策略显式 `params_json` > 参数扫描的稳健区间 > 周期默认；`POST /api/strategies/{id}/scan` 跑 15 点网格（调仓 2/3/5/10/20 × 持仓 5/8/10），只认「连续 ≥2 个点通过门槛」的区间中点，落 `strategy_scans`；回测请求带 `strategy_id` 时服务端按上述顺序解析并回显 `spec.params_source`。

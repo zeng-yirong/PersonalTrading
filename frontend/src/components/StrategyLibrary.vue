@@ -136,6 +136,12 @@ async function rerun(row: StrategyRow) {
   }
 }
 
+function watchWeeks(row: StrategyRow): string {
+  if (!row.watch_since) return '0.0'
+  const days = (Date.now() - new Date(row.watch_since).getTime()) / 86400000
+  return (Math.max(0, days) / 7).toFixed(1)
+}
+
 function fmt(value: number | null | undefined, digits = 1): string {
   if (value === null || value === undefined) return '—'
   return `${value >= 0 ? '+' : ''}${value.toFixed(digits)}%`
@@ -208,6 +214,9 @@ onMounted(load)
               <div>{{ row.name }}</div>
               <div class="sub-meta mono" style="font-size: 11px">
                 {{ row.id }}<span v-if="row.retire_reason">｜{{ row.retire_reason }}</span>
+              </div>
+              <div v-if="row.status === 'watch'" class="sub-meta" style="font-size: 11px">
+                已观察 {{ watchWeeks(row) }} 周（满 8 周且仍过门槛则自动转正）
               </div>
               <div
                 v-if="row.invalidation"

@@ -28,6 +28,7 @@
 - 修复回测不可复现：ORDER BY 末尾补 `symbol ASC`（并列值原先由 DuckDB 任意排序，同一面板两次跑出 -53.21% / -53.48%）
 - 策略来源路线图写入 goat 3.5 / spec §3.5 / todo §2.2a：A 已落地，B→D→C→E→F 顺序与前置（D 需先把每期持仓落库），F 明确「以后再实现」
 - 新增策略来源 F「AI 自构建」：模型读策略库 / 记忆 / 技能 / 因子库 / 字段目录，产出 strict JSON 假设与条件，一轮生成统一回测（禁止看分数再改），origin=ai_composed 留档 model/prompt/temperature/inputs
+- 自动更新（晋级/降级）：`watch_since` 观察计时 + `lifecycle.run()` 每周自动晋级（满 8 周且过门槛）与降级（champion 不过门槛降回 watch）；新增 `strategy_events` 审计表与 `/events` 接口，前端观察中显示「已观察 N 周」
 - 周度自动生成：`scripts/weekly_cycle.py` 把「重跑既有 + 生成 5 条因子组合 + 回测 + 过门槛转观察 + 相关性去重」串成一轮；只挑库里没有的组合、候选池 ≥80 时跳过生成；周六 09:00 定时任务已改为跑这个脚本
 - 下线来源 E「事件/主题驱动」：报告 scope 多为"大盘/情绪"，从正文猜行业等于把话题当信号；`generator.from_topic`、CLI 的 `--source theme` 与对应测试已移除，唯一产出 `e-4c2d032090` 转 paused；来源统一为 A/B/C/D/F 五个
 - 相关性去重：`strategy_runs.nav_json` 落日净值，`strategy/dedupe.py` 按日收益相关 ≥0.8 分族，每族保留一条、其余转 paused；首批把 4 条「量价相关」重复策略 pause（相关 0.969–1.0）。生成物统一写 `provenance.batch`

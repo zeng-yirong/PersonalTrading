@@ -24,7 +24,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from app.db import init_db  # noqa: E402
-from app.strategy import dedupe, generator, store  # noqa: E402
+from app.strategy import dedupe, generator, lifecycle, store  # noqa: E402
 
 MAX_CANDIDATES = 80
 WEEKLY_LIMIT = 5
@@ -96,7 +96,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    晋级失败：{exc}")
     print(f"过门槛转观察：{passed} 条")
 
-    print("── 3/3 相关性去重 ──")
+    print("── 3/4 自动更新（晋级/降级）──")
+    update = lifecycle.run()
+    for row in update["promoted"]:
+        print(f"  晋级 {row['id']} {row.get('name') or ''}（观察 {row['weeks']} 周）")
+    for row in update["demoted"]:
+        print(f"  降级 {row['id']} {row.get('name') or ''}：{row['why']}")
+    if update["waiting"]:
+        print(f"  观察中未满 8 周：{len(update['waiting'])} 条")
+    print(f"晋级 {len(update['promoted'])} 条 / 降级 {len(update['demoted'])} 条")
+
+    print("── 4/4 相关性去重 ──")
     decisions = dedupe.plan()
     if not decisions:
         print("没有发现 ≥0.8 的相关族")
