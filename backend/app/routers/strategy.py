@@ -56,6 +56,16 @@ async def list_all(
     }
 
 
+@router.get("/retire-suggestions")
+async def retire_suggestions() -> dict[str, Any]:
+    """只出建议、不改状态（淘汰开关保持关闭）。"""
+    from app.strategy import retire_rules
+
+    items = await run_in_threadpool(retire_rules.suggest)
+    suggestions = [row for row in items if row["suggest"]]
+    return {"total": len(items), "count": len(suggestions), "suggestions": suggestions}
+
+
 @router.get("/{strategy_id}")
 async def detail(strategy_id: str) -> dict[str, Any]:
     item = await run_in_threadpool(store.get, strategy_id)

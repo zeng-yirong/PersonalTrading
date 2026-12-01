@@ -24,7 +24,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from app.db import init_db  # noqa: E402
-from app.strategy import dedupe, generator, lifecycle, store  # noqa: E402
+from app.strategy import dedupe, generator, lifecycle, retire_rules, store  # noqa: E402
 
 MAX_CANDIDATES = 80
 WEEKLY_LIMIT = 5
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  观察中未满 8 周：{len(update['waiting'])} 条")
     print(f"晋级 {len(update['promoted'])} 条 / 降级 {len(update['demoted'])} 条")
 
-    print("── 4/4 相关性去重 ──")
+    print("── 4/5 相关性去重 ──")
     decisions = dedupe.plan()
     if not decisions:
         print("没有发现 ≥0.8 的相关族")
@@ -115,6 +115,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  族（{decision['size']}）保留 {decision['keep']['id']}，其余 {len(decision['drop'])} 条转 paused")
         changed = dedupe.apply(decisions)
         print(f"去重后转 paused：{changed} 条")
+
+    print("── 5/5 淘汰建议（只建议，不改状态）──")
+    judged = retire_rules.suggest()
+    hits = [row for row in judged if row["suggest"]]
+    print(f"建议淘汰 {len(hits)} 条（活跃 {len(judged)} 条）")
+    for row in hits:
+        print(f"  [{row['status']}] {row['id']} {row['name']}：{'；'.join(row['reasons'])}")
 
     after = _counts()
     print(f"结束：正式 {after['champion']} / 观察 {after['watch']} / 候选 {after['candidate']}")

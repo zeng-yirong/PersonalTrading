@@ -514,3 +514,55 @@ def test_lifecycle_demotes_champion_when_gate_fails(app_db):
     assert event["to_status"] == "watch" and "自动降级" in (event["reason"] or "")
     assert event["actor"] == "auto:lifecycle"
 
+# ------------------------------------------------------------------ 淘汰判定（只建议）
+def test_weekly_returns_and_losing_streak():
+    from app.strategy import retire_rules
+
+    nav = [
+        ["2026-01-05", 1.00], ["2026-01-09", 1.00],   # 第 1 周无收益
+        ["2026-01-12", 0.98], ["2026-01-16", 0.97],   # 第 2 周 -2%
+        ["2026-01-19", 0.96], ["2026-01-23", 0.95],   # 第 3 周 -2.04%
+    ]
+    weekly = retire_rules.weekly_returns(nav)
+    assert len(weekly) == 2
+
+    bench = {week: 0.01 for week in weekly}          # 基准每周 +1%
+    streak, weeks = retire_rules.losing_streak(weekly, bench)
+    assert streak == 2 and len(weeks) == 2
+
+
+def test_drawdown_rule_only_applies_to_active_strategies(app_db, monkeypatch):
+    from app.strategy import retire_rules
+
+    monkeypatch.setattr(
+        retire_rules, "_latest_nav",
+        lambda _sid: ([], {"max_drawdown_pct": -40.0}, None, None),
+    )
+    monkeypatch.setattr(retire_rules, "_batch_ranks", lambda _sid: [])
+
+    store.set_status("low-volatility", "candidate", "先转候选")
+    candidate = store.get("low-volatility")
+    assert retire_rules.evaluate(candidate)["suggest"] is False   # 候选回撤大不算淘汰理由
+
+    store.set_status("low-volatility", "watch", "进观察")
+    watched = store.get("low-volatility")
+    result = retire_rules.evaluate(watched)
+    assert result["suggest"] is True
+    assert any("回撤" in reason for reason in result["reasons"])
+
+
+def test_retire_suggestions_never_change_status(app_db, monkeypatch):
+    from app.strategy import retire_rules
+
+    monkeypatch.setattr(
+        retire_rules, "_latest_nav",
+        lambda _sid: ([], {"max_drawdown_pct": -50.0}, None, None),
+    )
+    store.set_status("low-volatility", "candidate", "先转候选")
+    store.set_status("low-volatility", "watch", "进观察")
+
+    before = store.get("low-volatility")["status"]
+    items = retire_rules.suggest()
+    assert any(row["id"] == "low-volatility" and row["suggest"] for row in items)
+    assert store.get("low-volatility")["status"] == before      # 建议不动状态
+
