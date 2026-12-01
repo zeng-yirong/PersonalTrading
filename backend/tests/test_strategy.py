@@ -218,3 +218,106 @@ def test_retire_allowed_when_flag_on(app_db, monkeypatch):
         )
     )
     assert retired["status"] == "retired"
+
+# ------------------------------------------------------------------ 推荐参数
+def _grid(excess: dict[int, float], mdd: dict[int, float] | None = None) -> list[dict]:
+    mdd = mdd or {}
+    return [
+        {"rebalance": reb, "top_n": 10, "excess_cagr_pct": value,
+         "max_drawdown_pct": mdd.get(reb, -20.0)}
+        for reb, value in excess.items()
+    ]
+
+
+def test_recommendation_takes_steady_interval_not_best_point():
+    from app.strategy import recommend
+
+    # 10 日超额最高但回撤破线；3–5 日连续为正
+    points = _grid({2: -5.0, 3: 4.0, 5: 6.0, 10: 9.0, 20: 3.0},
+                   {10: -40.0})
+    result = recommend.recommend_from_grid(points, "long")
+
+    assert result["steady"] is True
+    assert result["interval"] == [3, 5]
+    assert result["rebalance"] == 3          # 区间中点，不是 10 日那个最高点
+    assert result["top_n"] == 10
+
+
+def test_recommendation_gives_up_when_no_interval():
+    from app.strategy import recommend
+
+    points = _grid({2: -5.0, 3: -4.0, 5: -6.0, 10: 2.0, 20: -1.0})
+    result = recommend.recommend_from_grid(points, "long")
+
+    assert result["steady"] is False
+    assert result["rebalance"] is None
+
+
+def test_effective_prefers_explicit_then_scan_then_horizon(app_db):
+    from app.strategy import recommend
+
+    item = store.get("low-volatility")          # 长线模板，params 为空
+    assert item["params"] == {}
+    assert recommend.effective(item)["source"] == "horizon"
+
+    recommend.save_scan(
+        "low-volatility",
+        _grid({2: 1.0, 3: 2.0, 5: 3.0, 10: 0.5, 20: 0.2}),
+        recommend.recommend_from_grid(_grid({3: 2.0, 5: 3.0}), "long"),
+    )
+    assert recommend.effective(store.get("low-volatility"))["source"] == "scan"
+
+    store.set_status("low-volatility", "candidate", "测试用")
+    with __import__("app.db", fromlist=["connection"]).connection() as conn:
+        conn.execute("UPDATE strategies SET params_json = ? WHERE id = ?",
+                     ('{"rebalance": 7, "top_n": 6}', "low-volatility"))
+    assert recommend.effective(store.get("low-volatility"))["source"] == "strategy"
+
+
+def test_backtest_run_uses_strategy_params(app_db, monkeypatch):
+    import asyncio
+
+    from app.backtest import service as backtest_service
+    from app.routers import backtest as backtest_router
+
+    captured: dict = {}
+
+    def fake_run(body, persist=True):
+        captured.update(body)
+        return {"spec": {"rebalance": body.get("rebalance")}, "metrics": {}}
+
+    monkeypatch.setattr(backtest_service, "run", fake_run)
+
+    payload = backtest_router.RunModel(
+        query={"filters": [{"field": "pe_ttm", "op": "<=", "value": 30}]},
+        strategy_id="low-volatility",
+    )
+    result = asyncio.run(backtest_router.run_backtest(payload))
+
+    assert captured["rebalance"] == 20 and captured["top_n"] == 10   # 长线默认
+    assert result["spec"]["params_source"] == "horizon"
+
+
+def test_backtest_run_marks_manual_params(app_db, monkeypatch):
+    import asyncio
+
+    from app.backtest import service as backtest_service
+    from app.routers import backtest as backtest_router
+
+    captured: dict = {}
+    monkeypatch.setattr(
+        backtest_service, "run",
+        lambda body, persist=True: captured.update(body) or {"spec": {}, "metrics": {}},
+    )
+
+    payload = backtest_router.RunModel(
+        query={"filters": [{"field": "pe_ttm", "op": "<=", "value": 30}]},
+        strategy_id="low-volatility",
+        rebalance=7,
+        top_n=3,
+        use_strategy_params=False,
+    )
+    result = asyncio.run(backtest_router.run_backtest(payload))
+
+    assert captured["rebalance"] == 7 and captured["top_n"] == 3
+    assert result["spec"]["params_source"] == "manual"

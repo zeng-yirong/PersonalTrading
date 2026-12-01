@@ -1,4 +1,4 @@
-﻿"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
+"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.strategy import horizon, store
+from app.strategy import horizon, recommend, store
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
@@ -59,7 +59,40 @@ async def detail(strategy_id: str) -> dict[str, Any]:
     item = await run_in_threadpool(store.get, strategy_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"策略 {strategy_id} 不存在")
-    return await run_in_threadpool(store.with_metrics, item)
+    enriched = await run_in_threadpool(store.with_metrics, item)
+    enriched["recommended"] = await run_in_threadpool(recommend.effective, item)
+    return enriched
+
+
+@router.post("/{strategy_id}/scan")
+async def scan_params(strategy_id: str) -> dict[str, Any]:
+    """跑 15 个网格点（3×5=15 次回测，约 3–5 分钟），落库并给出稳健区间推荐。"""
+    from app.backtest import service as backtest_service
+
+    item = await run_in_threadpool(store.get, strategy_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"策略 {strategy_id} 不存在")
+
+    def runner(query: dict[str, Any], rebalance: int, top_n: int) -> dict[str, Any]:
+        result = backtest_service.run(
+            {
+                "query": query,
+                "rebalance": rebalance,
+                "top_n": top_n,
+                "title": item["name"],
+            },
+            persist=False,
+        )
+        return result.get("metrics") or {}
+
+    result = await run_in_threadpool(recommend.scan, item, runner)
+    result["recommended"] = await run_in_threadpool(recommend.effective, item)
+    return result
+
+
+@router.get("/{strategy_id}/scans")
+async def scan_history(strategy_id: str, limit: int = Query(5, ge=1, le=20)) -> dict[str, Any]:
+    return {"scans": await run_in_threadpool(recommend.list_scans, strategy_id, limit)}
 
 
 @router.post("")

@@ -9,6 +9,7 @@ import type {
   BacktestRunSummary,
   BudgetMode,
   ScreenQueryPayload,
+  StrategyRecommendation,
 } from '../types'
 
 const root = ref<HTMLElement | null>(null)
@@ -135,6 +136,10 @@ function buildRequest(query: ScreenQueryPayload): BacktestRequest {
   if (title.value) payload.title = title.value
   if (initialCash.value !== null) payload.initial_cash = initialCash.value
   if (benchmark.value) payload.benchmark = benchmark.value
+  if (strategyId.value) {
+    payload.strategy_id = strategyId.value
+    payload.use_strategy_params = !paramsManual.value
+  }
   return payload
 }
 
@@ -320,11 +325,131 @@ async function run() {
 
 async function runWith(query: ScreenQueryPayload, runTitle?: string) {
   legacySchedule.value = false
+  strategyId.value = ''
+  recommendation.value = null
+  paramsManual.value = false
+  scanNote.value = ''
   pendingQuery.value = query
   title.value = runTitle || query.title || ''
   error.value = ''
   root.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   if (metaReady) await metaReady
+  await run()
+}
+
+// ---------------------------------------------------------------- 策略与推荐参数
+const strategies = ref<Array<{ id: string; name: string; status: string; horizon: string }>>([])
+const strategyId = ref('')
+const recommendation = ref<StrategyRecommendation | null>(null)
+const paramsManual = ref(false)
+const scanBusy = ref(false)
+const scanNote = ref('')
+
+const SOURCE_TEXT: Record<string, string> = {
+  strategy: '策略参数',
+  scan: '扫描稳健区间',
+  horizon: '周期默认',
+}
+
+/** 推荐值可能是 2/3 日，而内置选项只有 5/10/20/60——把缺的补进去。 */
+const rebalanceOptions = computed(() => {
+  const options = [...rebalanceChoices.value]
+  for (const value of [rebalance.value, recommendation.value?.rebalance]) {
+    if (value && !options.includes(value)) options.push(value)
+  }
+  return options.sort((a, b) => a - b)
+})
+
+async function loadStrategies() {
+  try {
+    const data = await api.strategies()
+    strategies.value = data.strategies.map((item) => ({
+      id: item.id,
+      name: item.name,
+      status: item.status,
+      horizon: item.horizon || 'long',
+    }))
+  } catch {
+    /* 策略库不可用时仍可手动回测 */
+  }
+}
+
+function applyRecommendation(rec: StrategyRecommendation) {
+  recommendation.value = rec
+  rebalance.value = rec.rebalance
+  topN.value = rec.top_n
+  paramsManual.value = false
+}
+
+async function selectStrategy(id: string) {
+  strategyId.value = id
+  scanNote.value = ''
+  if (!id) {
+    recommendation.value = null
+    paramsManual.value = false
+    return
+  }
+  if (metaReady) await metaReady
+  try {
+    const detail = await api.strategyDetail(id)
+    applyRecommendation(detail.recommended)
+    pendingQuery.value = detail.query
+    title.value = detail.name
+  } catch (exc) {
+    error.value = `读取策略失败：${messageOf(exc)}`
+  }
+}
+
+function onParamChange() {
+  if (recommendation.value) paramsManual.value = true
+}
+
+function resetParams() {
+  const rec = recommendation.value
+  if (!rec) return
+  rebalance.value = rec.rebalance
+  topN.value = rec.top_n
+  paramsManual.value = false
+}
+
+async function scanParams() {
+  if (!strategyId.value || scanBusy.value) return
+  scanBusy.value = true
+  scanNote.value = '扫描中：15 个网格点（3 档持仓 × 5 档调仓），约 3–5 分钟…'
+  try {
+    const result = await api.strategyScan(strategyId.value)
+    if (result.steady && result.rebalance && result.top_n) {
+      rebalance.value = result.rebalance
+      topN.value = result.top_n
+      paramsManual.value = false
+      scanNote.value = `推荐 ${result.rebalance} 日 / ${result.top_n} 只：${result.reason}`
+    } else {
+      scanNote.value = `没有稳健区间：${result.reason}`
+    }
+    const detail = await api.strategyDetail(strategyId.value)
+    recommendation.value = detail.recommended
+  } catch (exc) {
+    scanNote.value = `扫描失败：${messageOf(exc)}`
+  } finally {
+    scanBusy.value = false
+  }
+}
+
+/** 从策略库点「用它回测」：带入条件 + 推荐参数并直接开跑。 */
+async function playStrategy(row: {
+  id: string
+  name: string
+  query: ScreenQueryPayload
+}) {
+  legacySchedule.value = false
+  strategyId.value = row.id
+  title.value = row.name
+  pendingQuery.value = row.query
+  error.value = ''
+  scanNote.value = ''
+  root.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (metaReady) await metaReady
+  await selectStrategy(row.id)
   await run()
 }
 
@@ -353,13 +478,14 @@ function togglePeriod(index: number) {
 onMounted(() => {
   metaReady = loadMeta()
   void loadRuns()
+  void loadStrategies()
 })
 
 onBeforeUnmount(() => {
   disposeChart()
 })
 
-defineExpose({ runWith })
+defineExpose({ runWith, playStrategy })
 onDeactivated(() => {
   chart?.dispose()
   chart = null
@@ -390,6 +516,31 @@ onActivated(() => {
     </div>
 
     <div class="backtest-controls">
+      <div class="backtest-strategy">
+        <div class="backtest-field">
+          <label for="backtest-strategy">策略</label>
+          <select
+            id="backtest-strategy"
+            :value="strategyId"
+            @change="selectStrategy(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">（不用策略，手动参数）</option>
+            <option v-for="item in strategies" :key="item.id" :value="item.id">
+              {{ item.name }}（{{ item.status }}·{{ item.horizon }}）
+            </option>
+          </select>
+        </div>
+        <div v-if="recommendation" class="backtest-reco">
+          <span class="reco-badge">推荐 {{ recommendation.rebalance }} 日 / {{ recommendation.top_n }} 只</span>
+          <span class="sub-meta">来源：{{ SOURCE_TEXT[recommendation.source] }}（{{ recommendation.reason }}）</span>
+          <span v-if="paramsManual" class="reco-manual">已改：按手动参数跑</span>
+          <button type="button" class="btn ghost" @click="resetParams">恢复推荐</button>
+          <button type="button" class="btn ghost" :disabled="scanBusy" @click="scanParams">
+            {{ scanBusy ? '扫描中…' : '扫描参数' }}
+          </button>
+          <span v-if="scanNote" class="sub-meta">{{ scanNote }}</span>
+        </div>
+      </div>
       <div class="backtest-field">
         <label for="budget-mode">市场仓位策略</label>
         <select id="budget-mode" v-model="budgetMode">
@@ -420,8 +571,8 @@ onActivated(() => {
       </div>
       <div class="backtest-field">
         <label for="backtest-rebalance">调仓周期</label>
-        <select id="backtest-rebalance" v-model.number="rebalance">
-          <option v-for="choice in rebalanceChoices" :key="choice" :value="choice">
+        <select id="backtest-rebalance" v-model.number="rebalance" @change="onParamChange">
+          <option v-for="choice in rebalanceOptions" :key="choice" :value="choice">
             {{ choice }}日
           </option>
         </select>
@@ -432,6 +583,7 @@ onActivated(() => {
           id="backtest-topn"
           v-model.number="topN"
           type="number"
+          @change="onParamChange"
           min="1"
           :max="maxTopN"
           step="1"

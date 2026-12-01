@@ -3932,3 +3932,33 @@ details.note summary {
   border: 1px dashed var(--border);
 }
 .status-template { color: var(--muted); border-style: dashed; }
+/* ---------- 回测：策略选择与推荐参数 ---------- */
+.backtest-strategy {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px dashed var(--border-soft);
+}
+.backtest-reco {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.reco-badge {
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+.reco-manual {
+  font-size: 11px;
+  color: var(--warn);
+}

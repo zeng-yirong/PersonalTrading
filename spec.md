@@ -1,4 +1,4 @@
-# 实现方案与验收标准
+﻿# 实现方案与验收标准
 
 > 目标本身写在 [goat.md](goat.md)——本文件承载**功能设计、实现方案与验收**。
 > 编号与 goat.md 的「目标分层」一一对应（0.x / 1.x / 2.x / 3.x），第 4 节对应「质量属性」。
@@ -1011,6 +1011,7 @@ GET  /api/research/gate/history
 - `strategies.horizon` 字段（迁移幂等）；`presets.json` 每个预设标注周期；种子导入时带上。
 - 回测引擎新增五个指标：`avg_holding_days`、`turnover_pct`（年化单边换手）、`fee_drag_pct`（年化费用占净资产）、`win_loss_ratio`、`skipped_buys`（涨停买不进次数）。
 - 排名**分组进行**：先按 short → mid → long，再在组内按超额年化；`rank` 是组内名次，不跨组混排。
+- **推荐参数**（2026-12-01）：每条策略可带自己的回测参数。解析顺序 = 策略显式 `params_json` > 参数扫描的稳健区间 > 周期默认；`POST /api/strategies/{id}/scan` 跑 15 点网格（调仓 2/3/5/10/20 × 持仓 5/8/10），只认「连续 ≥2 个点通过门槛」的区间中点，落 `strategy_scans`；回测请求带 `strategy_id` 时服务端按上述顺序解析并回显 `spec.params_source`。
 
 **验收**
 

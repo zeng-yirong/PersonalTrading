@@ -1,4 +1,4 @@
-import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
+﻿import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
 import type {
   AgentCalibration,
   AgentRunSummary,
@@ -26,6 +26,8 @@ import type {
   OpsHealth,
   PresetBatch,
   StrategyList,
+  StrategyRecommendation,
+  StrategyScanResult,
   StrategyMetrics,
   StrategyRow,
   PresetPayload,
@@ -169,6 +171,15 @@ export const api = {
   screenerPresets: () => request<PresetPayload>('/backtest/presets'),
   strategies: (status = '') =>
     request<StrategyList>(`/strategies${status ? `?status=${status}` : ''}`),
+  strategyDetail: (id: string) =>
+    request<StrategyRow & { recommended: StrategyRecommendation }>(
+      `/strategies/${encodeURIComponent(id)}`,
+    ),
+  strategyScan: (id: string) =>
+    request<StrategyScanResult>(`/strategies/${encodeURIComponent(id)}/scan`, {
+      method: 'POST',
+      body: '{}',
+    }),
   strategyStatus: (id: string, status: string, reason = '') =>
     request<StrategyRow>(`/strategies/${encodeURIComponent(id)}/status`, {
       method: 'POST',

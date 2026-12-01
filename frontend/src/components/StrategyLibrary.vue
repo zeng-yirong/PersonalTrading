@@ -10,6 +10,8 @@ import type { StrategyRow, StrategyStatus } from '../types'
  * 反向可降级，任何状态可淘汰（要写理由），淘汰后可恢复为观察。
  * 每周排名只决定表格里的顺序，不自动改状态——改状态必须点按钮并留理由。
  */
+const emit = defineEmits<{ (e: 'backtest', row: StrategyRow): void }>()
+
 const rows = ref<StrategyRow[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -268,6 +270,9 @@ onMounted(load)
               </button>
               <button type="button" class="chip" :disabled="busy === row.id" @click="clone(row)">
                 克隆
+              </button>
+              <button type="button" class="chip" :disabled="busy === row.id" @click="emit('backtest', row)">
+                用它回测
               </button>
               <button type="button" class="chip" :disabled="busy === row.id" @click="rerun(row)">
                 重跑

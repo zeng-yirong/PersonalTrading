@@ -809,6 +809,51 @@ export interface BacktestRequest {
   slippage_bps?: number
   benchmark?: string
   title?: string
+  /** 选中策略时带上，服务端按「显式参数 > 扫描结论 > 周期默认」解析 */
+  strategy_id?: string
+  /** false = 用户手动改了参数，按请求里的值跑 */
+  use_strategy_params?: boolean
+}
+
+/** 策略的推荐回测参数（来源可追溯）。 */
+export interface StrategyRecommendation {
+  rebalance: number
+  top_n: number
+  source: 'strategy' | 'scan' | 'horizon'
+  steady: boolean
+  horizon: string
+  reason: string
+  scan?: {
+    id: number
+    best_rebalance: number | null
+    best_top_n: number | null
+    steady: boolean
+    reason?: string
+    created_at: string
+  } | null
+}
+
+export interface StrategyScanPoint {
+  rebalance: number
+  top_n: number
+  excess_cagr_pct?: number | null
+  max_drawdown_pct?: number | null
+  total_return_pct?: number | null
+  trades?: number | null
+  error?: string
+}
+
+export interface StrategyScanResult {
+  steady: boolean
+  rebalance: number | null
+  top_n: number | null
+  interval?: [number, number]
+  points?: number
+  median_excess_pct?: number
+  reason: string
+  points_detail?: StrategyScanPoint[]
+  grid?: { rebalance: number[]; top_n: number[] }
+  recommended?: StrategyRecommendation
 }
 
 export interface BacktestCoverage {

@@ -37,6 +37,9 @@ class RunModel(BaseModel):
     budget_mode: str = DEFAULT_MARKET_BUDGET
     fixed_cap_pct: float = 100.0
     empty_signal_policy: Optional[str] = None
+    # 选中策略时带上 id，服务端按「显式参数 > 扫描结论 > 周期默认」解析
+    strategy_id: Optional[str] = None
+    use_strategy_params: bool = True
 
 
 @router.get("/meta")
@@ -48,8 +51,26 @@ async def meta() -> dict[str, Any]:
 async def run_backtest(payload: RunModel) -> dict[str, Any]:
     body = payload.model_dump(exclude_unset=True)
     persist = bool(body.pop("persist", True))
+    strategy_id = body.pop("strategy_id", None)
+    use_strategy = bool(body.pop("use_strategy_params", True))
+
+    params_source = "manual"
+    if strategy_id:
+        from app.strategy import recommend, store
+
+        strategy = await run_in_threadpool(store.get, strategy_id)
+        if strategy is None:
+            raise HTTPException(status_code=404, detail=f"策略 {strategy_id} 不存在")
+        effective = await run_in_threadpool(recommend.effective, strategy)
+        params_source = effective["source"]
+        if use_strategy:
+            body["rebalance"] = effective["rebalance"]
+            body["top_n"] = effective["top_n"]
+            body.setdefault("title", strategy["name"])
+        else:
+            params_source = "manual"
     try:
-        return await run_in_threadpool(service.run, body, persist)
+        result = await run_in_threadpool(service.run, body, persist)
     except BacktestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except StoreError as exc:
@@ -59,6 +80,9 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if isinstance(result, dict) and isinstance(result.get("spec"), dict):
+        result["spec"]["params_source"] = params_source
+    return result
 
 
 @router.get("/runs")

@@ -205,6 +205,20 @@ CREATE TABLE IF NOT EXISTS strategy_runs (
 
 CREATE INDEX IF NOT EXISTS idx_strategy_runs ON strategy_runs(strategy_id, window, id);
 
+-- 参数扫描：15 个网格点的证据 + 稳健区间推荐（推荐不是"最优"）。
+CREATE TABLE IF NOT EXISTS strategy_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id TEXT NOT NULL,
+    params_json TEXT,
+    best_rebalance INTEGER,
+    best_top_n INTEGER,
+    steady INTEGER NOT NULL DEFAULT 0,
+    evidence_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_scans ON strategy_scans(strategy_id, id);
+
 CREATE TABLE IF NOT EXISTS pick_batches (
     id INTEGER PRIMARY KEY,
     trade_date TEXT NOT NULL UNIQUE,

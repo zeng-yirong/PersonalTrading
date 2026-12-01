@@ -1,6 +1,6 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { nextTick, ref } from 'vue'
-import type { ScreenQueryPayload, StockContextPayload } from '../types'
+import type { ScreenQueryPayload, StockContextPayload, StrategyRow } from '../types'
 import BacktestSection from './BacktestSection.vue'
 import ScreenPanel from './ScreenPanel.vue'
 import StrategyLibrary from './StrategyLibrary.vue'
@@ -29,6 +29,13 @@ async function onBacktest(query: ScreenQueryPayload) {
   tab.value = 'backtest'
   await nextTick()
   await backtest.value?.runWith(query)
+}
+
+/** 策略库点「用它回测」：带入条件 + 该策略的推荐参数并直接开跑。 */
+async function onLibraryBacktest(row: StrategyRow) {
+  tab.value = 'backtest'
+  await nextTick()
+  await backtest.value?.playStrategy(row)
 }
 
 /** 不经过选股也能跑：直接粘一份条件 JSON（老「回测」模块的独立入口）。 */
@@ -104,7 +111,7 @@ async function switchTab(next: 'screen' | 'backtest' | 'library' | 'portfolio') 
     </div>
 
     <div v-show="tab === 'library'">
-      <StrategyLibrary />
+      <StrategyLibrary @backtest="onLibraryBacktest" />
     </div>
 
     <div v-show="tab === 'screen'">
