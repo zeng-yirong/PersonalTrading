@@ -1035,9 +1035,9 @@ GET  /api/research/gate/history
 
 | 来源 | 一句话 | 实现入口 | 状态 |
 |---|---|---|---|
-| A 人工假设 | 盘面/研报/观察 → 一句可证伪的假设 → 条件 → 回测 | 选股页「存为候选」+ `POST /api/strategies` | 管道有，UI 入口缺 |
+| A 人工假设 | 盘面/研报/观察 → 一句可证伪的假设 → 条件 → 回测 | `scripts/seed_manual_batch.py` + `POST /api/strategies` | ◐ 脚本/API 已用（63 条）；选股页「存为候选」按钮待做 |
 | B 因子组合 | 从已晋级因子里取 2–3 个 + 分位阈值 → 批量生成 | `strategy/generator.py` | 未实现 |
-| C 参数邻域 | 现有策略阈值 ×0.8/×1.2、调仓 3/5/10/20 扫描 | `strategy/generator.py` | 未实现 |
+| C 参数邻域 | 现有策略阈值 ×0.8/×1.2、调仓 3/5/10/20 扫描 | `strategy/recommend.py`（网格扫描） | ◐ 调仓 × 持仓 15 点网格 + 稳健区间推荐已上线（`strategy_scans`）；阈值 ±20% 邻域待做 |
 | D 反向构造 | 回测最好/最差那一期的持仓画像 → 反推条件 | `strategy/generator.py` | 未实现 |
 | E 事件/主题驱动 | 主题报告的行业结论 → 行业约束 + 财务/动量条件 | `topic/` + `strategies` | 未实现 |
 | F AI 自构建 | 模型读策略库 / 记忆 / 技能 / 因子，自行提出假设并写出条件，统一回测 | `strategy/generator.py` 的 `--source ai` | 未实现（依赖 B/C/D 的素材） |
