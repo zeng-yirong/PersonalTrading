@@ -173,10 +173,22 @@ def db_path() -> Path:
     return path
 
 
+# DuckDB 要求同一进程内对同一个文件的所有连接使用相同配置：一旦有连接以
+# 读写方式打开，再开只读连接就会报 "Can't open a connection to same database file
+# with a different configuration"（2026-12-02 实测：后台全量回测与前端请求并发时
+# 必现）。所以进程内一旦进入读写模式，后续所有连接都跟随读写。
+_process_write = False
+
+
 def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    global _process_write
     path = db_path()
     if read_only and not path.exists():
         raise StoreError(f"市场数据库不存在：{path}，请先运行 scripts/sync_market.py")
+    if read_only and _process_write:
+        read_only = False          # 跟随进程模式，避免配置冲突
+    if not read_only:
+        _process_write = True
     try:
         return duckdb.connect(str(path), read_only=read_only)
     except duckdb.Error as exc:  # pragma: no cover - depends on local file state
