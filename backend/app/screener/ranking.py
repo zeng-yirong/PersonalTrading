@@ -1,4 +1,4 @@
-"""每周把策略库里的 champion 跑一遍（近一年 + 近两年），按超额排序留档。
+﻿"""每周把策略库里的 champion 跑一遍（近一年 + 近两年），按超额排序留档。
 
 两个约束写在代码里：
 
@@ -131,6 +131,7 @@ def run_all(
 
         row["year2"] = long_metrics
         row["_periods"] = (result or {}).get("periods")
+        row["_nav"] = [(item["trade_date"], item["nav"]) for item in (result or {}).get("nav") or []]
         rows.append(row)
 
     rank_rows(rows)
@@ -188,6 +189,7 @@ def _persist_runs(batch: dict[str, Any], conn=None) -> None:
             start=row.get("start") or "",
             end=row.get("end") or "",
             periods=row.get("_periods") or None,
+            nav=row.get("_nav") or None,
             conn=conn,
         )
         long_metrics = row.get("year2") or {}

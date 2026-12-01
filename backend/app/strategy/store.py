@@ -214,7 +214,7 @@ def set_status(strategy_id: str, status: str, reason: str = "") -> dict[str, Any
             "UPDATE strategies SET status = ?, "
             "promoted_at = CASE WHEN ? = 'champion' THEN ? ELSE promoted_at END, "
             "retired_at = CASE WHEN ? = 'retired' THEN ? ELSE retired_at END, "
-            "retire_reason = CASE WHEN ? = 'retired' THEN ? ELSE retire_reason END "
+            "retire_reason = CASE WHEN ? IN ('retired', 'paused') THEN ? ELSE retire_reason END "
             "WHERE id = ?",
             (status, status, now_iso(), status, now_iso(), status, reason or "人工淘汰", strategy_id),
         )
@@ -246,13 +246,14 @@ def save_run(
     start: str = "",
     end: str = "",
     periods: Optional[list[dict[str, Any]]] = None,
+    nav: Optional[list[list[Any]]] = None,
     conn=None,
 ) -> int:
     with (connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             "INSERT INTO strategy_runs(strategy_id, batch_id, window, start, end, "
-            "metrics_json, periods_json, rank, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "metrics_json, periods_json, nav_json, rank, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 strategy_id,
                 batch_id,
@@ -261,6 +262,7 @@ def save_run(
                 end,
                 json.dumps(metrics, ensure_ascii=False),
                 json.dumps(periods, ensure_ascii=False) if periods else None,
+                json.dumps(nav, ensure_ascii=False) if nav else None,
                 rank,
                 now_iso(),
             ),

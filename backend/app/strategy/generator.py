@@ -383,11 +383,14 @@ def from_ai(
 # 共用：入库 + 回测
 # ---------------------------------------------------------------------------
 
-def insert(items: list[dict[str, Any]]) -> int:
+def insert(items: list[dict[str, Any]], batch: str = "") -> int:
+    """入库；``provenance.batch`` 记批次，方便以后按批复盘。"""
     written = 0
+    tag = batch or f"gen-{date.today():%Y-%m-%d}"
     for item in items:
         if store.get(item["id"]):
             continue
+        item["provenance"].setdefault("batch", tag)
         store.create(
             item["name"],
             item["query"],
@@ -433,6 +436,7 @@ def backtest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             start=(result.get("spec") or {}).get("start") or "",
             end=(result.get("spec") or {}).get("end") or "",
             periods=result.get("periods") or [],
+            nav=[(item["trade_date"], item["nav"]) for item in result.get("nav") or []],
         )
         results.append({"id": item["id"], "metrics": metrics, "gate": gate})
     return results

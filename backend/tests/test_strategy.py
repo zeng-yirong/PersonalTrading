@@ -428,3 +428,40 @@ def test_ai_generator_rejects_invalid_candidates(app_db):
     assert len(items) == 1
     assert items[0]["provenance"]["origin"] == "ai_composed"
     assert items[0]["invalidation"] == "停用条件"
+
+# ------------------------------------------------------------------ 相关性去重
+def test_returns_and_correlation_math():
+    from app.strategy import dedupe
+
+    nav_a = [["2026-01-01", 1.0], ["2026-01-02", 1.01], ["2026-01-03", 1.02]]
+    nav_b = [["2026-01-01", 1.0], ["2026-01-02", 1.02], ["2026-01-03", 1.04]]
+    a = dedupe.returns_of(nav_a)
+    b = dedupe.returns_of(nav_b)
+    assert set(a) == {"2026-01-02", "2026-01-03"}
+    assert dedupe.correlation(a, b) is None            # 重叠不足 20 天不下结论
+
+    long_a = {f"d{i}": 0.01 * (i % 3 - 1) for i in range(30)}
+    long_b = {k: v * 2 for k, v in long_a.items()}
+    assert round(dedupe.correlation(long_a, long_b) or 0, 3) == 1.0
+
+
+def test_dedupe_pauses_duplicates(app_db):
+    from app.strategy import dedupe
+
+    query = {"filters": [{"field": "pe_ttm", "op": "<=", "value": 20}]}
+    first = store.create("族A-1", query)
+    second = store.create("族A-2", query)
+    third = store.create("族B", query)
+
+    decisions = [{
+        "keep": {"id": first["id"], "name": "族A-1", "excess": 5.0},
+        "drop": [{"id": second["id"], "name": "族A-2", "correlation": 0.97}],
+        "size": 2,
+    }]
+    changed = dedupe.apply(decisions)
+
+    assert changed == 1
+    assert store.get(first["id"])["status"] == "candidate"
+    assert store.get(second["id"])["status"] == "paused"
+    assert store.get(third["id"])["status"] == "candidate"
+    assert "相关性去重" in (store.get(second["id"])["retire_reason"] or "")

@@ -177,6 +177,7 @@ async def run_one(strategy_id: str) -> dict[str, Any]:
             start=spec.get("start") or "",
             end=spec.get("end") or "",
             periods=result.get("periods") or None,
+            nav=[(item["trade_date"], item["nav"]) for item in result.get("nav") or []],
         )
         return {"strategy": item, "metrics": metrics, "spec": spec}
 
