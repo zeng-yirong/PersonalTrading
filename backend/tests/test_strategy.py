@@ -707,3 +707,38 @@ def test_full_backtest_runs_batch_then_refresh(app_db, monkeypatch):
     assert result["batch_id"] == 42
     assert result["rows"] == 1
 
+# ------------------------------------------------------------------ 后台任务（全量回测）
+def test_jobs_start_and_complete():
+    import time
+
+    from app.strategy import jobs
+
+    job_id = jobs.start("test", lambda: {"ok": 1})
+    for _ in range(50):
+        job = jobs.get(job_id)
+        if job and job["status"] != "running":
+            break
+        time.sleep(0.05)
+    job = jobs.get(job_id)
+    assert job and job["status"] == "done"
+    assert job["result"] == {"ok": 1}
+
+
+def test_jobs_record_failure():
+    import time
+
+    from app.strategy import jobs
+
+    def boom():
+        raise RuntimeError("炸了")
+
+    job_id = jobs.start("test", boom)
+    for _ in range(50):
+        job = jobs.get(job_id)
+        if job and job["status"] != "running":
+            break
+        time.sleep(0.05)
+    job = jobs.get(job_id)
+    assert job and job["status"] == "failed"
+    assert "炸了" in (job["error"] or "")
+

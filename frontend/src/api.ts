@@ -187,14 +187,24 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   strategyFullBacktest: (limit = 10) =>
+    request<{ job_id: string; status: string }>(
+      `/strategies/full-backtest?limit=${limit}`,
+      { method: "POST", body: "{}" },
+    ),
+  strategyJob: (jobId: string) =>
     request<{
-      batch_id?: number
-      rows: number
-      refreshed: number
-      failed: Array<{ id: string; error: string }>
-      presets: Array<{ id: string; label: string; total_return_pct?: number | null }>
-      source: string
-    }>(`/strategies/full-backtest?limit=${limit}`, { method: "POST", body: "{}" }),
+      id: string
+      status: "running" | "done" | "failed"
+      result?: {
+        batch_id?: number
+        rows: number
+        refreshed: number
+        failed: Array<{ id: string; error: string }>
+        presets: Array<{ id: string; label: string; total_return_pct?: number | null }>
+        source: string
+      }
+      error?: string
+    }>(`/strategies/full-backtest/${jobId}`),
   strategyScan: (id: string) =>
     request<StrategyScanResult>(`/strategies/${encodeURIComponent(id)}/scan`, {
       method: 'POST',

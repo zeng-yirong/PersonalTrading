@@ -58,13 +58,21 @@ async def list_all(
 
 @router.post("/full-backtest")
 async def full_backtest(limit: int = Query(10, ge=1, le=30)) -> dict[str, Any]:
-    """全量回测：策略库周度批次（1 年 + 2 年）+ 刷新收益前 N 条，约 12–15 分钟。
+    """启动全量回测（后台线程），立即返回 job_id；12–15 分钟的任务不能同步等。"""
+    from app.strategy import jobs, refresh
 
-    跑在后台线程里，前端会一直等（没有异步任务队列）；超时就刷新页面看批次。
-    """
-    from app.strategy import refresh
+    job_id = jobs.start("full-backtest", lambda: refresh.full(limit=limit))
+    return {"job_id": job_id, "status": "running"}
 
-    return await run_in_threadpool(lambda: refresh.full(limit=limit))
+
+@router.get("/full-backtest/{job_id}")
+async def full_backtest_status(job_id: str) -> dict[str, Any]:
+    from app.strategy import jobs
+
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务 {job_id} 不存在或已过期")
+    return job
 
 
 @router.get("/retire-suggestions")

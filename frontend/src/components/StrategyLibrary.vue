@@ -66,14 +66,29 @@ async function load() {
 async function runFullBacktest() {
   if (fullBusy.value) return
   fullBusy.value = true
-  fullNote.value = '全量回测中：周度批次（1 年 + 2 年）+ 刷新收益前 10，约 12–15 分钟…'
+  fullNote.value = '全量回测已启动：周度批次（1 年 + 2 年）+ 刷新收益前 10，约 12–15 分钟…'
   try {
-    const result = await api.strategyFullBacktest(10)
-    const failed = result.failed?.length ? `，失败 ${result.failed.length} 条` : ''
-    fullNote.value =
-      `完成：批次 #${result.batch_id ?? '?'}，回测 ${result.rows} 条` +
-      `，刷新预设 ${result.refreshed} 条${failed}`
-    await load()
+    const started = await api.strategyFullBacktest(10)
+    const jobId = started.job_id
+    // 轮询：任务在后台线程跑，页面刷新也不影响（但会丢 job 视图）
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      const job = await api.strategyJob(jobId)
+      if (job.status === 'failed') {
+        fullNote.value = `全量回测失败：${job.error || '未知错误'}`
+        break
+      }
+      if (job.status === 'done' && job.result) {
+        const result = job.result
+        const failed = result.failed?.length ? `，失败 ${result.failed.length} 条` : ''
+        fullNote.value =
+          `完成：批次 #${result.batch_id ?? '?'}，回测 ${result.rows} 条` +
+          `，刷新预设 ${result.refreshed} 条${failed}`
+        await load()
+        break
+      }
+      fullNote.value = `全量回测中…（已等待 ${(attempt + 1) * 5} 秒）`
+    }
   } catch (exc) {
     fullNote.value = `全量回测失败：${exc instanceof Error ? exc.message : String(exc)}`
   } finally {
