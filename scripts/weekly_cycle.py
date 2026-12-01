@@ -134,6 +134,14 @@ def main(argv: list[str] | None = None) -> int:
             print("── 1/6 重跑既有策略 ──")
             preset_backtest.main([])
 
+    print("── 1b/6 刷新预设（重跑收益前 10）──")
+    if args.dry_run:
+        print("[计划] 重跑当前收益前 10，再据此更新选股页预设")
+    else:
+        import refresh_presets
+
+        refresh_presets.main(["--top", "10"])
+
     if before["candidate"] >= MAX_CANDIDATES:
         print(f"候选池已到 {before['candidate']} 条（上限 {MAX_CANDIDATES}），本周不生成")
         items: list[dict] = []

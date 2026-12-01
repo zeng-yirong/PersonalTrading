@@ -643,10 +643,14 @@ export interface ScreenQueryPayload {
 
 /** 预设策略：text 给人看，后端另有一份等价 query。 */
 export interface PresetItem {
-  id: string
+  id?: string
   label: string
   text: string
   horizon?: StrategyHorizon
+  status?: string
+  total_return_pct?: number | null
+  excess_cagr_pct?: number | null
+  gate_passed?: boolean | null
 }
 
 export interface PresetRankRow {

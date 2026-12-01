@@ -254,36 +254,29 @@ def latest(as_of: Optional[date] = None) -> Optional[dict[str, Any]]:
 
 
 def describe() -> dict[str, Any]:
-    """给选股页：champion 清单 + 最近一批排名（按周期分组排序）。"""
-    from app.strategy import horizon as horizon_mod
+    """给选股页：**近一年收益最高的 10 条**活跃策略 + 最近一批排名。
 
-    champions = [
-        item
-        for item in strategy_store.list_strategies("")
-        if item["status"] in {"champion", "watch", "template"}
-    ]
-    batch = latest()
-    rank_of = {
-        row["id"]: (row.get("rank"), row.get("horizon") or "long")
-        for row in (batch or {}).get("rows") or []
-    }
-    order = {name: index for index, name in enumerate(horizon_mod.HORIZONS)}
-    champions.sort(
-        key=lambda item: (
-            order.get(horizon_mod.normalise(item.get("horizon") or "long"), 9),
-            rank_of.get(item["id"], (99, ""))[0] or 99,
-        )
-    )
+    2026-12-02 起预设不再是"模板 + 观察 + 正式"的合集，而是按成绩取前 10——
+    用户要的是"收益最高"，不是"示例最全"。
+    """
+    from app.strategy import top_presets
+
+    picks = top_presets.describe()
     return {
         "presets": [
             {
                 "id": item["id"],
-                "label": item["name"],
-                "text": item.get("notes") or "",
-                "horizon": horizon_mod.normalise(item.get("horizon") or "long"),
+                "label": item["label"],
+                "text": item.get("text") or "",
+                "horizon": item.get("horizon") or "long",
+                "status": item.get("status"),
+                "total_return_pct": item.get("total_return_pct"),
+                "excess_cagr_pct": item.get("excess_cagr_pct"),
+                "gate_passed": item.get("gate_passed"),
             }
-            for item in champions
+            for item in picks["presets"]
         ],
-        "batch": batch,
+        "preset_source": picks["source"],
+        "batch": latest(),
         "rank_field": RANK_FIELD,
     }

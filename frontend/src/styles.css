@@ -3966,3 +3966,13 @@ details.note summary {
   font-size: 11px;
   color: var(--warn);
 }
+/* ---------- 选股：预设收益与未过门槛标记 ---------- */
+.preset-return {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--down);
+}
+.preset-warn {
+  margin-left: 3px;
+  color: var(--warn);
+}

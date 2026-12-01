@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import type {
   PresetBatch,
+  PresetItem,
   ScreenField,
   ScreenQueryPayload,
   ScreenResult,
@@ -25,7 +26,7 @@ const symbolCount = ref(0)
 const showQuery = ref(false)
 const savedNote = ref('')
 
-const PRESETS_FALLBACK: { label: string; text: string }[] = [
+const PRESETS_FALLBACK: PresetItem[] = [
   { label: '低估值蓝筹', text: '市盈率低于15、ROE大于15%、市值超过500亿' },
   { label: '高成长', text: '营收增速大于25%、净利润增速大于25%、市盈率低于60' },
   { label: '高股息防御', text: '股息率超过4%、市盈率低于20、资产负债率低于60' },
@@ -40,7 +41,7 @@ const PRESETS_FALLBACK: { label: string; text: string }[] = [
   { label: '涨停回踩', text: '近5日涨停、换手率大于5、市盈率低于60' },
 ]
 
-const presets = ref<{ id?: string; label: string; text: string }[]>(PRESETS_FALLBACK)
+const presets = ref<PresetItem[]>(PRESETS_FALLBACK)
 const batch = ref<PresetBatch | null>(null)
 const rankBusy = ref(false)
 const rankNote = ref('')
@@ -195,6 +196,25 @@ onMounted(async () => {
 const HORIZON_TEXT: Record<string, string> = { short: '短线', mid: '中线', long: '长线' }
 const HORIZON_ORDER: Record<string, number> = { short: 0, mid: 1, long: 2 }
 
+function presetTitle(preset: {
+  text?: string
+  status?: string
+  total_return_pct?: number | null
+  excess_cagr_pct?: number | null
+  gate_passed?: boolean | null
+}): string {
+  const parts = [preset.text || ""]
+  if (preset.total_return_pct != null) {
+    parts.push(`近一年收益 ${preset.total_return_pct.toFixed(2)}%`)
+  }
+  if (preset.excess_cagr_pct != null) {
+    parts.push(`超额 ${preset.excess_cagr_pct.toFixed(2)}%`)
+  }
+  if (preset.status) parts.push(`状态 ${preset.status}`)
+  if (preset.gate_passed === false) parts.push("未过门槛：只作参考")
+  return parts.filter(Boolean).join("\n")
+}
+
 function horizonText(value?: string): string {
   return HORIZON_TEXT[value || 'long'] || '—'
 }
@@ -235,11 +255,15 @@ function pct(value: number | null | undefined, digits = 2): string {
         :key="preset.label"
         class="chip"
         :disabled="loading"
-        :title="rankOf(preset.label) ? `近一年超额排名第 ${rankOf(preset.label)}` : preset.text"
+        :title="presetTitle(preset)"
         @click="run(preset.text)"
       >
         <span v-if="rankOf(preset.label)" class="preset-rank">#{{ rankOf(preset.label) }}</span>
         {{ preset.label }}
+        <span v-if="preset.total_return_pct != null" class="preset-return">
+          {{ preset.total_return_pct > 0 ? '+' : '' }}{{ preset.total_return_pct.toFixed(1) }}%
+        </span>
+        <span v-if="preset.gate_passed === false" class="preset-warn" title="未过门槛">⚠</span>
       </button>
     </div>
 

@@ -634,3 +634,40 @@ def test_profile_aggregates_multiple_periods(app_db, monkeypatch):
     fields = {f["field"] for f in item["query"]["filters"]}
     assert {"total_mv", "pe_ttm", "turnover_rate"} <= fields
 
+# ------------------------------------------------------------------ 预设 = 收益前 10
+def test_top_presets_orders_by_return_and_limits(app_db):
+    from app.strategy import top_presets
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    store.set_status("high-dividend", "candidate", "转候选")
+    store.save_run("low-valuation", "1y", {"total_return_pct": 8.0, "excess_cagr_pct": 1.0})
+    store.save_run("high-dividend", "1y", {"total_return_pct": 15.0, "excess_cagr_pct": 2.0})
+
+    picks = top_presets.top(limit=10)
+    assert picks
+    assert picks[0]["id"] == "high-dividend"          # 收益高的在前
+    assert all("total_return_pct" in row for row in picks)
+    assert len(top_presets.top(limit=1)) == 1
+
+
+def test_top_presets_ignores_retired_and_paused(app_db):
+    from app.strategy import top_presets
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    store.save_run("low-valuation", "1y", {"total_return_pct": 99.0, "excess_cagr_pct": 9.0})
+    store.set_status("low-valuation", "paused", "暂停")
+
+    assert all(row["id"] != "low-valuation" for row in top_presets.top(limit=10))
+
+
+def test_presets_describe_has_source_and_scores(app_db):
+    from app.screener import ranking
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    store.save_run("low-valuation", "1y", {"total_return_pct": 6.0, "excess_cagr_pct": 2.0})
+
+    payload = ranking.describe()
+    assert payload["preset_source"] in {"top_return", "top_return+fallback"}
+    assert payload["presets"]
+    assert payload["presets"][0]["total_return_pct"] == 6.0
+
