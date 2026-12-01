@@ -199,6 +199,7 @@ CREATE TABLE IF NOT EXISTS strategy_runs (
     start TEXT,
     end TEXT,
     metrics_json TEXT NOT NULL,
+    periods_json TEXT,          -- 每期持仓（D 来源的画像要用）
     rank INTEGER,
     created_at TEXT NOT NULL
 );
@@ -635,6 +636,7 @@ def _migrate(conn) -> None:
         ("strategies", "provenance_json", "TEXT"),
         ("strategies", "invalidation", "TEXT"),
         ("strategy_scans", "fingerprint", "TEXT"),
+        ("strategy_runs", "periods_json", "TEXT"),
         ("backtest_runs", "fingerprint", "TEXT"),
         ("watchlist", "added_trade_date", "TEXT"),
         ("watchlist", "added_close", "REAL"),

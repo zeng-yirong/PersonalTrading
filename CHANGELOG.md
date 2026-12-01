@@ -28,6 +28,7 @@
 - 修复回测不可复现：ORDER BY 末尾补 `symbol ASC`（并列值原先由 DuckDB 任意排序，同一面板两次跑出 -53.21% / -53.48%）
 - 策略来源路线图写入 goat 3.5 / spec §3.5 / todo §2.2a：A 已落地，B→D→C→E→F 顺序与前置（D 需先把每期持仓落库），F 明确「以后再实现」
 - 新增策略来源 F「AI 自构建」：模型读策略库 / 记忆 / 技能 / 因子库 / 字段目录，产出 strict JSON 假设与条件，一轮生成统一回测（禁止看分数再改），origin=ai_composed 留档 model/prompt/temperature/inputs
+- 策略来源 B–F 落地：`strategy/generator.py` + `scripts/generate.py`（因子组合 / 阈值邻域 / 反向画像 / 主题驱动 / AI 自构建）；`strategy_runs.periods_json` 落每期持仓供画像；首批生成 14 条候选、8 条过门槛转观察
 - 数据指纹校验：`fingerprint.window()`（整数和摘要，避免 DuckDB 浮点求和不稳定）+ `strategy_scans.fingerprint` / `backtest_runs.fingerprint`；扫描与当前指纹不一致时返回 `stale=true` 并在面板提示「数据已变，建议重扫」
 - 策略自带推荐回测参数（A+B）：`strategy_scans` 15 点网格 + 稳健区间中点推荐；`POST /api/strategies/{id}/scan`；回测请求带 `strategy_id` 时按「显式参数 > 扫描 > 周期默认」解析并回显 `params_source`；前端策略下拉 + 推荐徽标 + 一键恢复/扫描，策略库每行加「用它回测」
 - 策略淘汰默认关闭（`STRATEGY_RETIRE_ENABLED=false`）：API 403、`retire_batch.py` 需 `--enable`，恢复不受影响；策略组合先占位（「组合（占位）」tab + todo P9）

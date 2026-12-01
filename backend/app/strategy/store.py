@@ -245,12 +245,14 @@ def save_run(
     rank: Optional[int] = None,
     start: str = "",
     end: str = "",
+    periods: Optional[list[dict[str, Any]]] = None,
     conn=None,
 ) -> int:
     with (connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             "INSERT INTO strategy_runs(strategy_id, batch_id, window, start, end, "
-            "metrics_json, rank, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            "metrics_json, periods_json, rank, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 strategy_id,
                 batch_id,
@@ -258,6 +260,7 @@ def save_run(
                 start,
                 end,
                 json.dumps(metrics, ensure_ascii=False),
+                json.dumps(periods, ensure_ascii=False) if periods else None,
                 rank,
                 now_iso(),
             ),
