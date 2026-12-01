@@ -1,9 +1,8 @@
-﻿"""生成候选策略：B 因子组合 / C 参数邻域 / D 反向画像 / E 主题驱动 / F AI 自构建。
+﻿"""生成候选策略：B 因子组合 / C 参数邻域 / D 反向画像 / F AI 自构建。
 
     python scripts/generate.py --source factor_combo --n 10 --backtest
     python scripts/generate.py --source neighbourhood --strategy a06-lowvol-dividend
     python scripts/generate.py --source profile --strategy a14-below-book-repair --best
-    python scripts/generate.py --source theme --backtest
     python scripts/generate.py --source ai --n 5 --backtest
 
 生成物一律进 candidate 池（带失效条件与 provenance），生死仍由门槛 + 观察期决定。
@@ -24,7 +23,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 from app.db import init_db  # noqa: E402
 from app.strategy import generator, store  # noqa: E402
 
-SOURCES = ("factor_combo", "neighbourhood", "profile", "theme", "ai")
+SOURCES = ("factor_combo", "neighbourhood", "profile", "ai")
 
 
 def _ai_composer(model: str = ""):
@@ -100,8 +99,6 @@ def main(argv: list[str] | None = None) -> int:
             if not parent:
                 raise SystemExit(f"策略 {args.strategy} 不存在")
             items = [generator.profile_query(parent, best=args.best)]
-        elif args.source == "theme":
-            items = generator.from_topic(limit=args.n)
         else:
             items = generator.from_ai(_ai_composer(args.model), limit=args.n)
     except ValueError as exc:

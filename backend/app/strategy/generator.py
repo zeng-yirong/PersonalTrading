@@ -1,4 +1,4 @@
-﻿"""策略来源 B / C / D / E / F：把"候选从哪来"变成可执行的生成器。
+"""策略来源 B / C / D / F：把"候选从哪来"变成可执行的生成器。
 
 统一约定（与 spec §3.5 一致）：
 
@@ -9,8 +9,10 @@
 B 因子组合的阈值用的是各因子在评估里的 ICIR 符号（负 → 取低分位）。
 C 只做稳健性：阈值 ×0.8/×1.2，看邻域是否同向，不选最优。
 D 从某一期持仓反推画像（需要 ``strategy_runs.periods_json``）。
-E 从最近主题报告的 ``scope`` 找行业，拼成条件。
 F 让模型读「策略库 + 记忆 + 技能 + 因子库 + 字段目录」写条件，一轮生成统一回测。
+
+（原 E「事件/主题驱动」于 2026-12-01 下线：报告 scope 多为"大盘/情绪"，从正文猜行业
+等于把话题当信号，产出不可靠。）
 """
 
 from __future__ import annotations
@@ -239,77 +241,6 @@ def profile_query(
             "verified": False,
         },
     }
-
-
-# ---------------------------------------------------------------------------
-# E：主题/行业驱动
-# ---------------------------------------------------------------------------
-
-def from_topic(limit: int = 2) -> list[dict[str, Any]]:
-    with connection() as conn:
-        rows = conn.execute(
-            "SELECT id, topic, scope, as_of, markdown FROM topic_reports "
-            "ORDER BY id DESC LIMIT 5"
-        ).fetchall()
-    if not rows:
-        raise ValueError("还没有主题报告，先跑一次主题研究")
-    from app.data import store as panel
-
-    items: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    with panel.session(read_only=True) as conn:
-        industries = {
-            row[0].strip()
-            for row in conn.execute("SELECT DISTINCT industry FROM symbols").fetchall()
-            if row[0]
-        }
-    for row in rows:
-        scope = (row["scope"] or "").strip()
-        matched = [name for name in industries if scope and (scope in name or name in scope)]
-        if not matched:
-            # 复盘/情绪类报告的 scope 是"大盘"，不是行业；退一步从正文里找行业名，
-            # 出现 ≥2 次才算数（只提一次的多半是顺带一提）。
-            body = f"{row['topic'] or ''}\n{row['markdown'] or ''}"
-            counts = {
-                name: body.count(name) for name in industries if len(name) >= 2 and name in body
-            }
-            matched = [name for name, times in sorted(counts.items(), key=lambda kv: -kv[1]) if times >= 2][:3]
-        for industry in matched[:limit]:
-            query = {
-                "title": f"{industry}·主题",
-                "universe": {"industries": [industry]},
-                "filters": [
-                    {"field": "amount", "op": ">=", "value": 50_000_000},
-                    {"field": "pe_ttm", "op": "<=", "value": 60},
-                ],
-                "sort": [{"field": "ret20", "desc": True}],
-            }
-            identifier = f"e-{_hash(query)}"
-            if identifier in seen:
-                continue
-            seen.add(identifier)
-            items.append(
-                {
-                    "id": identifier,
-                    "name": query["title"],
-                    "hypothesis": (
-                        f"主题报告「{row['topic']}」（{row['as_of']}）指向 {industry}，"
-                        "行业内的资金流入与估值约束条件应能跑出超额。"
-                    ),
-                    "invalidation": "行业指数相对沪深300 连续 4 周跑输，或主题报告结论被后续报告推翻时停用。",
-                    "horizon": "mid",
-                    "query": query,
-                    "provenance": {
-                        "origin": "theme",
-                        "report_id": row["id"],
-                        "sector": industry,
-                        "verified": False,
-                    },
-                }
-            )
-    if not items:
-        raise ValueError("最近的主题报告里没有可匹配的行业（scope 不是行业名），不硬凑")
-    return items[:limit]
 
 
 # ---------------------------------------------------------------------------

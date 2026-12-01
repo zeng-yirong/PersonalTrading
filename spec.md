@@ -1,4 +1,4 @@
-﻿# 实现方案与验收标准
+# 实现方案与验收标准
 
 > 目标本身写在 [goat.md](goat.md)——本文件承载**功能设计、实现方案与验收**。
 > 编号与 goat.md 的「目标分层」一一对应（0.x / 1.x / 2.x / 3.x），第 4 节对应「质量属性」。
@@ -1025,13 +1025,13 @@ GET  /api/research/gate/history
 
 **为什么需要这一节**
 
-策略库的管道已经跑通了（template → candidate → watch → champion，分组参数、门槛、周度排名都在），但库里 `champion = 0`。缺的不是管道，是**候选从哪来**。下面六个来源是允许的入口；除此之外不许直接往库里塞条件（比如"看着像"的随手一写）。
+策略库的管道已经跑通了（template → candidate → watch → champion，分组参数、门槛、周度排名都在），但库里 `champion = 0`。缺的不是管道，是**候选从哪来**。下面五个来源是允许的入口；除此之外不许直接往库里塞条件（比如"看着像"的随手一写）。
 
-六个来源的统一约束：
+五个来源的统一约束：
 
-- 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `theme`）；
+- 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `ai_composed`）；
 - 都走同一条流水线：分组参数 → 回测（1 年 + 2 年，含费用/涨跌停/T+1）→ `horizon.gate_check` → candidate → 观察 8 周 → champion（人工确认）；
-- **生成类来源（B/C/D/E）不调模型**：必须可复现、可计多重检验（每周生成数记入 `generated_count`，门槛按 N 收紧）；
+- **生成类来源（B/C/D）不调模型**：必须可复现、可计多重检验（每周生成数记入 `generated_count`，门槛按 N 收紧）；
 - `invalidation` 为空时 `POST /api/strategies` 返回 400——"没有失效条件的策略"等于永远不淘汰。
 
 | 来源 | 一句话 | 实现入口 | 状态 |
@@ -1040,7 +1040,6 @@ GET  /api/research/gate/history
 | B 因子组合 | 7 个因子两两组合 × 两档切点 + 兜底 | `strategy/generator.py::from_factors` | ✅ 2026-12-01：6 条入库、hash 去重、5 条过门槛 |
 | C 参数邻域 | 阈值 ×0.8/×1.2 + 调仓/持仓网格扫描 | `generator.neighbourhood` / `recommend.scan` | ✅ 2026-12-01：±20% 变体生成 + 15 点网格推荐 |
 | D 反向构造 | 最好/最差那一期持仓的市值/PE/换手分位 → 反推条件 | `generator.profile_query` | ✅ 2026-12-01：需 `periods_json`，样本 <5 拒绝 |
-| E 事件/主题驱动 | 报告行业结论（scope 或正文）→ 行业约束 + 财务/动量条件 | `generator.from_topic` | ✅ 2026-12-01：正文找行业（≥2 次） |
 | F AI 自构建 | 模型读策略库 / 记忆 / 技能 / 因子写条件，统一回测 | `generator.from_ai` + `--source ai` | ✅ 2026-12-01：真实模型跑通（3 条候选），假字段/无失效条件全部拒收 |
 
 **实现顺序与前置（记录，以后再实现）**
@@ -1051,7 +1050,6 @@ GET  /api/research/gate/history
 | B 因子组合 | 无（读 `factor/promoted.py`） | 唯一可批量、0 模型调用、可复现的生成器，**最先做** |
 | C 参数邻域 | 已有策略（B 的产出或模板） | 只做稳健性判断，不选最优 |
 | D 反向构造 | **回测每期持仓要先落库**（现在 `strategy_runs` 只存指标） | 需新增前置：`periods[].holdings` 入库 |
-| E 主题驱动 | `topic_reports.scope` 要能给出结构化行业列表 | 若只有自然语言，需解析或人工指定 |
 | F AI 自构建 | B/C/D 的素材 + 记忆条目 + 技能版本 | **最后做**：素材不足时只能编条件 |
 
 #### A. 人工假设（成本最低，现在就能用）
@@ -1113,20 +1111,6 @@ GET  /api/research/gate/history
 - `python scripts/generate.py --source profile --strategy <id> --best`：产出 1 个候选 + 画像摘要；
 - 样本 <5 只时拒绝生成（"画像不足以支撑条件"）；
 - 生成的候选明确标注"由某一期反推，存在选择性偏差"。
-
-#### E. 事件/主题驱动
-
-**实现**
-
-- 从 `topic_reports` 取最近一份报告里的行业/题材结论（存在 `scope` 里）；
-- 生成条件：行业约束（`industry in (...)`）+ 财务或动量条件（`profit_yoy ≥ x` 或 `ret20 ≥ x`）+ 流动性兜底；
-- `provenance = {"origin": "theme", "report_id": ..., "sector": ...}`。
-
-**验收**
-
-- 从一份主题报告生成 1–3 个候选，条件里能看到行业约束；
-- 报告缺失该行业时明确报"没有可用的行业结论"，不硬凑；
-- 生成的候选在回测里能跑出结果（行业约束不会把股票池筛成空）。
 
 **共同的退出口**
 

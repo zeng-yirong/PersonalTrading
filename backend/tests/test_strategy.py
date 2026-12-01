@@ -400,15 +400,6 @@ def test_profile_requires_persisted_holdings(app_db):
         generator.profile_query(store.get("low-volatility"))
 
 
-def test_theme_generator_reports_missing_industry(app_db):
-    import pytest as _pytest
-
-    from app.strategy import generator
-
-    with _pytest.raises(ValueError, match="没有可匹配的行业|还没有主题报告"):
-        generator.from_topic()
-
-
 def test_ai_generator_rejects_invalid_candidates(app_db):
     from app.strategy import generator
 
