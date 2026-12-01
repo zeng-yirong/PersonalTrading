@@ -230,6 +230,26 @@ def test_gate_is_deterministic_and_has_whitelist(panel):
     assert isinstance(first["allowed"], list)
 
 
+def test_historical_budget_uses_signal_clock_and_trailing_inputs(panel):
+    from app.backtest.budget import historical
+    today = gate.evaluate(scan.build())
+    with store.session() as conn:
+        budgets = historical(conn, [panel[-2], panel[-1]], "market_v2")
+        current = budgets[panel[-1]]
+        assert current["state"] == today["status"]
+        assert current["state"] == "open" and current["cap_pct"] == 100
+        assert current["version"] == "market_v2" and current["score"] == today["score"]
+        old = historical(conn, [panel[-1]], "market_v1")[panel[-1]]
+        assert old["cap_pct"] == today["position_cap_pct"] == 80
+        assert old["version"] == "market_v1" and old["state"] == current["state"]
+        assert current["components"] == today["components"]
+        assert budgets[panel[-2]]["state"] == "unavailable"  # no limit data
+        conn.execute("INSERT INTO index_daily(ts_code, trade_date, close) VALUES (?,?,?)",
+                     ["000300.SH", panel[-1] + timedelta(days=1), 1])
+        assert current == historical(conn, [panel[-1]], "market_v2")[panel[-1]]
+        assert historical(conn, [panel[-1]]) == historical(conn, [panel[-1]], "market_v4")
+
+
 def test_gate_check_blocks_outside_whitelist_and_allows_sell(panel):
     result = gate.evaluate(scan.build())
     denied = gate.check(result, "industry", "不存在的行业", "buy")
@@ -239,6 +259,35 @@ def test_gate_check_blocks_outside_whitelist_and_allows_sell(panel):
         assert allowed["allowed"] in {True, False}
     sold = gate.check(result, "industry", "不存在的行业", "sell")
     assert sold["allowed"] is True
+
+
+def test_budget_research_weights_do_not_change_live_gate_or_hard_vetoes(panel):
+    from app.backtest.budget import CAPS, PARTICIPATION_WEIGHTS, historical, historical_many
+    weights = dict.fromkeys(gate.GATE_WEIGHTS, 0.)
+    weights["liquidity"] = 1.
+    snapshot = scan.build()
+    live = gate.evaluate(snapshot)
+    iso = panel[-1].isoformat()
+    expected = gate.evaluate_at(snapshot, iso, "", weights=weights)
+    with store.session(read_only=True) as conn:
+        results = historical_many(conn, [panel[-1]], {"original": gate.GATE_WEIGHTS,
+                                  "liquidity_only": weights}, CAPS["market_v2"])
+        v3 = historical(conn, [panel[-1]], "market_v3")[panel[-1]]
+        for i, wt in [(4,(40,15,30,5,10)), (5,(25,15,40,10,10))]:
+            v = f"market_v{i}"
+            actual = historical(conn, [panel[-1]], v)[panel[-1]]
+            expected_score = round(sum(actual["components"][key] * (value / 100)
+                                       for key, value in zip(("trend","breadth","liquidity","sentiment","risk"), wt)), 1)
+            assert actual["version"] == v and actual["score"] == expected_score
+            assert CAPS[v] == CAPS["market_v2"]
+    assert v3["version"] == "market_v3" and CAPS["market_v3"] == CAPS["market_v2"]
+    assert v3["score"] == gate.evaluate_at(snapshot, iso, "", weights=PARTICIPATION_WEIGHTS)["score"]
+    assert results["original"][panel[-1]]["score"] == live["score"]
+    assert results["liquidity_only"][panel[-1]]["state"] == expected["status"]
+    assert expected["score"] == expected["components"]["liquidity"]
+    assert gate.evaluate(snapshot) == live
+    snapshot["market"]["limits"]["limit_down"] = 51
+    assert gate.evaluate_at(snapshot, iso, "", weights=weights)["status"] == "closed"
 
 
 def test_overall_context_api(panel):

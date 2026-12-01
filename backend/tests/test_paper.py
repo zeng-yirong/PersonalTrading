@@ -144,7 +144,7 @@ def test_nav_replays_price_moves(paper):
     assert series[-1]["benchmark"] == pytest.approx(1.0)
 
 
-def test_nav_survives_a_split(paper):
+def test_nav_survives_a_split(paper, monkeypatch):
     """A split must not put a -50% day on the curve while 持仓页 stays flat."""
     store.upsert_calendar([(date(2026, 11, 30), True), (date(2026, 12, 1), True)], "test")
     store.upsert_daily(
@@ -166,6 +166,11 @@ def test_nav_survives_a_split(paper):
     # 曲线末点与持仓页总资产必须是同一个数（差额只来自手续费）。
     assert series[-1]["total"] == pytest.approx(summary["total"], abs=0.01)
     assert series[-1]["total"] > 999_000
+    monkeypatch.setattr(service, "market_now", lambda: datetime(2026, 12, 1, 16))
+    fill = service.trade("000001", "sell", shares=100)
+    assert fill["gross"] == pytest.approx(1000)
+    assert service.summary()["total"] == pytest.approx(summary["total"] - fill["fee"])
+    assert service.nav_series()[-1]["total"] == pytest.approx(service.summary()["total"])
 
 
 def test_intraday_buy_is_rejected(paper, monkeypatch):
@@ -290,3 +295,22 @@ def test_neutral_does_not_dilute_hit_rate(paper):
     assert stats["total"] == 1
     assert stats["hit_rate"] == 100.0
     assert stats["by_stance"]["看多"]["count"] == 1
+
+
+def test_split_add_then_exit_reconciles_with_replay(paper):
+    a, b = date(2024, 5, 6), date(2024, 5, 7)
+    store.upsert_calendar([(a, True), (b, True)], 'test')
+    symbol = '000099'
+    def quote(day, price, factor):
+        store.upsert_daily([dict(symbol=symbol, trade_date=day, close=price, adj_factor=factor, amount=1e8)], 'test')
+    quote(a, 10, 1)
+    first = service.trade(symbol, 'buy', shares=100)
+    quote(b, 5, 2)
+    second = service.trade(symbol, 'buy', shares=100)
+    assert service.summary()['market_value'] == 1500
+    assert service.nav_series()[-1]['total'] == service.summary()['total']
+    sale = service.trade(symbol, 'sell', shares=200)
+    assert sale['gross'] == 1500
+    expected = service.DEFAULT_CASH - sum(t['fee'] for t in (first,second,sale))
+    assert service.nav_series()[-1]['total'] == pytest.approx(expected)
+    assert service.summary()['total'] == pytest.approx(expected)

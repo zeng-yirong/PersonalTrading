@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import date, timedelta
 from typing import Any, Optional
 
@@ -42,7 +43,8 @@ def _metrics_of(result: Optional[dict[str, Any]]) -> dict[str, Any]:
         "win_loss_ratio",
         "skipped_buys",
     )
-    return {key: metrics.get(key) for key in keys}
+    return {**{key: metrics.get(key) for key in keys},
+            "budget_mode": ((result or {}).get("spec") or {}).get("budget_mode")}
 
 
 def _sort_key(row: dict[str, Any]) -> tuple:
@@ -130,21 +132,7 @@ def run_all(
         row["year2"] = long_metrics
         rows.append(row)
 
-    # 组内排名：先按 horizon 分组顺序，再按组内超额；rank 是组内名次。
-    order = {name: index for index, name in enumerate(("short", "mid", "long"))}
-    rows.sort(key=lambda row: (order.get(row.get("horizon"), 9), _sort_key(row)))
-    rank = 0
-    current = None
-    for row in rows:
-        if row.get("horizon") != current:      # 换组就重新从 1 开始
-            current = row.get("horizon")
-            rank = 0
-        if row["status"] != "ok":
-            row["rank"] = None
-            continue
-        rank += 1
-        row["rank"] = rank
-
+    rank_rows(rows)
     batch = {
         "created_at": now_iso(),
         "as_of": end.isoformat() if end else None,
@@ -161,7 +149,24 @@ def run_all(
     return batch
 
 
-def _persist_runs(batch: dict[str, Any]) -> None:
+def rank_rows(rows):
+    """设定当前集合内的短/中/长线名次；不跨组比较。"""
+    order = {name: index for index, name in enumerate(("short", "mid", "long"))}
+    rows.sort(key=lambda row: (order.get(row.get("horizon"), 9), _sort_key(row)))
+    rank = 0
+    current = None
+    for row in rows:
+        if row.get("horizon") != current:      # 换组就重新从 1 开始
+            current = row.get("horizon")
+            rank = 0
+        if row["status"] != "ok":
+            row["rank"] = None
+            continue
+        rank += 1
+        row["rank"] = rank
+
+
+def _persist_runs(batch: dict[str, Any], conn=None) -> None:
     for row in batch["rows"]:
         if row["status"] != "ok":
             continue
@@ -174,13 +179,14 @@ def _persist_runs(batch: dict[str, Any]) -> None:
                     "periods", "total_return_pct", "cagr_pct", RANK_FIELD,
                     "max_drawdown_pct", "hit_rate_pct", "exposure_pct", "trades",
                     "empty_periods", "avg_holding_days", "turnover_pct", "fee_drag_pct",
-                    "win_loss_ratio", "skipped_buys", "horizon", "params", "gate",
+                    "win_loss_ratio", "skipped_buys", "horizon", "params", "gate", "budget_mode",
                 )
             },
             batch_id=batch.get("id"),
             rank=row.get("rank"),
             start=row.get("start") or "",
             end=row.get("end") or "",
+            conn=conn,
         )
         long_metrics = row.get("year2") or {}
         if long_metrics.get("excess_cagr_pct") is not None or long_metrics.get("periods"):
@@ -190,11 +196,14 @@ def _persist_runs(batch: dict[str, Any]) -> None:
                 long_metrics,
                 batch_id=batch.get("id"),
                 rank=row.get("rank"),
+                start=long_metrics.get("start") or "",
+                end=long_metrics.get("end") or "",
+                conn=conn,
             )
 
 
-def save(batch: dict[str, Any]) -> int:
-    with connection() as conn:
+def save(batch: dict[str, Any], conn=None) -> int:
+    with (connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             "INSERT INTO preset_batches(created_at, as_of, start, end, rebalance, top_n, "
             "rows_json) VALUES(?, ?, ?, ?, ?, ?, ?)",

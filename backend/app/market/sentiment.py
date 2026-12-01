@@ -162,11 +162,15 @@ def _series_uncached(days: int = SERIES_DAYS) -> dict[str, Any]:
         latest = conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
         if latest is None:
             return {"as_of": None, "points": [], "score": None}
-        start = latest - timedelta(days=LOOKBACK_DAYS * 2)
-        breadth = _breadth(conn, start, latest)
-        limits = _limits(conn, start, latest)
-        amounts = _amount(conn, start, latest)
-        sectors = _sectors(conn, start, latest)
+        return summarise(load_points(conn, latest - timedelta(days=LOOKBACK_DAYS * 2), latest), days)
+
+
+def load_points(conn, start: date, end: date) -> list[dict]:
+    """Compute trailing-only daily inputs once per panel range."""
+    breadth = _breadth(conn, start, end)
+    limits = _limits(conn, start, end)
+    amounts = _amount(conn, start, end)
+    sectors = _sectors(conn, start, end)
 
     dates = sorted(set(breadth) | set(amounts))
     points = []
@@ -180,6 +184,12 @@ def _series_uncached(days: int = SERIES_DAYS) -> dict[str, Any]:
         row["amount_ratio"] = round(total / average, 2) if average else None
         row["score"] = _score(row)
         points.append(row)
+    return points
+
+
+def summarise(points: list[dict], days: int = SERIES_DAYS) -> dict[str, Any]:
+    if not points:
+        return {"as_of": None, "points": [], "score": None}
 
     # 分位：今天在近一年的样本里排第几（0=最冷，100=最热）
     window = points[-PERCENTILE_WINDOW:]
@@ -199,7 +209,7 @@ def _series_uncached(days: int = SERIES_DAYS) -> dict[str, Any]:
 
     points = points[-days:]
     if not points:
-        return {"as_of": latest.isoformat(), "points": [], "score": None}
+        return {"as_of": None, "points": [], "score": None}
 
     today = points[-1]
     prev = points[-2] if len(points) > 1 else None

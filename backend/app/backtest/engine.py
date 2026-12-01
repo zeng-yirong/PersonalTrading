@@ -71,6 +71,7 @@ def simulate(
     limits: dict[tuple[str, date], tuple[Optional[float], Optional[float]]],
     bench: dict[date, float],
     warnings: list[str],
+    budgets: Optional[dict[date, dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     if not days:
         raise ValueError("回测区间内没有交易日")
@@ -156,20 +157,40 @@ def simulate(
         # 3. buys at the fill price of the day after the signal
         if day in plan:
             signal, picks = plan[day]
+            budget = budgets[signal] if budgets is not None else {
+                "as_of": signal.isoformat(), "version": "fixed_v1", "state": "fixed",
+                "cap_pct": 100.0, "reasons": ["固定仓位上限"],
+            }
+            cap = budget["cap_pct"] / 100
+            locked = 0.0
+            for pos in positions:
+                bar = bars.get(pos.symbol, {}).get(day) or {}
+                # At the open we do not know today's close.
+                mark = (float(bar[fill_key]) * (bar.get("adj") or 1)
+                        if bar.get(fill_key) is not None else pos.last_adj or pos.entry_adj)
+                locked += pos.basis * mark / pos.entry_adj
+            available = cash if cap == 1 else min(cash, max(0., cap * (cash + locked) - locked))
+            remaining = available
+            unfilled = {}
             tradable = []
             for pick in picks:
+                if not available:
+                    unfilled[pick["symbol"]] = "无新增预算"
+                    continue
                 bar = bars.get(pick["symbol"], {}).get(day)
                 if bar is None or bar.get(fill_key) is None:
+                    unfilled[pick["symbol"]] = "无成交价"
                     continue  # suspended
                 limit = limits.get((pick["ts_code"], day))
                 up = limit[0] if limit else None
                 if up and bar[fill_key] >= up * LIMIT_TOLERANCE:
                     skipped_buys += 1
+                    unfilled[pick["symbol"]] = "涨停"
                     continue  # limit-up at the fill price: cannot get filled
                 tradable.append((pick, bar))
 
-            equity = cash
-            per_name = cash / len(tradable) if tradable else 0.0
+            equity = cash if cap == 1 else cash + locked
+            per_name = available / len(tradable) if tradable else 0.0
             record = {
                 "index": len(periods) + 1,
                 "signal_date": signal.isoformat(),
@@ -181,6 +202,9 @@ def simulate(
                 "fees": 0.0,
                 "holdings": [],
                 "note": "",
+                "budget": budget,
+                "candidates": [{"symbol": p["symbol"], "name": p.get("name") or p["symbol"]} for p in picks],
+                "unfilled": unfilled,
             }
             for pick, bar in tradable:
                 fill = float(bar[fill_key]) * (1 + slip)
@@ -188,13 +212,15 @@ def simulate(
                 # the whole cash pile cannot buy a single lot. Step down until the
                 # order (notional + fee) fits.
                 shares = shares_for(per_name, fill)
-                while shares > 0 and shares * fill + fees("buy", shares * fill) > cash + 1e-6:
+                while shares > 0 and shares * fill + fees("buy", shares * fill) > remaining + 1e-6:
                     shares -= LOT
                 if shares <= 0:
+                    unfilled[pick["symbol"]] = "预算不足一手或费用"
                     continue
                 gross = shares * fill
                 fee = fees("buy", gross)
                 cash -= gross + fee
+                remaining -= gross + fee
                 position = Position(
                     symbol=pick["symbol"],
                     ts_code=pick["ts_code"],
@@ -222,10 +248,21 @@ def simulate(
                         "period": record["index"],
                     }
                 )
-            if not tradable:
+            added = sum(p.basis for p in positions if p.entry_date == day)
+            held = locked + added
+            record["entry_exposure_pct"] = round(100 * held / (held + cash), 3) if held + cash else 0
+            if not picks:
+                record["note"] = "无候选"
+            elif cap == 0:
+                record["note"] = "预算为零，不新增买入"
+            elif not available:
+                record["note"] = "无可用买入预算"
+            elif not tradable:
                 record["note"] = "没有可成交的标的（停牌或涨停），保持空仓"
             elif len(tradable) < len(picks):
                 record["note"] = f"{len(picks) - len(tradable)} 只因停牌/涨停未能买入"
+            if locked:
+                record["note"] = (record["note"] + "；" if record["note"] else "") + "旧仓卖出受限，已计入实际敞口"
             periods.append(record)
 
         # 4. mark to market at the close
@@ -288,8 +325,13 @@ def simulate(
             }
         )
 
-    for record in periods:
-        exit_day = record["exit_date"] or last_day
+    for i, record in enumerate(periods):
+        # A cash-only period ends at the next rebalance, not at the end
+        # of the entire backtest (otherwise its benchmark looks ahead).
+        next_fill = (_as_date(periods[i + 1]["entry_date"])
+                     if i + 1 < len(periods) else last_day)
+        exit_day = (next_fill if not record["holdings"] and spec.empty_signal_policy == "rebalance"
+                    else record["exit_date"] or last_day)
         record["exit_date"] = exit_day.isoformat()
         record["cash_weight"] = round(
             max(0.0, 1 - record["invested"] / record["equity"]), 6
@@ -375,6 +417,7 @@ def _serialise_periods(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "entry_date": record["entry_date"],
                 "exit_date": record["exit_date"],
                 "picks": record["picks"],
+                **{k: record[k] for k in ("budget", "candidates", "entry_exposure_pct", "unfilled")},
                 "positions": len(record["holdings"]),
                 "return_pct": round(record["return"] * 100, 4),
                 "benchmark_pct": round(record["benchmark_return"] * 100, 4),

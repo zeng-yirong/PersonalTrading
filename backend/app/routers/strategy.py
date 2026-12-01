@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.strategy import store
+from app.strategy import horizon, store
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
@@ -127,8 +127,7 @@ async def run_one(strategy_id: str) -> dict[str, Any]:
         result = backtest_service.run(
             {
                 "query": item["query"],
-                "rebalance": int((item.get("params") or {}).get("rebalance") or 20),
-                "top_n": int((item.get("params") or {}).get("top_n") or 10),
+                **horizon.params_for(item["horizon"], item.get("params")),
                 "title": item["name"],
             },
             persist=False,

@@ -7,6 +7,7 @@ import type {
   BacktestRequest,
   BacktestResult,
   BacktestRunSummary,
+  BudgetMode,
   ScreenQueryPayload,
 } from '../types'
 
@@ -25,11 +26,25 @@ const topN = ref(10)
 const slippage = ref(5)
 const initialCash = ref<number | null>(null)
 const benchmark = ref('')
+const budgetMode = ref<BudgetMode>()
+const budgetOptions = computed(() => (meta.value?.budget_profiles ?? [])
+  .filter(p => p.active || p.version === budgetMode.value))
+const selectedBudget = computed(() => budgetOptions.value.find(p => p.version === budgetMode.value))
+const fixedCap = ref(100)
+const legacySchedule = ref(false)
+const stateLabel: Record<string, string> = {fixed: '固定', open: '开放', selective: '审慎', closed: '市场关闭', unavailable: '数据不足'}
 
 const loading = ref(false)
 const loadingText = ref('')
 const error = ref('')
 const result = ref<BacktestResult | null>(null)
+const budgetCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const p of result.value?.periods ?? []) {
+    if (p.budget) counts[p.budget.state] = (counts[p.budget.state] ?? 0) + 1
+  }
+  return Object.entries(counts).map(([state, n]) => `${stateLabel[state]} ${n} 期`).join(' · ')
+})
 const runs = ref<BacktestRunSummary[]>([])
 const selectedPeriod = ref<number | null>(null)
 const showSpec = ref(false)
@@ -106,6 +121,9 @@ function clamp(value: number, low: number, high: number, fallback: number): numb
 function buildRequest(query: ScreenQueryPayload): BacktestRequest {
   const payload: BacktestRequest = {
     query,
+    budget_mode: budgetMode.value,
+    empty_signal_policy: legacySchedule.value && budgetMode.value === 'fixed' && fixedCap.value === 100 ? 'legacy_skip' : 'rebalance',
+    ...(budgetMode.value === 'fixed' ? { fixed_cap_pct: clamp(fixedCap.value, 0, 100, 100) } : {}),
     rebalance: clamp(rebalance.value, 1, maxRebalance.value, 20),
     top_n: clamp(topN.value, 1, maxTopN.value, 10),
     slippage_bps: Number.isFinite(slippage.value)
@@ -140,12 +158,13 @@ function renderChart() {
   if (chart && chart.getDom() !== chartEl.value) disposeChart()
   if (!chart) chart = echarts.init(chartEl.value, undefined, { renderer: 'canvas' })
   const hasBenchmark = points.some((item) => item.benchmark !== null)
+  const comparisons = result.value?.comparisons ?? []
   chart.setOption(
     {
       backgroundColor: 'transparent',
       animation: false,
       legend: {
-        data: hasBenchmark ? ['策略净值', '基准净值'] : ['策略净值'],
+        data: ['策略净值', ...(hasBenchmark ? ['基准净值'] : []), ...comparisons.map(c => c.label)],
         top: 4,
         right: 12,
         textStyle: { color: '#8fa0b5', fontSize: 11 },
@@ -191,6 +210,7 @@ function renderChart() {
         },
       ],
       series: [
+        ...comparisons.map(c => ({ name: c.label, type: 'line' as const, data: c.nav, showSymbol: false })),
         {
           name: '策略净值',
           type: 'line' as const,
@@ -236,6 +256,7 @@ async function loadMeta() {
     meta.value = data
     // A history run opened while meta was still loading owns the controls.
     if (result.value) return
+    budgetMode.value ??= data.defaults.budget_mode
     rebalance.value = data.defaults.rebalance
     topN.value = data.defaults.top_n
     slippage.value = data.defaults.slippage_bps
@@ -269,6 +290,9 @@ function syncControls(data: BacktestResult) {
   slippage.value = data.spec.slippage_bps
   initialCash.value = data.spec.initial_cash
   benchmark.value = data.spec.benchmark
+  budgetMode.value = data.spec.budget_mode ?? 'fixed'
+  fixedCap.value = data.spec.fixed_cap_pct ?? 100
+  legacySchedule.value = (data.spec.empty_signal_policy ?? 'legacy_skip') === 'legacy_skip'
 }
 
 async function run() {
@@ -295,6 +319,7 @@ async function run() {
 }
 
 async function runWith(query: ScreenQueryPayload, runTitle?: string) {
+  legacySchedule.value = false
   pendingQuery.value = query
   title.value = runTitle || query.title || ''
   error.value = ''
@@ -365,6 +390,26 @@ onActivated(() => {
     </div>
 
     <div class="backtest-controls">
+      <div class="backtest-field">
+        <label for="budget-mode">市场仓位策略</label>
+        <select id="budget-mode" v-model="budgetMode">
+          <option value="fixed">固定上限</option>
+          <option v-for="p in budgetOptions" :key="p.version" :value="p.version">
+            {{ p.active ? '' : '历史复现 · ' }}{{ p.label }}{{ p.version === meta?.defaults.budget_mode ? '（默认）' : '' }}
+          </option>
+        </select>
+        <small v-if="selectedBudget" class="sub-meta">
+          趋势/宽度/流动性/情绪/风险：
+          {{ [selectedBudget.weights.trend, selectedBudget.weights.breadth, selectedBudget.weights.liquidity, selectedBudget.weights.sentiment, selectedBudget.weights.risk].map(x => Math.round(x * 100)).join('/') }}%
+        </small>
+      </div>
+      <div v-if="budgetMode === 'fixed'" class="backtest-field">
+        <label for="fixed-cap">固定仓位上限（%）</label>
+        <input id="fixed-cap" v-model.number="fixedCap" type="number" min="0" max="100" step="1" />
+      </div>
+      <label v-if="budgetMode === 'fixed' && fixedCap === 100" class="sub-meta">
+        <input type="checkbox" v-model="legacySchedule" /> 复现旧版（跳过空名单调仓日）
+      </label>
       <div class="backtest-field">
         <label for="backtest-start">开始日期</label>
         <input id="backtest-start" v-model="startDate" type="date" />
@@ -495,6 +540,17 @@ onActivated(() => {
         </ul>
       </div>
 
+      <div v-if="result.comparisons?.length" class="screen-table-wrap">
+        <p class="sub-meta">市场预算分布：{{ budgetCounts }}</p>
+        <p class="sub-meta">同一份候选，仅在调仓日调整预算。事后参照用固定上限匹配平均实际仓位；受整手等限制不一定完全相等，并非可交易信号。</p>
+        <table class="screen-table">
+          <thead><tr><th>仓位策略</th><th>总收益</th><th>最大回撤</th><th>平均仓位</th><th>年化换手</th><th>费用（元）</th></tr></thead>
+          <tbody><tr v-for="c in [{label: `市场动态 ${result.spec.budget_mode?.split('_')[1] ?? 'v1'}`, metrics: result.metrics}, ...result.comparisons]" :key="c.label">
+            <td>{{ c.label }}</td><td>{{ pct(c.metrics.total_return_pct) }}</td><td>{{ pct(c.metrics.max_drawdown_pct) }}</td>
+            <td>{{ num(c.metrics.exposure_pct) }}%</td><td>{{ num(c.metrics.turnover_pct) }}%</td><td>{{ money(c.metrics.fees, 2) }}</td>
+          </tr></tbody>
+        </table>
+      </div>
       <div v-if="result.nav.length > 1" ref="chartEl" class="backtest-nav"></div>
       <div v-else class="loading" style="margin-top: 12px">净值数据不足，无法绘制曲线。</div>
 
@@ -519,6 +575,7 @@ onActivated(() => {
                 <th>建仓日</th>
                 <th>平仓日</th>
                 <th>持仓</th>
+                <th>预算 / 建仓后仓位</th>
                 <th>本期</th>
                 <th>基准</th>
                 <th>超额</th>
@@ -537,16 +594,21 @@ onActivated(() => {
                   <td>{{ period.entry_date }}</td>
                   <td>{{ period.exit_date }}</td>
                   <td :title="`候选 ${period.picks} 只`">{{ period.positions }}</td>
+                  <td>{{ period.budget ? `${period.budget.cap_pct}% / ${num(period.entry_exposure_pct, 1)}%` : '未记录' }}</td>
                   <td :class="tone(period.return_pct)">{{ pct(period.return_pct) }}</td>
                   <td :class="tone(period.benchmark_pct)">{{ pct(period.benchmark_pct) }}</td>
                   <td :class="tone(period.excess_pct)">{{ pct(period.excess_pct) }}</td>
                   <td class="backtest-note">{{ period.note || '—' }}</td>
                 </tr>
                 <tr v-if="selectedPeriod === period.index" class="backtest-holdings">
-                  <td colspan="9">
+                  <td colspan="10">
+                    <div v-if="period.budget" class="sub-meta">
+                      {{ stateLabel[period.budget.state] }}（{{ period.budget.version }}<template v-if="period.budget.score != null">，综合 {{ period.budget.score }} 分</template>）：{{ period.budget.reasons.join('；') }}<br />
+                      原始候选：{{ period.candidates?.map(p => `${p.name} ${p.symbol}${period.unfilled?.[p.symbol] ? '（' + period.unfilled[p.symbol] + '）' : ''}`).join('、') || '无' }}
+                    </div>
                     <div class="sub-meta" style="margin: 0 0 6px">
                       第 {{ period.index }} 期持仓 {{ period.positions }} 只（候选
-                      {{ period.picks }} 只）｜期末现金 {{ weightPct(period.cash_weight) }}｜费用
+                      {{ period.picks }} 只）｜{{ period.entry_exposure_pct == null ? '历史现金权重 ' + weightPct(period.cash_weight) : '建仓后现金 ' + num(100 - period.entry_exposure_pct, 1) + '%' }}｜费用
                       {{ money(period.fees, 2) }} 元
                     </div>
                     <table v-if="period.holdings.length" class="screen-table">

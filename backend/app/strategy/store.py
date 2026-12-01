@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import date
 from typing import Any, Optional
 
@@ -244,8 +245,9 @@ def save_run(
     rank: Optional[int] = None,
     start: str = "",
     end: str = "",
+    conn=None,
 ) -> int:
-    with connection() as conn:
+    with (connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             "INSERT INTO strategy_runs(strategy_id, batch_id, window, start, end, "
             "metrics_json, rank, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",

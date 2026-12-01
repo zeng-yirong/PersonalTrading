@@ -12,7 +12,7 @@ const book=computed(()=>books.value.find(b=>b.slot===slot.value)), report=comput
 const detailRows=computed(()=>{
  const b=book.value;if(!b)return []
  const ids=new Set([...b.positions.map(p=>p.symbol),...b.orders.map(o=>o.symbol)])
- return [...ids].map(symbol=>{const p=b.positions.find(x=>x.symbol===symbol),o=b.orders.find(x=>x.symbol===symbol); return {symbol,name:(p||o)?.name,shares:p?.shares||0,current:b.total?100*(p?.market_value||0)/b.total:0,target:o?.target,delta:o?.delta}})
+ return [...ids].map(symbol=>{const p=b.positions.find(x=>x.symbol===symbol),o=b.orders.find(x=>x.symbol===symbol); return {symbol,name:(p||o)?.name,shares:p?.shares||0,current:b.total?100*(p?.market_value||0)/b.total:0,target:o?.target,delta:o?.delta,reason:o?.reason}})
 })
 const num=(v:number|null|undefined,d=2)=>v==null?'—':v.toLocaleString('zh-CN',{maximumFractionDigits:d})
 const pct=(v:number|null|undefined)=>v==null?'—':`${num(v)}%`
@@ -121,16 +121,17 @@ watch(slot,()=>{tab.value='持仓与计划';void loadHistory();void loadJournal(
 <div class="screen-table-wrap">
 <table class="screen-table">
 <thead>
-<tr><th>标的</th><th>持股</th><th>当前仓位</th><th>目标仓位</th><th>计划动作</th>
+<tr><th>标的</th><th>持股</th><th>实际仓位</th><th>目标仓位</th><th>计划动作 / 原因</th>
 </tr>
 </thead>
 <tbody>
-<tr v-for="p in detailRows" :key="p.symbol"><td><button class="pick" @click="emit('select',p.symbol)">{{p.name}} · {{p.symbol}}</button></td><td>{{num(p.shares,0)}}</td><td>{{pct(p.current)}}</td><td>{{pct(p.target)}}</td><td>{{action(p.delta)}}</td>
+<tr v-for="p in detailRows" :key="p.symbol"><td><button class="pick" @click="emit('select',p.symbol)">{{p.name}} · {{p.symbol}}</button></td><td>{{num(p.shares,2)}}</td><td>{{pct(p.current)}}</td><td>{{pct(p.target)}}</td><td>{{action(p.delta)}} {{p.reason}}</td>
 </tr>
 </tbody>
 </table>
 </div>
 <p v-if="!detailRows.length">暂无持仓或委托。</p>
+<p v-if="book.risk">收盘预算：{{book.risk.cap_pct==null?'数据不足，不据此清仓':pct(book.risk.cap_pct)}} · {{book.risk.allow_add?'可在预算内加仓':'禁止新增风险'}} <small>{{book.risk.reasons?.join('；')}}</small></p>
 </template>
 <template v-else-if="tab==='每日复盘'">
 <p v-if="historyError" class="error-bar">{{historyError}}</p>
@@ -139,7 +140,8 @@ watch(slot,()=>{tab.value='持仓与计划';void loadHistory();void loadJournal(
 <article v-if="report">
 <h4>当日执行</h4>
 <p v-if="!report.fills.length">没有需要执行的委托。</p>
-<p v-for="f in report.fills" :key="`${f.symbol}-${report.fills.indexOf(f)}`">{{f.symbol}} · {{action(f.delta)}} · {{f.status}} · 成交价 {{num(f.price)}} · 费用 {{num(f.fee)}}</p>
+<p v-for="f in report.fills" :key="`${f.symbol}-${report.fills.indexOf(f)}`">{{f.symbol}} · {{action(f.delta)}} · {{f.status}} · 成交价 {{num(f.price)}} · 费用 {{num(f.fee)}} <span v-if="f.actual_pct!=null">· 原计划目标 {{pct(f.target)}} / 收盘实际 {{pct(f.actual_pct)}}</span></p>
+<p v-for="a in report.adjustments" :key="a.symbol">{{a.symbol}} · 因子变动 ×{{num(a.ratio,6)}}，折算为 {{num(a.units,4)}} 个总回报等价份额（非成交）</p>
 <h4>写入共享记忆</h4>
 <p>{{report.lesson}}</p>
 <h4>{{report.next_day}} 操作计划</h4>

@@ -168,6 +168,7 @@ def trade(
     _require_session_closed(day)
     if not math.isfinite(price) or price <= 0:
         raise PaperError("当前收盘价无效，无法成交")
+    by_amount = shares is None
     if shares is None:
         if amount is None:
             raise PaperError("需要指定 shares 或 amount")
@@ -182,6 +183,7 @@ def trade(
     fee = _fees(side, gross)
     name = (store.get_symbol(symbol) or {}).get("name") or symbol
 
+    post_buy_adj = None
     with connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         account = conn.execute("SELECT cash FROM paper_account WHERE id=1").fetchone()
@@ -198,10 +200,10 @@ def trade(
             if position:
                 total_shares = position["shares"] + shares
                 avg_cost = (position["avg_cost"] * position["shares"] + gross + fee) / total_shares
-                # 复权因子也要按股数加权：合并后的持仓只有一个"入场因子"。
+                # Preserve sum(shares / entry_factor), including across an ex-date.
                 old_adj = position["entry_adj"] if "entry_adj" in position.keys() else None
                 if old_adj and entry_adj:
-                    blended_adj = (float(old_adj) * position["shares"] + entry_adj * shares) / total_shares
+                    blended_adj = total_shares / (position["shares"]/old_adj + shares/entry_adj)
                 else:
                     blended_adj = old_adj or entry_adj
                 conn.execute(
@@ -209,6 +211,7 @@ def trade(
                     (total_shares, round(avg_cost, 4), blended_adj, position["id"]),
                 )
                 position_id = position["id"]
+                post_buy_adj = blended_adj
             else:
                 cursor = conn.execute(
                     "INSERT INTO paper_positions(symbol, name, shares, avg_cost, opened_at, "
@@ -217,6 +220,7 @@ def trade(
                      run_id, note, entry_adj),
                 )
                 position_id = int(cursor.lastrowid)
+                post_buy_adj = entry_adj
             conn.execute(
                 "UPDATE paper_account SET cash = cash - ? WHERE id = 1", (gross + fee,)
             )
@@ -227,6 +231,21 @@ def trade(
             ).fetchone()
             if not position:
                 raise PaperError(f"没有 {symbol} 的持仓")
+            # 手工账用入场份额记股数。兑现与持仓页相同的每份价值，
+            # 否则曲线虽然跨除权日连续，却会在卖出时丢失除权差额。
+            entry_adj = position["entry_adj"] or _adj_factor(
+                symbol, date.fromisoformat(position["opened_at"][:10]))
+            current_adj = _adj_factor(symbol, day)
+            if entry_adj and current_adj and current_adj != entry_adj:
+                raw_close = price
+                price *= current_adj / entry_adj
+                if by_amount:
+                    shares = _shares_from_amount(float(amount), price)
+                    if shares <= 0:
+                        raise PaperError("按持仓等价份额结算价，不足一手")
+                gross = round(shares * price, 2)
+                fee = _fees(side, gross)
+                note = f"{note} 原始收盘 {raw_close:g}，按持仓等价份额结算".strip()
             if shares > position["shares"] + 1e-6:
                 raise PaperError(f"持仓不足：持有 {position['shares']:,.0f} 股，卖出 {shares:,.0f} 股")
             position_id = position["id"]
@@ -246,9 +265,9 @@ def trade(
 
         conn.execute(
             "INSERT INTO paper_trades(position_id, symbol, side, shares, price, fee, amount, "
-            "trade_date, run_id, note, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "trade_date, run_id, note, created_at, post_buy_adj) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (position_id, symbol, side, shares, price, fee, gross, day.isoformat(),
-             run_id, note, now_iso()),
+             run_id, note, now_iso(), post_buy_adj),
         )
 
     rebuild_nav()
@@ -461,7 +480,9 @@ def rebuild_nav() -> int:
                 position = held.setdefault(symbol, {"shares": 0.0, "entry_adj": None})
                 entry_adj = state["adj"]
                 old_adj = position["entry_adj"]
-                if old_adj and entry_adj:
+                if row["post_buy_adj"]:
+                    position["entry_adj"] = row["post_buy_adj"]
+                elif old_adj and entry_adj:
                     position["entry_adj"] = (
                         old_adj * position["shares"] + entry_adj * row["shares"]
                     ) / (position["shares"] + row["shares"])

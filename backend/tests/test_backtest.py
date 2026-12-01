@@ -415,6 +415,63 @@ def test_engine_limit_up_warning_matches_fill_mode():
     assert "收盘涨停" in close_warnings[0]
 
 
+def test_budget_caps_count_locked_stock_and_keep_candidates():
+    from app.backtest.budget import fixed
+    days = [date(2026, 3, 2) + timedelta(days=i) for i in range(7)]
+    picks = {**_picks(days[0], "A"), **_picks(days[2], "B"), **_picks(days[4], "A")}
+    bars = _bars({"A": [10.] * 7, "B": [10.] * 7}, days)
+    limits = {("A.SH", days[3]): (11., 10.)}
+    budgets = fixed(picks, 50)
+    budgets[days[0]]["cap_pct"] = 30
+    budgets[days[4]]["cap_pct"] = 0
+    r = engine.simulate(_spec(), days, picks, bars, limits, {}, [], budgets)
+    first, second, last = r["periods"]
+    assert 28 <= first["entry_exposure_pct"] <= 30.01
+    assert 48 <= second["entry_exposure_pct"] <= 50.01
+    assert "卖出受限" in second["note"]
+    assert last["entry_exposure_pct"] == 0 and last["candidates"][0]["symbol"] == "A"
+    assert last["unfilled"] == {"A": "无新增预算"}
+
+
+def test_fixed_full_is_same_as_original_simulation():
+    from app.backtest.budget import fixed
+    days = [date(2026, 3, 2) + timedelta(days=i) for i in range(6)]
+    picks = _picks(days[0], "A")
+    inputs = (_spec(), days, picks, _bars({"A": [10.] * 6}, days), {}, {}, [])
+    assert engine.simulate(*inputs) == engine.simulate(*inputs, fixed(picks, 100))
+    result = engine.simulate(*inputs, fixed(picks, 100))
+    assert result["trades"][0]["shares"] == 9900
+
+
+def test_old_and_new_empty_signal_contracts():
+    from app.backtest.spec import from_dict
+    base = {"start": "2025-01-01", "end": "2026-01-01"}
+    new = from_dict(base)[0]
+    assert (new.budget_mode, new.empty_signal_policy) == ("market_v4", "rebalance")
+    assert from_dict({**base, "budget_mode": "market_v5"})[0].budget_mode == "market_v5"
+    assert from_dict({**base, "fixed_cap_pct": 50})[0].budget_mode == "fixed"
+    legacy = from_dict({**base, "budget_mode": "fixed", "empty_signal_policy": "legacy_skip"})[0]
+    assert legacy.empty_signal_policy == "legacy_skip"
+    assert from_dict({**base, "budget_mode": "fixed"})[0].empty_signal_policy == "rebalance"
+    for extra in [{"fixed_cap_pct": 101}, {"budget_mode": "invalid"},
+                  {"budget_mode": "market_v1", "empty_signal_policy": "legacy_skip"}]:
+        with pytest.raises(BacktestError):
+            from_dict({**base, **extra})
+
+
+def test_dynamic_api_persists_comparisons_and_empty_periods(panel, monkeypatch):
+    from app.backtest import budget
+    monkeypatch.setattr(budget, "historical", lambda conn, ds, version: budget.fixed(ds, 50))
+    result = service.run({"filters": [{"field": "pe_ttm", "op": "<", "value": 0}],
+                          "rebalance": 5, "budget_mode": "market_v1"})
+    assert result["metrics"]["trades"] == 0 and result["metrics"]["periods"] >= 3
+    assert all(p["candidates"] == [] for p in result["periods"])
+    assert result["periods"][0]["exit_date"] == result["periods"][1]["entry_date"]
+    detail = service.detail(result["id"])
+    assert detail["comparisons"] == result["comparisons"] and len(detail["comparisons"]) == 2
+    assert detail["periods"] == result["periods"]
+
+
 def test_schedule_drops_an_uninvestable_tail():
     days = [date(2026, 1, 2) + timedelta(days=index) for index in range(244)]
     signals = engine.schedule(days, 20)
@@ -497,6 +554,12 @@ def test_http_contract(panel):
     meta = client.get("/api/backtest/meta").json()
     assert {"defaults", "limits", "panel", "fees", "rebalance_choices"} <= set(meta)
     assert meta["defaults"]["rebalance"] == 20
+    assert meta["defaults"]["budget_mode"] == "market_v4"
+    profiles = meta["budget_profiles"]
+    assert {p["version"] for p in profiles} == {f"market_v{i}" for i in range(1, 6)}
+    assert sum(p["active"] for p in profiles) == 2
+    assert [p["version"] for p in profiles if p["active"]] == ["market_v4", "market_v5"]
+    assert all(p["caps"]["open"] == 100 for p in profiles if p["active"])
 
     response = client.post(
         "/api/backtest/run",
@@ -510,6 +573,8 @@ def test_http_contract(panel):
     )
     assert response.status_code == 200
     data = response.json()
+    assert data["spec"]["budget_mode"] == "market_v4"
+    assert all(p["budget"]["version"] == "market_v4" for p in data["periods"])
     assert {"id", "spec", "metrics", "nav", "periods", "trades", "warnings"} <= set(data)
     assert set(data["nav"][0]) == {"trade_date", "nav", "benchmark", "invested_ratio"}
     assert set(data["periods"][0]) >= {

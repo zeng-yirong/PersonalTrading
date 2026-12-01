@@ -1,4 +1,4 @@
-"""Post-close recommendation generation using only on-panel, dated evidence."""
+"""Generate recommendations from the latest closed trading session."""
 
 import logging
 from datetime import date, datetime, time, timedelta, timezone
@@ -30,8 +30,16 @@ def positive(value):
 
 
 def cutoff(now):
-    """Today's session is visible only after close."""
+    """Today's session becomes eligible at close."""
     return now.date() if now.time() >= CLOSE else now.date() - timedelta(days=1)
+
+
+def _recommendation_window(now):
+    days = panel.get_trade_days()
+    as_of = cutoff(now)
+    past = [day for day in days if day <= as_of]
+    target = next((day for day in days if day > as_of), None)
+    return past, target
 
 
 def _full_window(record, end, length):
@@ -164,24 +172,19 @@ def combine(groups):
 
 
 def generate():
-    now = clock()
-    day = now.date()
-    days = panel.get_trade_days()
-    if day not in days or now.time() <= CLOSE:
-        calendar = panel.get_calendar(day, day) if day not in days else []
-        if calendar and not calendar[0]["is_open"]:
-            return {"status": "skipped", "reason": "非交易日", "trade_date": day.isoformat(), "picks": []}
-        return {"status": "not_ready", "reason": "非已收盘交易日或缺交易日历",
-                "trade_date": day.isoformat(), "picks": []}
+    past, target = _recommendation_window(clock())
+    if not past:
+        return {"status": "not_ready", "reason": "缺少已收盘交易日日历，无法确定信号日", "picks": []}
+    day = past[-1]
     existing = store.get(day)
     if existing and existing["status"] == "generated" and existing["picks"]:
         return existing
-    # 空清单不冻结当天：策略升正式、回测批次更新后允许重算（store.save 会替换空批次）。
-    past = [session for session in days if session <= day]
-    target = next((session for session in days if session > day), None)
-    if not target or panel.latest_trade_date() != day:
-        reason = "缺下一交易日日历" if not target else "当日面板未就绪"
-        return store.save(day, target, "not_ready", reason, version=VERSION)
+    # 空清单不冻结信号日：策略升正式或回测批次更新后允许重算。
+    if not target:
+        return store.save(day, None, "not_ready", "缺少目标交易日日历", version=VERSION)
+    panel_day = panel.latest_trade_date()
+    if panel_day is None or panel_day < day:
+        return store.save(day, target, "not_ready", f"信号日 {day} 的收盘数据尚未就绪", version=VERSION)
     try:
         return _build_batch(day, target, past)
     except Exception as exc:
@@ -191,7 +194,7 @@ def generate():
 
 
 def _build_batch(day, target, past):
-    identity = fingerprint.current(force=True)
+    identity = fingerprint.current(through=day)
     if identity["as_of"] != day.isoformat():
         return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
     if len(past) >= 2:
@@ -216,7 +219,7 @@ def _build_batch(day, target, past):
         snapshot.build(day)
         with panel.session(read_only=True) as conn:
             snap_day = conn.execute("SELECT trade_date FROM screen_meta").fetchone()[0]
-            panel_day = conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
+            panel_day = conn.execute("SELECT MAX(trade_date) FROM daily WHERE trade_date <= ?", [day]).fetchone()[0]
             if snap_day != day or panel_day != day:
                 return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
             picks = combine(candidates(conn, day, past, strategy, grade) for strategy, grade in selected)
@@ -229,13 +232,30 @@ def _build_batch(day, target, past):
 def current(day=None):
     if day:
         return store.get(day)
-    days = panel.get_trade_days(end=cutoff(clock()))
-    if not days:
-        return store.get()
-    latest = days[-1]
-    batch = store.get(latest)
-    if batch:
-        return batch
-    target_days = panel.get_trade_days(start=latest + timedelta(days=1))
-    return {"trade_date": latest.isoformat(), "for_date": target_days[0].isoformat() if target_days else None,
-            "status": "not_generated", "reason": "该交易日尚未生成", "picks": []}
+    now = clock()
+    past, target = _recommendation_window(now)
+    if not past:
+        return None
+    latest = past[-1]
+    batch = store.get(latest) or {
+        "trade_date": latest.isoformat(), "status": "not_generated", "reason": "该信号日尚未生成", "picks": [],
+    }
+    target_date = batch["for_date"] if batch["status"] == "generated" else (target.isoformat() if target else None)
+    return {**batch, "for_date": target_date, "target_is_today": target_date == now.date().isoformat()}
+
+
+def history():
+    past, _ = _recommendation_window(clock())
+    window = past[-6:]
+    # The latest closed signal day belongs to the current card, even before generation.
+    recent = list(zip(window, window[1:]))
+    if not recent:
+        return {"days": []}
+    saved = {row["trade_date"]: row for row in store.records(recent[0][0], recent[-1][0])}
+    return {"days": [
+        saved.get(day.isoformat()) or {
+            "trade_date": day.isoformat(), "for_date": target.isoformat() if target else None,
+            "status": "not_generated", "reason": "该交易日尚未生成", "picks": [],
+        }
+        for day, target in reversed(recent)
+    ]}

@@ -69,14 +69,13 @@ import type {
   WatchlistItem,
   WatchlistMetric,
 } from './types'
-import type { PickBatch, PickHistory } from './picks'
+import type { PickBatch, PickGeneration, PickHistory } from './picks'
 const BASE = '/api'
 
 export const picksApi = {
   current: () => request<PickBatch | null>('/picks'),
-  history: () => request<PickHistory>('/picks/review?days=10'),
-  generate: () => request<PickBatch | { status: 'skipped'; reason: string }>('/picks/generate', { method: 'POST' }),
-  refreshReviews: () => request<{ updated: number }>('/picks/review/refresh', { method: 'POST' }),
+  history: () => request<PickHistory>('/picks/history'),
+  generate: () => request<PickGeneration>('/picks/generate', { method: 'POST' }),
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

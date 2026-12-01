@@ -7,7 +7,7 @@ import json
 import math
 import threading
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 
 from app import skills
 from app.agents import memory
@@ -136,7 +136,20 @@ def _exit_reasons(positions, day, days, profile):
     return reasons
 
 
-def simulate(prev, policy, day, days):
+def risk_snapshot(day):
+    """Same dated budget as the backtest. A research veto is not a liquidation order."""
+    from app.backtest.budget import historical
+    with store.session(read_only=True) as market:
+        snap = historical(market, [day])[day]
+    with connection() as c:
+        gate = c.execute('SELECT id,status FROM gate_states WHERE as_of=? ORDER BY id DESC LIMIT 1',
+                         (str(day),)).fetchone()
+    available = snap['state'] != 'unavailable'
+    return dict(snap, cap_pct=snap['cap_pct'] if available else None,
+                allow_add=available and snap['cap_pct'] > 0 and not (gate and gate['status']=='closed'),
+                gate_status=gate['status'] if gate else None, gate_id=gate['id'] if gate else None)
+
+def simulate(prev, policy, day, days, risk=None):
     """One trading day for one policy. ``policy`` is versioned, not a strategy row."""
     prior = prev or blank()
     # A new policy never inherits the previous policy's pending plan: those orders
@@ -154,6 +167,9 @@ def simulate(prev, policy, day, days):
     params = params_for(str(policy['horizon']), spec.get('params'))
     cash_floor = float(policy.get('cash_floor_pct') or 0.0)
     limit_pct = min(float(spec.get('limit_pct', 95.0)), max(0.0, 100.0 - cash_floor))
+    if risk and risk.get('cap_pct') is not None:
+        limit_pct = min(limit_pct, risk['cap_pct'])
+    allow_add = not risk or risk['allow_add']
     max_weight = float(profile.get('max_weight_pct') or 100.0)
     offset = int(profile.get('rebalance_offset') or 0)
     cash = prior['cash']
@@ -169,11 +185,31 @@ def simulate(prev, policy, day, days):
             rows = store.get_daily(symbol, start=day, end=day, limit=1)
             bars[symbol] = rows[0] if rows else {}
         return bars[symbol]
+    # Total-return equivalent units: convert carried holdings and their basis
+    # before today's raw-price fills. Never apply a later factor to earlier days.
+    ratios = {}
+    adjustments = []
+    for symbol, p in positions.items():
+        factor = bar(symbol).get('adj_factor')
+        if not factor or factor <= 0:
+            continue
+        old = p.get('adj_factor')
+        if not old and prior.get('day'):
+            old = service._adj_factor(symbol, date.fromisoformat(prior['day']))
+        ratio = factor / old if old else 1.0
+        if ratio != 1.0:
+            p['shares'] *= ratio
+            p['avg_cost'] /= ratio
+            ratios[symbol] = ratio
+            adjustments.append(dict(symbol=symbol, ratio=ratio, units=p['shares']))
+        p['adj_factor'] = factor
     fills = []
     for order in sorted(prior['orders'], key=lambda o: o['delta']):
         qty, symbol = order['delta'], order['symbol']
         if not qty:
             continue
+        if qty < 0 and symbol in ratios:
+            qty = max(qty * ratios[symbol], -positions[symbol]['shares'])
         quote = bar(symbol)
         price = quote.get('close') or 0
         reason = None
@@ -200,13 +236,15 @@ def simulate(prev, policy, day, days):
                     )
                 if order.get('industry'):
                     pos['industry'] = order['industry']
+            if quote.get('adj_factor'):
+                pos['adj_factor'] = quote['adj_factor']
             pos['shares'] += qty
             cash = round(cash + (gross if qty < 0 else -gross) - fee, 2)
-            if not pos['shares']:
+            if pos['shares'] <= 1e-8:
                 del positions[symbol]
         fills.append(dict(symbol=symbol, delta=qty, plan_day=prior['day'],
                           status=reason or '已成交', price=None if reason else price,
-                          fee=0 if reason else fee, reason=order.get('reason')))
+                          fee=0 if reason else fee, reason=order.get('reason'), target=order.get('target')))
     for symbol, p in positions.items():
         p['price'] = bar(symbol).get('close') or p['price']
         p['market_value'] = round(p['shares'] * p['price'], 2)
@@ -222,6 +260,7 @@ def simulate(prev, policy, day, days):
         due = sum(str(d) > last and d <= day for d in days) >= params['rebalance']
     orders = []
     selection = None
+    selected = {}
     sector_cap = float(profile.get('sector_cap_pct') or 0.0)
     min_amount = float(profile.get('min_amount') or 0.0)
     if policy['status'] not in ('active', 'shadow'):
@@ -240,52 +279,63 @@ def simulate(prev, policy, day, days):
                 if not (row.get('avg_amount_20d') or row.get('amount'))
                 or float(row.get('avg_amount_20d') or row.get('amount')) >= min_amount
             ]
-        selected, sector_blocked = _select_targets(
-            rows, count, limit_pct, max_weight, sector_cap
-        )
-        selection = {
-            'candidates': len(rows),
-            'selected': len(selected),
-            'sector_blocked': sector_blocked,
-            'eligible_pct': round(limit_pct, 2),
-        }
-        for symbol in sorted(positions.keys() | selected.keys()):
-            p = positions.get(symbol, {})
-            row, weight = selected.get(symbol, (None, 0.0))
-            reason = exits.get(symbol)
-            if reason:
-                weight = 0.0
-            target = shares_for(total * weight / 100, row['close']) if row and weight else 0
-            orders.append(dict(
-                symbol=symbol,
-                name=(row or p).get('name') or symbol,
-                current=round(100*p.get('market_value', 0)/total, 2),
-                target=round(weight, 2),
-                delta=target - p.get('shares', 0),
-                reason=reason,
-                industry=(row or p).get('industry'),
-            ))
+        selected, sector_blocked = _select_targets(rows, count, limit_pct, max_weight, sector_cap)
+        selection = dict(candidates=len(rows), selected=len(selected), sector_blocked=sector_blocked,
+                         eligible_pct=round(limit_pct, 2))
         last = str(day)
-        planned = sum(1 for order in orders if order['delta'] != 0)
-        note = f'调仓日 · {planned} 笔计划' if planned else '未选中标的，保持现金'
-        if exits:
-            note += f' · 退出 {len(exits)} 笔（止损/止盈/到期）'
-    elif exits:
-        for symbol in sorted(exits):
-            p = positions[symbol]
-            orders.append(dict(
-                symbol=symbol,
-                name=p.get('name') or symbol,
-                current=round(100*p.get('market_value', 0)/total, 2),
-                target=0.0,
-                delta=-p.get('shares', 0),
-                reason=exits[symbol],
-                industry=p.get('industry'),
-            ))
-        reasons_text = '、'.join(sorted(set(exits.values())))
-        note = f'非调仓日 · 退出 {len(exits)} 笔（{reasons_text}）'
+        note = '调仓日'
     else:
         note = '非调仓日，维持现仓'
+
+    # Reserve existing (non-selected) holdings first; a missing ranking is not
+    # an exit signal. Explicit exits, then portfolio caps, take precedence.
+    remaining = limit_pct
+    sectors = Counter()
+    occupied = {sym for sym in positions if sym not in exits}
+    retained = sorted(positions.keys() - selected.keys())
+    for symbol in [*retained, *selected]:
+        p = positions.get(symbol, {})
+        row, suggested = selected.get(symbol, (p, None))
+        current = 100 * p.get('market_value', 0) / total
+        held = p.get('shares', 0)
+        industry = row.get('industry') or p.get('industry') or '未分类'
+        weight = current if suggested is None else suggested
+        reason = exits.get(symbol)
+        if reason or limit_pct == 0:
+            weight, reason = 0, reason or '总仓位上限为零，目标清仓'
+        elif not allow_add and weight > current:
+            weight, reason = current, '禁止新增风险'
+        elif not held and len(occupied) >= params['top_n']:
+            weight, reason = 0, '旧仓保留，无空余持仓席位'
+        if not reason and suggested is None and selection is not None:
+            reason = '未再入选，保留旧仓'
+        room = min(remaining, max_weight, max(0, sector_cap-sectors[industry]) if sector_cap else 100)
+        if weight > room + 1e-8:
+            weight, reason = room, '总仓位、单股或行业上限约束'
+        price = row.get('close') or p.get('price')
+        target = (held if abs(weight-current)<1e-8 and weight>0
+                  else shares_for(total*weight/100, price) if weight else 0)
+        if not allow_add:
+            target = min(target, held)
+        if target:
+            occupied.add(symbol)
+        else:
+            occupied.discard(symbol)
+        remaining = max(0, remaining-weight)
+        sectors[industry] += weight
+        if selection is not None or target != held or reason:
+            orders.append(dict(symbol=symbol, name=row.get('name') or symbol, industry=industry,
+                               current=round(current,2), target=round(weight,2), delta=target-held, reason=reason))
+    if exits:
+        note += f' · 退出 {len(exits)} 笔'
+    if selection is not None:
+        note += f' · {sum(o["delta"] != 0 for o in orders)} 笔计划'
+    if risk and not allow_add:
+        note += ' · 禁止加仓'
+    if limit_pct == 0:
+        note += ' · 目标清仓'
+    for fill in fills:
+        fill['actual_pct'] = round(100*positions.get(fill['symbol'], {}).get('market_value', 0)/total, 2)
     return dict(
         cash=cash,
         positions=list(positions.values()),
@@ -296,7 +346,7 @@ def simulate(prev, policy, day, days):
         fills=fills,
         rebalance=last,
         note=note,
-        selection=selection,
+        selection=selection, risk=risk, adjustments=adjustments,
         policy_id=policy['id'],
         policy_version=policy['version'],
         horizon=policy['horizon'],
@@ -466,6 +516,7 @@ def _review_once():
     index = benchmark.series(day, day).get(day)
     day_bench = benchmark.series(previous, day) if previous else {}
     books = bindings()
+    risk = risk_snapshot(day)
     memory.sync()
     service.ensure_account()
     for slot in range(6):
@@ -479,7 +530,7 @@ def _review_once():
                     s = books[slot]
                     if not s:
                         raise service.PaperError('策略库没有足够的可用策略')
-                    r = simulate(prev, s, day, days)
+                    r = simulate(prev, s, day, days, risk)
                     title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
                     r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
                 else:
@@ -519,7 +570,7 @@ def _review_once():
     try:
         from app.paper import adapt
 
-        errors.extend(adapt.daily(day))
+        errors.extend(adapt.daily(day, risk))
     except Exception as exc:  # noqa: BLE001 - 影子账失败不该回滚正账
         errors.append(f'影子账：{exc}')
     # 退出反事实：卖出后 5/10 日走势，供进化层判断退出规则是否有效。

@@ -410,3 +410,57 @@ def test_compare_reports_paired_difference(panel):
     assert pair["n"] == 9          # 10 天 → 9 个日收益
     assert pair["mean_diff_pct"] > 0
     assert pair["designed"] is True
+
+
+def test_nonselection_veto_and_frozen_zero_cap(panel, monkeypatch):
+    policy = agents.ensure_policies(panel[0])[1]
+    _closes(panel, 10)
+    prev = _prior(panel, policy, [_position(entry_day=str(panel[0]))])
+    prev['rebalance'] = None
+    monkeypatch.setattr(books, 'candidates', lambda *args: [dict(symbol='600001', name='新股', close=10)])
+    veto = dict(allow_add=False, cap_pct=80)
+    r = books.simulate(prev, policy, panel[1], panel, veto)
+    assert {o['symbol']:o['delta'] for o in r['orders']} == {'600000':0, '600001':0}
+    assert '保留旧仓' in r['orders'][0]['reason']
+    unavailable = books.simulate(prev, policy, panel[1], panel, dict(allow_add=False, cap_pct=None))
+    assert not any(o['delta'] for o in unavailable['orders'])
+    zero = dict(allow_add=False, cap_pct=0)
+    r = books.simulate(prev, policy, panel[1], panel, zero)
+    assert r['orders'][0]['target'] == 0 and r['orders'][0]['delta'] == -100
+    r.update(day=str(panel[1]), next_day=str(panel[2]))
+    store.upsert_daily([dict(symbol='600000', trade_date=panel[2], close=10, volume=0)], 'test')
+    blocked = books.simulate(r, policy, panel[2], panel, zero)
+    fill = blocked['fills'][0]
+    assert fill['status'] == '缺行情或停牌' and fill['target'] == 0 and fill['actual_pct'] > 0
+    assert blocked['orders'][0]['delta'] == -100 and blocked['positions'][0]['shares'] == 100
+
+
+def test_auto_split_replay_and_sale(panel, monkeypatch):
+    policy = agents.ensure_policies(panel[0])[1]
+    monkeypatch.setattr(books, 'candidates', lambda *args: [])
+    for d,price,factor in zip(panel,[10,5,5],[1,2,2]):
+        store.upsert_daily([dict(symbol='600000',trade_date=d,close=price,volume=10000,adj_factor=factor)],'test')
+    prev = _prior(panel, policy, [_position(entry_day=str(panel[0]))]); prev['cash'] -= 1000
+    zero = dict(allow_add=False, cap_pct=0)
+    r = books.simulate(prev,policy,panel[1],panel,zero)
+    assert r == books.simulate(prev,policy,panel[1],panel,zero)
+    assert not r['fills'] and r['total']==prev['total'] and r['daily']==0
+    assert r['positions'][0]['shares']==200 and r['positions'][0]['avg_cost']==5
+    r.update(day=str(panel[1]),next_day=str(panel[2]))
+    sold=books.simulate(r,policy,panel[2],panel,zero)
+    assert not sold['positions'] and sold['cash']==pytest.approx(prev['total']-sold['fills'][0]['fee'])
+
+
+def test_dated_market_cap_independent_from_research_veto(panel, monkeypatch):
+    from app.backtest import budget
+    day = panel[0]
+    missing = books.risk_snapshot(day)
+    assert missing['version'] == 'market_v4'
+    assert not missing['allow_add'] and missing['cap_pct'] is None
+    monkeypatch.setattr(budget, 'historical', lambda c, ds: {d:dict(as_of=str(d), state='open', cap_pct=100) for d in ds})
+    with connection() as c:
+        for d,status in [(day,'closed'), (panel[1],'open')]:
+            c.execute("INSERT INTO gate_states(as_of,status,score,allowed_json,position_cap_pct,reasons_json,created_at,expires_at) VALUES(?,?,0,'[]',0,'[]',?,?)", (str(d),status,str(d),str(d)))
+    frozen=books.risk_snapshot(day)
+    assert frozen['gate_status']=='closed' and not frozen['allow_add'] and frozen['cap_pct']==100
+    assert books.risk_snapshot(panel[1])['allow_add']

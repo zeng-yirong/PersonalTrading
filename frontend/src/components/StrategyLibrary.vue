@@ -228,12 +228,14 @@ onMounted(load)
               {{ fmt(row.year1?.excess_cagr_pct) }}
               <div class="sub-meta" style="font-size: 11px">
                 收益 {{ fmt(row.year1?.total_return_pct) }}
+                <span v-if="row.year1?.budget_mode"> · {{ row.year1.budget_mode.replace('market_', '') }}</span>
               </div>
             </td>
             <td class="mono" :class="tone(row.year2?.excess_cagr_pct)">
               {{ fmt(row.year2?.excess_cagr_pct) }}
               <div class="sub-meta" style="font-size: 11px">
                 回撤 {{ fmt(row.year2?.max_drawdown_pct) }}
+                <span v-if="row.year2?.budget_mode"> · {{ row.year2.budget_mode.replace('market_', '') }}</span>
               </div>
             </td>
             <td class="mono" style="font-size: 11px">{{ trendText(row.trend) }}</td>

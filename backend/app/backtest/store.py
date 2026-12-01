@@ -19,8 +19,8 @@ def save(result: dict[str, Any]) -> int:
     with connection() as conn:
         cursor = conn.execute(
             "INSERT INTO backtest_runs(title, spec_json, metrics_json, nav_json, "
-            "periods_json, trades_json, warnings_json, source_run_id, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "periods_json, trades_json, warnings_json, source_run_id, created_at, comparisons_json) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 result.get("title") or "",
                 json.dumps(result["spec"], ensure_ascii=False),
@@ -31,6 +31,7 @@ def save(result: dict[str, Any]) -> int:
                 json.dumps(result.get("warnings") or [], ensure_ascii=False),
                 result.get("source_run_id"),
                 now_iso(),
+                json.dumps(result.get("comparisons") or [], ensure_ascii=False),
             ),
         )
         run_id = int(cursor.lastrowid)
@@ -97,6 +98,7 @@ def get_run(run_id: int) -> Optional[dict[str, Any]]:
         "created_at": row["created_at"],
         "spec": _loads(row["spec_json"]),
         "metrics": _loads(row["metrics_json"]),
+        "comparisons": _loads(row["comparisons_json"]) or [],
         "nav": _loads(row["nav_json"]),
         "periods": _loads(row["periods_json"]),
         "trades": _loads(row["trades_json"]),

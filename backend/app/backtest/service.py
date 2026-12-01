@@ -11,7 +11,7 @@ import threading
 from datetime import date
 from typing import Any, Optional
 
-from app.backtest import data, engine, features, store
+from app.backtest import budget, data, engine, features, store
 from app.backtest import spec as spec_module
 from app.data import store as panel
 from app.fees import COMMISSION_MIN, COMMISSION_RATE, LOT, STAMP_RATE, TRANSFER_RATE
@@ -41,6 +41,7 @@ def panel_bounds() -> tuple[Optional[date], Optional[date], int]:
 def meta() -> dict[str, Any]:
     first, last, symbols = panel_bounds()
     described = spec_module.describe()
+    described["budget_profiles"] = budget.profile_catalog()
     described["panel"] = {
         "start": first.isoformat() if first else None,
         "end": last.isoformat() if last else None,
@@ -97,6 +98,12 @@ def execute(spec, warnings: list[str], persist: bool = True,
         with panel.session() as conn:
             features.build(conn, signals, spec.end)
             picks = features.select_picks(conn, spec.query, spec.top_n)
+            if spec.empty_signal_policy == "rebalance":
+                if len(picks) < len(signals):
+                    warnings.append("本次按全部调仓日回放：空名单也调仓；旧版固定回测会跳过这些日期。")
+                picks = {d: picks.get(d, []) for d in signals}
+            budgets = (budget.historical(conn, signals, spec.budget_mode) if spec.budget_mode != "fixed"
+                       else budget.fixed(signals, spec.fixed_cap_pct))
             coverage = features.coverage(conn)
             symbols = {item["symbol"] for rows in picks.values() for item in rows}
             ts_codes = {item["ts_code"] for rows in picks.values() for item in rows}
@@ -110,12 +117,44 @@ def execute(spec, warnings: list[str], persist: bool = True,
             ).fetchone()[0] == 2
 
     _add_warnings(warnings, spec, picks, coverage, benchmark)
-    simulated = engine.simulate(spec, days, picks, bars, limits, benchmark, warnings)
+    inputs = (spec, days, picks, bars, limits, benchmark)
+    simulated = engine.simulate(*inputs, warnings, budgets)
+    comparisons = []
+    if spec.budget_mode != "fixed":
+        missing = sum(b["state"] == "unavailable" for b in budgets.values())
+        if missing:
+            warnings.append(f"{missing}/{len(signals)} 期市场数据不足，按零预算回放，不计作主动避险。")
+        def replay_at(cap):
+            return engine.simulate(*inputs, [], budget.fixed(signals, cap))
+
+        full = replay_at(100)
+        # A fixed cap is not the realised exposure (empty periods, lots, etc.).
+        # Match realised mean exposure, not the nominal cap. Discrete lots may
+        # prevent an exact match, so retain the closest observed run and show both.
+        target = simulated["metrics"]["exposure_pct"]
+        lo, hi = 0., 100.
+        best_cap, best = hi, full
+        for _ in range(12):
+            cap = 0. if target == 0 else (lo + hi) / 2
+            trial = replay_at(cap)
+            actual = trial["metrics"]["exposure_pct"]
+            if abs(actual - target) < abs(best["metrics"]["exposure_pct"] - target):
+                best_cap, best = cap, trial
+            if abs(actual - target) <= 0.03 or target == 0:
+                break
+            if actual < target:
+                lo = cap
+            else:
+                hi = cap
+        for label, cap, replay in [("固定 100%", 100, full), ("近似等平均仓位（事后）", best_cap, best)]:
+            comparisons.append({"label": label, "cap_pct": cap, "metrics": replay["metrics"],
+                                "nav": [p["nav"] for p in replay["nav"]]})
 
     result: dict[str, Any] = {
         "title": spec.title or spec.query.title or "选股条件回测",
         "spec": spec.to_dict(),
         "coverage": coverage,
+        "comparisons": comparisons,
         "metrics": simulated["metrics"],
         "benchmark_endpoints": benchmark_endpoints,
         "nav": simulated["nav"],

@@ -60,6 +60,13 @@ def _next_trade_day(as_of: str) -> str:
 
 def evaluate(scan: dict[str, Any]) -> dict[str, Any]:
     """Return a gate decision from a scan snapshot.  Missing data fails closed."""
+    day = str(scan.get("as_of") or "")
+    return evaluate_at(scan, _latest_trade_date(), _next_trade_day(day) if day else "")
+
+
+def evaluate_at(scan: dict[str, Any], latest: Optional[str], expires_at: str, *,
+                weights: Optional[dict[str, float]] = None) -> dict[str, Any]:
+    """Shared pure rule; historical callers supply their own decision clock."""
     trend = scan.get("market", {}).get("trend") or {}
     breadth = scan.get("market", {}).get("breadth") or {}
     turnover = scan.get("market", {}).get("turnover") or {}
@@ -118,7 +125,8 @@ def evaluate(scan: dict[str, Any]) -> dict[str, Any]:
         "risk": round(risk_score, 1),
     }
     gate_score = round(
-        sum(scores[key] * GATE_WEIGHTS[key] for key in GATE_WEIGHTS), 1
+        sum(scores[key] * value for key, value in
+            (GATE_WEIGHTS if weights is None else weights).items()), 1
     )
 
     if trend.get("above_ma20") is False and (_num(breadth.get("above_ma20_ratio")) or 0) < 30:
@@ -133,7 +141,6 @@ def evaluate(scan: dict[str, Any]) -> dict[str, Any]:
 
     if not as_of:
         hard.append("扫描缺少 as_of")
-    latest = _latest_trade_date()
     if latest and as_of and as_of != latest:
         hard.append(f"扫描日期 {as_of} 不是最新交易日 {latest}")
 
@@ -149,7 +156,8 @@ def evaluate(scan: dict[str, Any]) -> dict[str, Any]:
             )
 
     allowed = _allowed(scan)
-    if status == "selective" and not any(item["kind"] != "style" for item in allowed):
+    needs_industry = status == "selective"
+    if needs_industry and not any(item["kind"] != "style" for item in allowed):
         reasons.append("selective 白名单为空，按 closed 处理")
         status = "closed"
 
@@ -170,12 +178,13 @@ def evaluate(scan: dict[str, Any]) -> dict[str, Any]:
     return {
         "as_of": as_of,
         "status": status,
+        "requires_industry": needs_industry,
         "score": gate_score,
         "components": scores,
         "reasons": reasons,
         "allowed": allowed,
         "position_cap_pct": cap,
-        "expires_at": _next_trade_day(as_of) if as_of else "",
+        "expires_at": expires_at,
         "stale": bool(latest and as_of and as_of != latest),
     }
 

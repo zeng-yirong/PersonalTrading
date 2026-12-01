@@ -7,39 +7,13 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.data import store as panel
 from app.db import init_db
-from app.picks import review, service, store
+from app.picks import service, store
 from app.routers.picks import router
 from app.screener import ranking, snapshot
 from app.strategy import store as strategies
 
 
-def test_entry_interval_and_returns():
-    entry, fifth = date(2026, 6, 2), date(2026, 6, 8)
-    pick = {"close": 10, "entry_low": 9.85, "entry_high": 10.15}
-    bars = {
-        entry: {"open": 10.15, "close": 10.15, "adj": 1, "volume": 100},
-        fifth: {"close": 5.5825, "adj": 2},
-    }
-    index = {entry: {"open": 100, "close": 100}, fifth: {"close": 105}}
-    result = review.evaluate(pick, entry, fifth, fifth, bars, 11, index)
-    assert result["entry_status"] == "filled"
-    assert result["t5"]["return_pct"] == pytest.approx(10)
-    assert result["t5"]["excess_pct"] == pytest.approx(5)
-    assert result["t5"]["outcome"] == "correct"
-    assert review.evaluate(pick, entry, fifth, entry, bars, 11, index)["t5"]["status"] == "pending"
-    assert review.evaluate(pick, entry, fifth, fifth, bars, None, index)["entry_status"] == "missing"
-    assert review.evaluate(pick, entry, fifth, fifth, {}, 11, index)["entry_status"] == "missing"
-    for opening, volume, limit, status, reason in [
-        (9.85, 100, 11, "filled", ""),
-        (9.84, 100, 11, "unfillable", "不在入场区间"),
-        (10.16, 100, 11, "unfillable", "不在入场区间"),
-        (10.40, 100, 11, "unfillable", "高开"),
-        (10.15, 100, 10.15, "unfillable", "涨停"),
-        (None, 0, 11, "unfillable", "停牌"),
-    ]:
-        bars[entry].update(open=opening, volume=volume)
-        result = review.evaluate(pick, entry, fifth, fifth, bars, limit, index)
-        assert result["entry_status"] == status and reason in result["reason"]
+def test_entry_interval_rounds_inward():
     assert service._price_range(10.01) == (9.86, 10.16)
 
 
@@ -127,7 +101,7 @@ def scenario(tmp_path, monkeypatch):
     return TestClient(app), signal, entry, fifth, days, strategy, rank_id
 
 
-def test_picks_lifecycle_and_history_fallback(scenario, monkeypatch):
+def test_picks_generation_and_five_day_history(scenario, monkeypatch):
     client, signal, entry, fifth, days, strategy, rank_id = scenario
     first = client.post("/api/picks/generate").json()
     assert first["status"] == "generated" and first["ranking_batch_id"] == rank_id
@@ -136,34 +110,74 @@ def test_picks_lifecycle_and_history_fallback(scenario, monkeypatch):
     assert first["picks"][0]["sources"][0]["matches"][0]["observed"] == 10
     strategy["invalidation"] = "更改后的失效条件"
     assert client.post("/api/picks/generate").json() == first
-    assert client.get("/api/picks/review").json()["latest_complete"] is None
+    recent = client.get("/api/picks/history").json()
+    previous_days = days[days.index(signal) - 5:days.index(signal)]
+    assert [batch["trade_date"] for batch in recent["days"]] == [
+        day.isoformat() for day in reversed(previous_days)
+    ]
+    assert recent["days"][0]["for_date"] == signal.isoformat()
+    assert all(day["status"] == "not_generated" for day in recent["days"])
+    assert "review" not in first["picks"][0]
+    assert client.get("/api/picks/review").status_code == 404
+    assert client.post("/api/picks/review/refresh").status_code == 404
+
+
+@pytest.mark.parametrize("hour", [8, 13])
+def test_generate_before_close_uses_previous_session_for_today(scenario, monkeypatch, hour):
+    client, signal, entry, _, _, _, _ = scenario
+    monkeypatch.setattr(service, "clock", lambda: datetime.combine(entry, service.time(hour), service.CN))
+    # Even if an early write for today's session exists, it is not signal data.
     with panel.session() as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS stk_limit(ts_code VARCHAR, trade_date DATE, up_limit DOUBLE)")
-        conn.execute("CREATE TABLE IF NOT EXISTS index_daily(ts_code VARCHAR, trade_date DATE, open DOUBLE, close DOUBLE)")
-        conn.executemany("INSERT INTO stk_limit(ts_code, trade_date, up_limit) VALUES (?, ?, 11)",
-                         [("000001.SZ", entry), ("000002.SZ", entry)])
-        conn.executemany("INSERT INTO index_daily(ts_code, trade_date, open, close) VALUES ('000300.SH', ?, 100, ?)",
-                         [(entry, 100), (fifth, 103)])
-        conn.executemany("""INSERT INTO daily(symbol, trade_date, open, close, volume, adj_factor)
-                            VALUES (?, ?, ?, ?, 100, ?)""", [
-            ("000001", entry, 10, 10.2, 1), ("000002", entry, 10.16, 10.3, 1),
-            ("000001", fifth, 5.4, 5.4, 2),
-        ])
-    later = days[-1]
-    monkeypatch.setattr(service, "clock", lambda: datetime.combine(later, service.time(18), service.CN))
-    assert client.post("/api/picks/review/refresh").json() == {"updated": 2}
-    assert client.post("/api/picks/review/refresh").json() == {"updated": 0}
-    history = client.get("/api/picks/review?days=10").json()
-    assert len(history["days"]) == 10
-    assert all(row["status"] == "not_generated" for row in history["days"])
-    complete = history["latest_complete"]
-    assert complete["trade_date"] == signal.isoformat()
-    assert complete["expected_t5"] == fifth.isoformat()
-    assert complete["summary"]["filled"] == complete["summary"]["unfillable"] == 1
-    assert complete["summary"]["t5_excess_pct"] == pytest.approx(5)
-    assert complete["summary"]["t1_excess_pct"] == pytest.approx(2)
-    assert complete["summary"]["hit_rate_pct"] == 100
-    assert complete["picks"][1]["review"]["t5"]["status"] == "not_applicable"
+        conn.execute(
+            "INSERT INTO daily(symbol, trade_date, open, close, amount, volume, adj_factor) "
+            "VALUES ('000001', ?, 100, 100, 60000000, 100, 1)", [entry],
+        )
+        bars = conn.execute("SELECT COUNT(*) FROM daily WHERE trade_date <= ?", [signal]).fetchone()[0]
+    assert client.get("/api/picks").json()["target_is_today"] is True
+    result = client.post("/api/picks/generate").json()
+    assert result["status"] == "generated"
+    assert result["trade_date"] == signal.isoformat()
+    assert result["for_date"] == entry.isoformat()
+    assert result["fingerprint"]["as_of"] == signal.isoformat()
+    assert result["fingerprint"]["bars"] == bars
+    assert client.get("/api/picks").json() == {**result, "target_is_today": True}
+    history = client.get("/api/picks/history").json()["days"]
+    assert len(history) == 5
+    assert all(batch["trade_date"] < result["trade_date"] for batch in history)
+    assert store.get(entry) is None
+
+
+def test_holiday_uses_next_actual_session(scenario, monkeypatch):
+    client, signal, entry, _, _, _, _ = scenario
+    holiday = signal + timedelta(days=1)
+    monkeypatch.setattr(service, "clock", lambda: datetime.combine(holiday, service.time(12), service.CN))
+    result = client.post("/api/picks/generate").json()
+    assert result["status"] == "generated"
+    assert result["trade_date"] == signal.isoformat()
+    assert result["for_date"] == entry.isoformat()
+    assert client.get("/api/picks").json()["target_is_today"] is False
+
+
+def test_at_close_uses_today_without_relabeling_previous_batch(scenario, monkeypatch):
+    client, signal, entry, _, days, _, _ = scenario
+    previous = client.post("/api/picks/generate").json()
+    monkeypatch.setattr(service, "clock", lambda: datetime.combine(entry, service.CLOSE, service.CN))
+    result = client.post("/api/picks/generate").json()
+    assert result["status"] == "not_ready"
+    assert result["trade_date"] == entry.isoformat()
+    assert result["for_date"] == days[days.index(entry) + 1].isoformat()
+    assert "收盘数据尚未就绪" in result["reason"]
+    assert client.get(f"/api/picks?date={signal}").json() == previous
+    assert client.get("/api/picks/history").json()["days"][0] == previous
+
+
+def test_missing_target_calendar_reports_why(scenario, monkeypatch):
+    client, signal, _, _, days, _, _ = scenario
+    monkeypatch.setattr(panel, "get_trade_days", lambda: [day for day in days if day <= signal])
+    result = client.post("/api/picks/generate").json()
+    assert result["status"] == "not_ready"
+    assert result["for_date"] is None
+    assert "目标交易日日历" in result["reason"]
 
 
 def test_empty_generated_and_retryable_stale_panel_are_distinct(scenario, monkeypatch):

@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 
 from app.data import store
@@ -30,8 +30,11 @@ _cache: Optional[tuple[float, dict[str, Any]]] = None
 _lock = threading.Lock()
 
 
-def current(force: bool = False) -> dict[str, Any]:
+def current(force: bool = False, *, through: Optional[date] = None) -> dict[str, Any]:
     global _cache
+    if through is not None:
+        # Dated fingerprints must not replace the shared latest-panel cache.
+        return _compute(through)
     with _lock:
         if not force and _cache and time.time() - _cache[0] < CACHE_SECONDS:
             return _cache[1]
@@ -40,10 +43,12 @@ def current(force: bool = False) -> dict[str, Any]:
         return value
 
 
-def _compute() -> dict[str, Any]:
+def _compute(through: Optional[date] = None) -> dict[str, Any]:
+    where = " WHERE trade_date <= ?" if through is not None else ""
+    params = [through] if through is not None else []
     with store.session(read_only=True) as conn:
         row = conn.execute(
-            "SELECT MIN(trade_date), MAX(trade_date), COUNT(*) FROM daily"
+            "SELECT MIN(trade_date), MAX(trade_date), COUNT(*) FROM daily" + where, params
         ).fetchone()
         first, last, rows = (row if row else (None, None, 0))
         parts = [f"daily:{last}:{int(rows or 0)}"]
@@ -51,7 +56,7 @@ def _compute() -> dict[str, Any]:
             if not store.table_exists(conn, table):
                 parts.append(f"{table}:missing")
                 continue
-            value = conn.execute(f"SELECT MAX(trade_date) FROM {table}").fetchone()
+            value = conn.execute(f"SELECT MAX(trade_date) FROM {table}" + where, params).fetchone()
             parts.append(f"{table}:{value[0] if value else None}")
     digest = hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:12]
     return {

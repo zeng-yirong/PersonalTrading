@@ -64,6 +64,7 @@ def _latest_date(conn, table: str, column: str, upto: Optional[date]) -> Optiona
 
 
 def _sql(latest: date, aux: dict[str, Optional[date]]) -> str:
+    as_of = f"DATE '{latest.isoformat()}'"
     def d(name: str, fallback: date) -> str:
         value = aux.get(name) or fallback
         return f"DATE '{value.isoformat()}'"
@@ -84,7 +85,7 @@ WITH bars AS (
            amount, pre_close,
            row_number() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
     FROM daily
-    WHERE trade_date >= (DATE '{latest.isoformat()}' - INTERVAL 400 DAY)
+    WHERE trade_date BETWEEN ({as_of} - INTERVAL 400 DAY) AND {as_of}
 ),
 feat_bars AS (
     SELECT symbol, trade_date,
@@ -97,7 +98,7 @@ feat_bars AS (
                / NULLIF(lag(close * COALESCE(adj_factor, 1))
                         OVER (PARTITION BY symbol ORDER BY trade_date), 0) - 1 AS ret
     FROM daily
-    WHERE trade_date >= (DATE '{latest.isoformat()}' - INTERVAL 400 DAY)
+    WHERE trade_date BETWEEN ({as_of} - INTERVAL 400 DAY) AND {as_of}
 ),
 feat AS (
     SELECT symbol,
@@ -138,7 +139,7 @@ pe_rank AS (
                PERCENT_RANK() OVER (PARTITION BY symbol ORDER BY pe_ttm) * 100 AS pe_pct,
                row_number() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
         FROM daily_basic
-        WHERE trade_date >= DATE '{pe_since.isoformat()}' AND pe_ttm IS NOT NULL
+        WHERE trade_date BETWEEN DATE '{pe_since.isoformat()}' AND {as_of} AND pe_ttm IS NOT NULL
     ) WHERE rn = 1
 ),
 factor AS (
@@ -155,7 +156,7 @@ flow AS (
     FROM (
         SELECT *, row_number() OVER (PARTITION BY ts_code ORDER BY trade_date DESC) AS rn
         FROM moneyflow
-        WHERE trade_date >= DATE '{flow_since.isoformat()}'
+        WHERE trade_date BETWEEN DATE '{flow_since.isoformat()}' AND {as_of}
     )
     GROUP BY 1
 ),
@@ -171,7 +172,7 @@ margin AS (
            MAX(CASE WHEN trade_date = {d('margin_detail', latest)} THEN rzye END) AS margin_bal,
            MAX(CASE WHEN trade_date = (SELECT trade_date FROM margin_prev) THEN rzye END) AS margin_old
     FROM margin_detail
-    WHERE trade_date >= DATE '{margin_since.isoformat()}'
+    WHERE trade_date BETWEEN DATE '{margin_since.isoformat()}' AND {as_of}
     GROUP BY symbol_of(ts_code)
 ),
 margin_calc AS (
@@ -188,17 +189,17 @@ limits AS (
            COUNT(*) FILTER (WHERE "limit" = 'U') AS limit_up_90d,
            COUNT(*) FILTER (WHERE "limit" = 'U'
                             AND trade_date >= (DATE '{latest.isoformat()}' - INTERVAL 7 DAY)) AS limit_up_5d
-    FROM limit_list_d WHERE trade_date >= DATE '{events_since.isoformat()}'
+    FROM limit_list_d WHERE trade_date BETWEEN DATE '{events_since.isoformat()}' AND {as_of}
     GROUP BY symbol_of(ts_code)
 ),
 lhb AS (
     SELECT symbol_of(ts_code) AS symbol, COUNT(*) AS lhb_90d
-    FROM top_list WHERE trade_date >= DATE '{events_since.isoformat()}'
+    FROM top_list WHERE trade_date BETWEEN DATE '{events_since.isoformat()}' AND {as_of}
     GROUP BY symbol_of(ts_code)
 ),
 north AS (
     SELECT symbol_of(ts_code) AS symbol, COUNT(*) AS north_90d
-    FROM hsgt_top10 WHERE trade_date >= DATE '{events_since.isoformat()}'
+    FROM hsgt_top10 WHERE trade_date BETWEEN DATE '{events_since.isoformat()}' AND {as_of}
     GROUP BY symbol_of(ts_code)
 ),
 hot AS (

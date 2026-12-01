@@ -12,6 +12,7 @@ from app.paper import books, service
 
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
+    monkeypatch.setattr(books, 'risk_snapshot', lambda d: dict(as_of=str(d), allow_add=True, cap_pct=100))
     monkeypatch.setattr(settings, 'market_db_path', str(tmp_path / 'panel.duckdb'))
     monkeypatch.setattr(settings, 'database_path', str(tmp_path / 'test.sqlite'))
     init_db()

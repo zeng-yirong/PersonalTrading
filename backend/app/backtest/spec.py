@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from typing import Any, Optional
 
 from app.backtest.features import UNSUPPORTED
+from app.backtest.budget import DEFAULT_MARKET_BUDGET, VERSION_WEIGHTS
 from app.screener import query as screen_query
 from app.screener.fields import BY_NAME
 from app.screener.query import QueryError
@@ -50,6 +51,9 @@ class Spec:
     benchmark: str = DEFAULT_BENCHMARK
     fill: str = DEFAULT_FILL
     title: str = ""
+    budget_mode: str = DEFAULT_MARKET_BUDGET
+    fixed_cap_pct: float = 100.0
+    empty_signal_policy: str = "rebalance"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +67,9 @@ class Spec:
             "benchmark": self.benchmark,
             "fill": self.fill,
             "query": self.query.to_dict(),
+            "budget_mode": self.budget_mode,
+            "fixed_cap_pct": self.fixed_cap_pct,
+            "empty_signal_policy": self.empty_signal_policy,
         }
 
 
@@ -171,7 +178,18 @@ def from_dict(
         if item.field not in BY_NAME:  # pragma: no cover - validated by from_dict
             raise BacktestError(f"未知字段 {item.field}")
 
+    # A cap-only request explicitly configures fixed exposure, as before.
+    mode = payload.get("budget_mode", "fixed" if "fixed_cap_pct" in payload else DEFAULT_MARKET_BUDGET)
+    cap = _number(payload.get("fixed_cap_pct"), 100, "固定仓位")
+    if mode not in ("fixed", *VERSION_WEIGHTS) or not 0 <= cap <= 100:
+        raise BacktestError("仓位模式须为 fixed 或 market_v1–market_v5，固定仓位须在 0–100% 之间")
+    policy = payload.get("empty_signal_policy") or "rebalance"
+    if policy not in ("rebalance", "legacy_skip") or (
+        policy == "legacy_skip" and (mode != "fixed" or cap != 100)
+    ):
+        raise BacktestError("旧版跳过空名单口径仅支持固定 100% 仓位")
     spec = Spec(
+        budget_mode=mode, fixed_cap_pct=cap, empty_signal_policy=policy,
         query=query,
         start=start,
         end=end,
@@ -190,6 +208,7 @@ def describe() -> dict[str, Any]:
     """What the UI needs to render a sensible form."""
     return {
         "defaults": {
+            "budget_mode": DEFAULT_MARKET_BUDGET,
             "rebalance": DEFAULT_REBALANCE,
             "top_n": DEFAULT_TOP_N,
             "initial_cash": DEFAULT_CASH,

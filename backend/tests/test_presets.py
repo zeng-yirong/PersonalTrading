@@ -58,7 +58,7 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
         if label == "涨停回踩":
             raise RuntimeError("命中太少")
         return {
-            "spec": {"start": "2025-11-27", "end": "2026-11-27"},
+            "spec": {"start": "2025-11-27", "end": "2026-11-27", "budget_mode": "market_v4"},
             "metrics": {
                 "periods": 12,
                 "total_return_pct": 6.0,
@@ -74,6 +74,8 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
         }
 
     monkeypatch.setattr(backtest_service, "run", fake_run)
+    from datetime import date
+    monkeypatch.setattr(ranking, "_panel_end", lambda: date(2026, 11, 27))
 
     batch = ranking.run_all(persist=True)
 
@@ -102,4 +104,9 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
     latest = ranking.latest()
     assert latest and latest["id"] == batch["id"]
     assert len(latest["rows"]) == 12
+    good = next(r for r in latest["rows"] if r["status"] == "ok")
+    for window in ("1y", "2y"):
+        saved = ranking.strategy_store.latest_run(good["id"], window)
+        assert saved["batch_id"] == batch["id"] and saved["end"] == "2026-11-27"
+        assert saved["metrics"]["budget_mode"] == "market_v4"
     assert ranking.describe()["rank_field"] == "excess_cagr_pct"

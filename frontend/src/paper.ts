@@ -3,7 +3,9 @@ export interface PaperReport {
   cash:number; total:number; daily:number|null; pnl:number; excess:number|null;
   positions:{symbol:string;name:string;shares:number;market_value:number|null}[];
   orders:{symbol:string;name:string;current:number;target:number;delta:number;reason?:string|null}[];
-  fills:{symbol:string;delta:number;price:number|null;fee:number;status:string}[];
+  fills:{symbol:string;delta:number;price:number|null;fee:number;status:string;target?:number;actual_pct?:number}[];
+  risk?:{cap_pct:number|null;allow_add:boolean;state:string;gate_status?:string;reasons?:string[]};
+  adjustments?:{symbol:string;ratio:number;units:number}[];
   memories?:{title:string;as_of:string;decision:string}[];
   execution?:{cash_shortage_days:number;note:string}|null;
   policy_id?:number|null; policy_version?:number|null; horizon?:string|null; label?:string|null;

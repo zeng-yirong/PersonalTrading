@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.backtest import service
+from app.backtest.budget import DEFAULT_MARKET_BUDGET
 from app.backtest.spec import BacktestError
 from app.data.store import StoreError
 from app.routers.screener import QueryModel
@@ -33,6 +34,9 @@ class RunModel(BaseModel):
     title: str = ""
     persist: bool = True
     source_run_id: Optional[int] = None
+    budget_mode: str = DEFAULT_MARKET_BUDGET
+    fixed_cap_pct: float = 100.0
+    empty_signal_policy: Optional[str] = None
 
 
 @router.get("/meta")
@@ -42,7 +46,7 @@ async def meta() -> dict[str, Any]:
 
 @router.post("/run")
 async def run_backtest(payload: RunModel) -> dict[str, Any]:
-    body = payload.model_dump()
+    body = payload.model_dump(exclude_unset=True)
     persist = bool(body.pop("persist", True))
     try:
         return await run_in_threadpool(service.run, body, persist)

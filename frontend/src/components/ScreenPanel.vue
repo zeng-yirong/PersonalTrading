@@ -75,7 +75,7 @@ async function loadPresets() {
 async function runRanking() {
   if (rankBusy.value) return
   rankBusy.value = true
-  rankNote.value = '全量回测中（12 个预设 × 近一年，约 30–90 秒）…'
+  rankNote.value = '正在按各预设的调仓周期回测近一年、近两年成绩…'
   try {
     batch.value = await api.presetsRun()
     rankNote.value = `已更新：${batch.value?.created_at?.slice(0, 16) ?? ''}`
@@ -214,7 +214,8 @@ function pct(value: number | null | undefined, digits = 2): string {
 
     <details v-if="batch?.rows?.length" class="preset-ranking">
       <summary>
-        预设策略近一年排名（{{ batch.start }} → {{ batch.end }}，按超额年化）
+        预设策略近一年排名（{{ batch.start }} → {{ batch.end }}，按周期组内超额年化）
+        <span v-if="batch.rows[0]?.budget_mode">｜预算 {{ batch.rows[0].budget_mode.replace('market_', '') }}</span>
         ｜更新于 {{ (batch.created_at || '').slice(0, 16) }}
       </summary>
       <div class="screen-table-wrap">

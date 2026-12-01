@@ -650,6 +650,7 @@ export interface PresetItem {
 }
 
 export interface PresetRankRow {
+  budget_mode?: BudgetMode | null
   id: string
   label: string
   text: string
@@ -681,6 +682,7 @@ export interface PresetBatch {
 
 /** 策略库一行：状态 + 1年/2年成绩 + 4 周趋势。 */
 export interface StrategyMetrics {
+  budget_mode?: BudgetMode | null
   periods?: number | null
   total_return_pct?: number | null
   cagr_pct?: number | null
@@ -742,6 +744,7 @@ export interface ScreenResult {
 }
 
 export interface BacktestDefaults {
+  budget_mode: MarketBudgetVersion
   rebalance: number
   top_n: number
   initial_cash: number
@@ -772,7 +775,17 @@ export interface BacktestFees {
   settlement: string
 }
 
+export type MarketBudgetVersion = 'market_v1' | 'market_v2' | 'market_v3' | 'market_v4' | 'market_v5'
+export type BudgetMode = 'fixed' | MarketBudgetVersion
+export interface BudgetProfile {
+  version: MarketBudgetVersion
+  label: string
+  active: boolean
+  weights: Record<'trend' | 'breadth' | 'liquidity' | 'sentiment' | 'risk', number>
+}
+
 export interface BacktestMeta {
+  budget_profiles?: BudgetProfile[]
   defaults: BacktestDefaults
   limits: BacktestLimits
   rebalance_choices: number[]
@@ -784,6 +797,9 @@ export interface BacktestMeta {
 }
 
 export interface BacktestRequest {
+  empty_signal_policy?: 'rebalance' | 'legacy_skip'
+  budget_mode?: BudgetMode
+  fixed_cap_pct?: number
   query: ScreenQueryPayload
   start?: string
   end?: string
@@ -809,6 +825,7 @@ export interface BacktestPeriodBrief {
 }
 
 export interface BacktestMetrics {
+  turnover_pct?: number
   start: string
   end: string
   trading_days: number
@@ -851,6 +868,10 @@ export interface BacktestHolding {
 }
 
 export interface BacktestPeriod {
+  budget?: { as_of: string; version: string; cap_pct: number; state: string; score?: number | null; reasons: string[] }
+  candidates?: { name: string; symbol: string }[]
+  entry_exposure_pct?: number
+  unfilled?: Record<string, string>
   index: number
   signal_date: string
   entry_date: string
@@ -880,6 +901,9 @@ export interface BacktestTrade {
 }
 
 export interface BacktestSpec {
+  empty_signal_policy?: 'rebalance' | 'legacy_skip'
+  budget_mode?: BudgetMode
+  fixed_cap_pct?: number
   title: string
   start: string
   end: string
@@ -892,6 +916,7 @@ export interface BacktestSpec {
 }
 
 export interface BacktestResult {
+  comparisons?: { label: string; cap_pct: number; metrics: BacktestMetrics; nav: number[] }[]
   id?: number
   created_at?: string | null
   title: string

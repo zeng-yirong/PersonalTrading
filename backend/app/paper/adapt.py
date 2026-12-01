@@ -360,18 +360,20 @@ def _future_day(day: date) -> Optional[date]:
     return days[index + 1] if index + 1 < len(days) else None
 
 
-def tick_shadows(day: date) -> list[str]:
+def tick_shadows(day: date, risk=None) -> list[str]:
     """Advance every shadow policy by one close; failures are reported, not fatal."""
     errors: list[str] = []
     days = store.get_trade_days()
     future = _future_day(day)
     if future is None:
         return ["缺少下一交易日，影子账未推进"]
+    if risk is None:
+        risk = books.risk_snapshot(day)
     for slot in range(1, 6):
         for shadow in agents.shadows(slot):
             try:
                 prev = _latest_trial(shadow["id"])
-                report = books.simulate(prev, shadow, day, days)
+                report = books.simulate(prev, shadow, day, days, risk)
                 report.update(day=day.isoformat(), next_day=future.isoformat(),
                               title=f'影子 v{shadow["version"]} · {shadow["name"]}')
                 _write_trial(shadow["id"], day, report)
@@ -567,9 +569,9 @@ def cash_shortage_fix(slot: int, day: date) -> Optional[dict[str, Any]]:
             "to_policy": new_policy["id"]}
 
 
-def daily(day: date) -> list[str]:
+def daily(day: date, risk=None) -> list[str]:
     """Per-close duties: advance shadows, trip risk guards, fix execution, revert."""
-    errors = tick_shadows(day)
+    errors = tick_shadows(day, risk)
     for slot in range(1, 6):
         try:
             guard(slot, day)

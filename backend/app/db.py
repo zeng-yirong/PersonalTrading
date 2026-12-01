@@ -226,11 +226,6 @@ CREATE TABLE IF NOT EXISTS daily_picks (
     UNIQUE(batch_id, symbol),
     UNIQUE(batch_id, rank)
 );
-CREATE TABLE IF NOT EXISTS pick_reviews (
-    pick_id INTEGER PRIMARY KEY REFERENCES daily_picks(id),
-    result_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS paper_trades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -610,6 +605,7 @@ def _migrate(conn) -> None:
     """
     migrations = (
         ("backtest_runs", "source_run_id", "INTEGER"),
+        ("backtest_runs", "comparisons_json", "TEXT"),
         ("topic_reports", "source_run_id", "INTEGER"),
         ("topic_reports", "snapshot_json", "TEXT"),
         ("topic_reports", "snapshot_digest", "TEXT"),
@@ -617,6 +613,7 @@ def _migrate(conn) -> None:
         ("agent_runs", "skill_version", "TEXT"),
         ("agent_runs", "as_of", "TEXT"),
         ("paper_positions", "entry_adj", "REAL"),
+        ("paper_trades", "post_buy_adj", "REAL"),
         ("paper_book_days", "policy_id", "INTEGER"),
         ("paper_books", "policy_id", "INTEGER"),
         ("strategies", "horizon", "TEXT DEFAULT 'long'"),
