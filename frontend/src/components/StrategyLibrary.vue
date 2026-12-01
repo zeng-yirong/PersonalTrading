@@ -216,7 +216,7 @@ onMounted(load)
                 {{ row.id }}<span v-if="row.retire_reason">｜{{ row.retire_reason }}</span>
               </div>
               <div v-if="row.status === 'watch'" class="sub-meta" style="font-size: 11px">
-                已观察 {{ watchWeeks(row) }} 周（满 8 周且仍过门槛则自动转正）
+                已观察 {{ watchWeeks(row) }} 周（满 4 周且仍过门槛则自动转正）
               </div>
               <div
                 v-if="row.invalidation"

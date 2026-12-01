@@ -977,7 +977,7 @@ GET  /api/research/gate/history
 - `seed_from_presets()` 幂等导入**模板**（`status=template`，不是 champion）：这 12 条是 2026-11-24 选股器 UI 的手写示例，**没有做过参数搜索 / 样本外 / 分组测试**；`provenance_json` 记录 `origin=hand`、`verified=false`、口头依据与建立时间。旧库中误标为 champion 的示例行由 `backfill_legacy_presets()` 一次性改回 template（已人工升级过的行不动）。
 - 每周全量回测跑的是 `list_testable()`（champion + template）：模板的成绩正是"值不值得升为候选"的依据；champion 只留给过了门槛、走完观察期的策略。
 - 候选生成（待建，P6-2）：`strategy/generator.py` 三条路——因子组合（1–3 个面板因子 + 方向 / 分位阈值）、参数邻域（champion 阈值 ± 20%）、模板（估值 / 质量 / 动量 / 情绪）；输出统一 `ScreenQuery`，复用回测引擎。
-- 门槛（P6-4）：`CHAMPION_GATE`（观察 8 周、最近 12 个月超额 > 0、回撤 ≤ 25%、胜率 ≥ 50%、与任一 champion 日收益相关 < 0.8、滑点 5→20bp 仍为正、阈值 ±20% 的 5 个点里 ≥ 4 个超额为正）；`RETIRE_RULE`（连续 12 周跑输 / 回撤破 -30% / 连续 12 周后 25%）；不足 8 周不下淘汰结论。
+- 门槛（P6-4）：`CHAMPION_GATE`（观察 4 周、最近 12 个月超额 > 0、回撤 ≤ 25%、胜率 ≥ 50%、与任一 champion 日收益相关 < 0.8、滑点 5→20bp 仍为正、阈值 ±20% 的 5 个点里 ≥ 4 个超额为正）；`RETIRE_RULE`（连续 12 周跑输 / 回撤破 -30% / 连续 12 周后 25%）；不足 8 周不下淘汰结论。
 - 建议（P6-3）：每周六 09:00 全量跑 1 年 + 2 年两个窗口，出「建议晋级 / 淘汰」清单，只建议不执行；状态变更人工确认并写理由。
 
 **验收**
@@ -1010,7 +1010,7 @@ GET  /api/research/gate/history
   - `long`：20 日 / 10 只；门槛 = 期数 ≥12、超额年化 >0、回撤 ≥-25%、胜率 ≥50%
 - `strategies.horizon` 字段（迁移幂等）；`presets.json` 每个预设标注周期；种子导入时带上。
 - 回测引擎新增五个指标：`avg_holding_days`、`turnover_pct`（年化单边换手）、`fee_drag_pct`（年化费用占净资产）、`win_loss_ratio`、`skipped_buys`（涨停买不进次数）。
-- **自动更新**（2026-12-02）：`watch_since` 记观察起点；每周自动跑 `lifecycle.run()`——观察满 8 周且最近一次仍过门槛 → 自动升 champion；champion 最近一次不过门槛 → 自动降回 watch（不直接淘汰，淘汰开关独立）；每次状态变化写 `strategy_events`（from/to/reason/actor），可审计。
+- **自动更新**（2026-12-02）：`watch_since` 记观察起点；每周自动跑 `lifecycle.run()`——观察满 4 周且最近一次仍过门槛 → 自动升 champion；champion 最近一次不过门槛 → 自动降回 watch（不直接淘汰，淘汰开关独立）；每次状态变化写 `strategy_events`（from/to/reason/actor），可审计。
 - **相关性去重**（2026-12-01）：`strategy_runs.nav_json` 存日净值；`dedupe.plan()` 按日收益相关 ≥0.8 分族，每族按「状态 > 近一年超额」保留一条，其余转 `paused` 并写理由——同一份风险不能当多个独立证据。
 - 排名**分组进行**：先按 short → mid → long，再在组内按超额年化；`rank` 是组内名次，不跨组混排。
 - **推荐参数**（2026-12-01）：每条策略可带自己的回测参数。解析顺序 = 策略显式 `params_json` > 参数扫描的稳健区间 > 周期默认；`POST /api/strategies/{id}/scan` 跑 15 点网格（调仓 2/3/5/10/20 × 持仓 5/8/10），只认「连续 ≥2 个点通过门槛」的区间中点，落 `strategy_scans`；回测请求带 `strategy_id` 时服务端按上述顺序解析并回显 `spec.params_source`。
@@ -1031,7 +1031,7 @@ GET  /api/research/gate/history
 五个来源的统一约束：
 
 - 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `ai_composed`）；
-- 都走同一条流水线：分组参数 → 回测（1 年 + 2 年，含费用/涨跌停/T+1）→ `horizon.gate_check` → candidate → 观察 8 周 → champion（人工确认）；
+- 都走同一条流水线：分组参数 → 回测（1 年 + 2 年，含费用/涨跌停/T+1）→ `horizon.gate_check` → candidate → 观察 4 周 → champion（人工确认）；
 - **生成类来源（B/C/D）不调模型**：必须可复现、可计多重检验（每周生成数记入 `generated_count`，门槛按 N 收紧）；
 - `invalidation` 为空时 `POST /api/strategies` 返回 400——"没有失效条件的策略"等于永远不淘汰。
 

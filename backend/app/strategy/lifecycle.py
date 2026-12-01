@@ -1,15 +1,15 @@
-"""状态机自动化：把「更新」环节做成每周自动跑，而不是靠人点按钮。
+﻿"""状态机自动化：把「更新」环节做成每周自动跑，而不是靠人点按钮。
 
 三条规则（全部写死，不提供参数界面）：
 
 1. **候选 → 观察**：生成时就做（`generator.insert` 后回测过门槛即转 watch）；
-2. **观察 → 正式**：最近一次回测过门槛 **且** 观察满 8 周（56 天）；
+2. **观察 → 正式**：最近一次回测过门槛 **且** 观察满 4 周（28 天）；
 3. **正式 → 观察**：最近一次回测不再过门槛（回撤破线、超额转负、胜率不足）。
 
 另外做两件配套的事：
 
 * 每次状态变化写 ``strategy_events``（谁改的、为什么、当时的指标快照）——自动化的前提是可审计；
-* 观察起点写 ``strategies.watch_since``——否则「8 周」只能靠人记。
+* 观察起点写 ``strategies.watch_since``——否则「4 周」只能靠人记。
 
 **自动降级只降到 watch，不直接 retired**：淘汰开关默认关闭，降级是可恢复的。
 """
@@ -23,7 +23,7 @@ from typing import Any, Optional
 from app.db import connection, now_iso
 from app.strategy import store
 
-MIN_WATCH_DAYS = 56          # 8 周
+MIN_WATCH_DAYS = 28          # 4 周
 AUTO_ACTOR = "auto:lifecycle"
 
 

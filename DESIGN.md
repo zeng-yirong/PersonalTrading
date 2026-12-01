@@ -397,7 +397,7 @@ prediction 的阈值必须离今日实际值一个最小步长（情绪分 3 分
 两张表：`strategies`（状态、周期、条件、参数、失效条件、provenance）+ `strategy_runs`（每次回测的窗口与指标）。
 
 ```
-template ──升级──▶ candidate ──观察 8 周──▶ watch ──人工确认──▶ champion
+template ──升级──▶ candidate ──观察 4 周──▶ watch ──人工确认──▶ champion
    ▲                  │                      │                    │
    └────── 克隆 ──────┴────── 降级 ◀─────────┴──── 降级 ◀─────────┘
                      （任意状态可淘汰，必须写 reason）

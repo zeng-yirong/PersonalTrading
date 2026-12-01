@@ -466,7 +466,7 @@ def test_entering_watch_records_start_time(app_db):
     assert events[0]["actor"] == "manual"
 
 
-def test_lifecycle_promotes_only_after_eight_weeks(app_db):
+def test_lifecycle_promotes_only_after_four_weeks(app_db):
     from app.strategy import lifecycle
 
     store.set_status("low-volatility", "candidate", "先转候选")
