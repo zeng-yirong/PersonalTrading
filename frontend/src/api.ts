@@ -186,6 +186,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  strategyFullBacktest: (limit = 10) =>
+    request<{
+      batch_id?: number
+      rows: number
+      refreshed: number
+      failed: Array<{ id: string; error: string }>
+      presets: Array<{ id: string; label: string; total_return_pct?: number | null }>
+      source: string
+    }>(`/strategies/full-backtest?limit=${limit}`, { method: "POST", body: "{}" }),
   strategyScan: (id: string) =>
     request<StrategyScanResult>(`/strategies/${encodeURIComponent(id)}/scan`, {
       method: 'POST',

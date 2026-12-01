@@ -28,6 +28,7 @@
 - 修复回测不可复现：ORDER BY 末尾补 `symbol ASC`（并列值原先由 DuckDB 任意排序，同一面板两次跑出 -53.21% / -53.48%）
 - 策略来源路线图写入 goat 3.5 / spec §3.5 / todo §2.2a：A 已落地，B→D→C→E→F 顺序与前置（D 需先把每期持仓落库），F 明确「以后再实现」
 - 新增策略来源 F「AI 自构建」：模型读策略库 / 记忆 / 技能 / 因子库 / 字段目录，产出 strict JSON 假设与条件，一轮生成统一回测（禁止看分数再改），origin=ai_composed 留档 model/prompt/temperature/inputs
+- 预设排名表从选股页移除，改为策略库 tab 的「全量回测」按钮（`POST /api/strategies/full-backtest`：周度批次 + 刷新前 10）
 - 选股页预设改为「策略库近一年收益前 10」：`top_presets.py` + `refresh_presets.py`（先重跑再排序），周度任务自动刷新；芯片显示收益、未过门槛带 ⚠
 - 策略来源补齐并自动化：B 改用快照实时分位、C 增加双阈值与周期变体、D 改多期聚合、F 注入记忆/技能并记 token；周度任务一次生成 B3/C2/D1/F2（≤8 条），F 允许不可复现；选股页新增「存为候选策略」
 - 淘汰建议（只建议不执行）：`retire_rules.py` 三条规则 + `scripts/retire_suggest.py` + `/api/strategies/retire-suggestions`，周度任务第 5 步自动列出；淘汰开关仍关闭\n- 观察期从 8 周改为 4 周（`MIN_WATCH_DAYS = 28`）：自动晋级门槛同步收紧；文档与前端提示一并更新

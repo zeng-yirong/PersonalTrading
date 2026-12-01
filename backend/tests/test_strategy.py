@@ -362,7 +362,8 @@ def test_window_fingerprint_is_stable_and_sensitive():
     second = fingerprint.window(start, last)["digest"]
     assert first == second
 
-    shifted = fingerprint.window(start + timedelta(days=7), last)["digest"]
+    # 换窗口（少 30 天）摘要必须变化：否则说明指纹对数据不敏感
+    shifted = fingerprint.window(start, last - timedelta(days=30))["digest"]
     assert shifted != first
 
 # ------------------------------------------------------------------ 生成器来源
@@ -670,4 +671,39 @@ def test_presets_describe_has_source_and_scores(app_db):
     assert payload["preset_source"] in {"top_return", "top_return+fallback"}
     assert payload["presets"]
     assert payload["presets"][0]["total_return_pct"] == 6.0
+
+# ------------------------------------------------------------------ 刷新/全量回测
+def test_refresh_refreshes_top_presets(app_db, monkeypatch):
+    from app.strategy import refresh, top_presets
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    store.save_run("low-valuation", "1y", {"total_return_pct": 5.0, "excess_cagr_pct": 1.0})
+
+    calls: list[str] = []
+
+    def fake_backtest(strategy):
+        calls.append(strategy["id"])
+        return {"total_return_pct": 7.0, "excess_cagr_pct": 2.0, "max_drawdown_pct": -10.0}
+
+    monkeypatch.setattr(refresh, "backtest_one", fake_backtest)
+
+    outcome = refresh.refresh(limit=10)
+    assert "low-valuation" in calls
+    assert outcome["refreshed"]
+    assert outcome["presets"]
+
+
+def test_full_backtest_runs_batch_then_refresh(app_db, monkeypatch):
+    from app.strategy import refresh
+
+    monkeypatch.setattr(
+        refresh.ranking, "run_all", lambda persist=True: {"id": 42, "rows": [{}]}
+    )
+    monkeypatch.setattr(
+        refresh, "refresh", lambda limit=10: {"refreshed": [], "failed": [], "presets": [], "source": "top_return"}
+    )
+
+    result = refresh.full(limit=5)
+    assert result["batch_id"] == 42
+    assert result["rows"] == 1
 

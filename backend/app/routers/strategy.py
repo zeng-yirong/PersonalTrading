@@ -56,6 +56,17 @@ async def list_all(
     }
 
 
+@router.post("/full-backtest")
+async def full_backtest(limit: int = Query(10, ge=1, le=30)) -> dict[str, Any]:
+    """全量回测：策略库周度批次（1 年 + 2 年）+ 刷新收益前 N 条，约 12–15 分钟。
+
+    跑在后台线程里，前端会一直等（没有异步任务队列）；超时就刷新页面看批次。
+    """
+    from app.strategy import refresh
+
+    return await run_in_threadpool(lambda: refresh.full(limit=limit))
+
+
 @router.get("/retire-suggestions")
 async def retire_suggestions() -> dict[str, Any]:
     """只出建议、不改状态（淘汰开关保持关闭）。"""

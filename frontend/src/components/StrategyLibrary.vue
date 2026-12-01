@@ -18,6 +18,8 @@ const error = ref('')
 const note = ref('')
 const busy = ref('')
 const retireEnabled = ref(true)          // 淘汰默认关闭，由后端 retire_enabled 决定
+const fullBusy = ref(false)
+const fullNote = ref('')
 const group = ref<'all' | 'short' | 'mid' | 'long'>('all')
 
 const HORIZON_TEXT: Record<string, string> = { short: '短线', mid: '中线', long: '长线' }
@@ -58,6 +60,24 @@ async function load() {
     error.value = `策略库加载失败：${exc instanceof Error ? exc.message : String(exc)}`
   } finally {
     loading.value = false
+  }
+}
+
+async function runFullBacktest() {
+  if (fullBusy.value) return
+  fullBusy.value = true
+  fullNote.value = '全量回测中：周度批次（1 年 + 2 年）+ 刷新收益前 10，约 12–15 分钟…'
+  try {
+    const result = await api.strategyFullBacktest(10)
+    const failed = result.failed?.length ? `，失败 ${result.failed.length} 条` : ''
+    fullNote.value =
+      `完成：批次 #${result.batch_id ?? '?'}，回测 ${result.rows} 条` +
+      `，刷新预设 ${result.refreshed} 条${failed}`
+    await load()
+  } catch (exc) {
+    fullNote.value = `全量回测失败：${exc instanceof Error ? exc.message : String(exc)}`
+  } finally {
+    fullBusy.value = false
   }
 }
 
@@ -174,10 +194,14 @@ onMounted(load)
       <div style="display: flex; gap: 8px; align-items: center">
         <span v-if="note" class="sub-meta">{{ note }}</span>
         <button type="button" class="btn ghost" :disabled="loading" @click="load">刷新</button>
+        <button type="button" class="btn" :disabled="fullBusy || loading" @click="runFullBacktest">
+          {{ fullBusy ? '全量回测中…' : '全量回测' }}
+        </button>
       </div>
     </div>
 
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
+    <div v-if="fullNote" class="sub-meta" style="margin-top: 8px">{{ fullNote }}</div>
 
     <div class="strategy-tabs" style="margin-top: 10px">
       <button

@@ -16,38 +16,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from app.backtest import service  # noqa: E402
 from app.db import init_db  # noqa: E402
-from app.screener import ranking  # noqa: E402
-from app.strategy import horizon as horizon_mod  # noqa: E402
-from app.strategy import store, top_presets  # noqa: E402
-
-
-def _backtest(strategy: dict) -> dict:
-    params = strategy.get("params") or {}
-    payload = {
-        "query": strategy["query"],
-        "rebalance": int(params.get("rebalance") or 20),
-        "top_n": int(params.get("top_n") or 10),
-        "title": strategy["name"],
-    }
-    if strategy.get("horizon") == "short":
-        payload.update(rebalance=int(params.get("rebalance") or 3), top_n=int(params.get("top_n") or 5))
-    elif strategy.get("horizon") == "mid":
-        payload.update(rebalance=int(params.get("rebalance") or 10), top_n=int(params.get("top_n") or 8))
-    result = service.run(payload, persist=False)
-    metrics = ranking._metrics_of(result)
-    metrics['gate'] = horizon_mod.gate_check(strategy.get('horizon') or 'long', metrics)
-    store.save_run(
-        strategy["id"],
-        "1y",
-        metrics,
-        start=(result.get("spec") or {}).get("start") or "",
-        end=(result.get("spec") or {}).get("end") or "",
-        periods=result.get("periods") or None,
-        nav=[(item["trade_date"], item["nav"]) for item in result.get("nav") or []],
-    )
-    return metrics
+from app.strategy import refresh, top_presets  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,19 +35,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print("\n逐条重跑 1 年窗口…")
-    for row in current:
-        strategy = store.get(row["id"])
-        if not strategy:
-            continue
-        try:
-            metrics = _backtest(strategy)
-        except Exception as exc:  # noqa: BLE001 - 单条失败不打断
-            print(f"  {row['id']} 回测失败：{type(exc).__name__}: {exc}")
-            continue
+    outcome = refresh.refresh(limit=args.top)
+    for row in outcome["refreshed"]:
         print(
-            f"  {strategy['name'][:26]:<28} 收益 {metrics['total_return_pct']:+.2f}% "
-            f"超额 {metrics['excess_cagr_pct']:+.2f}% 回撤 {metrics['max_drawdown_pct']:.1f}%"
+            f"  {row['name'][:26]:<28} 收益 {row['total_return_pct']:+.2f}% "
+            f"超额 {row['excess_cagr_pct']:+.2f}%"
         )
+    for row in outcome["failed"]:
+        print(f"  {row['id']} 回测失败：{row['error']}")
 
     final = top_presets.describe()
     print(f"\n更新后的预设（来源 {final['source']}）：")
