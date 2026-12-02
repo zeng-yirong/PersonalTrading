@@ -1,3 +1,39 @@
+export interface PickIntent {
+  action: '买入' | '观察' | '放弃' | '未评估'
+  priority: number
+  reason: string
+  invalid: string
+  evidence: string[]
+}
+
+export interface PickWatchItem {
+  symbol: string
+  name: string
+  industry: string
+  rank: number | null
+  close: number | null
+  intent: PickIntent
+}
+
+export interface PickAgent {
+  version: string
+  model: string
+  status: 'ok' | 'partial' | 'failed' | 'unavailable' | 'disabled'
+  reason: string
+  pool: number
+  evaluated: number
+  buy: number
+  watch: number
+  abandon: number
+  unassessed: number
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  watch_list: PickWatchItem[]
+  abandon_list: PickWatchItem[]
+  unassessed_list: PickWatchItem[]
+}
+
 export interface PickItem {
   id: number
   symbol: string
@@ -11,6 +47,7 @@ export interface PickItem {
   primary_strategy_id?: string
   invalidation: string
   risk: string
+  intent?: PickIntent
   sources: {
     strategy_id: string
     name: string
@@ -23,6 +60,7 @@ export interface PickItem {
 }
 
 export interface PickBatch {
+  degraded?: string | null
   trade_date: string
   for_date: string | null
   target_is_today?: boolean
@@ -35,6 +73,7 @@ export interface PickBatch {
   } | null
   ranking_batch_id?: number | null
   gate?: { status: string } | null
+  agent?: PickAgent | null
   picks: PickItem[]
 }
 
@@ -42,4 +81,6 @@ export interface PickHistory {
   days: PickBatch[]
 }
 
-export type PickGeneration = PickBatch | Pick<PickBatch, 'reason' | 'picks'> & { status: 'not_ready' }
+export type PickGeneration =
+  | (PickBatch & { cached?: boolean })
+  | (Pick<PickBatch, 'reason' | 'picks'> & { status: 'not_ready' })

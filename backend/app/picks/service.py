@@ -5,8 +5,10 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from math import isfinite
 
+from app.config import settings
 from app.data import fingerprint, store as panel
 from app.overall import store as overall
+from app.picks import agent as picks_agent
 from app.picks import store
 from app.screener import snapshot
 from app.screener.query import ScreenQuery
@@ -14,7 +16,7 @@ from app.strategy import stability, store as strategies
 
 CN = timezone(timedelta(hours=8))
 CLOSE = time(15)
-VERSION = "picks-v3"
+VERSION = "picks-v4"
 GROUPS = ("short", "mid", "long")
 ELIGIBLE_STATUSES = {"watch", "champion"}
 MIN_AMOUNT = 50_000_000
@@ -93,6 +95,9 @@ def candidates(conn, day, days, strategy, grade):
         result.append({
             "symbol": symbol, "name": name, "industry": industry or "未知", "close": close,
             "ts_code": ts_code,
+            # 策略实际读到的字段值也留在候选里：Agent 判「买入/观察/放弃」时引用它们，
+            # 落库后还能按同一份材料重放，不必再查快照。
+            **actuals,
             "source": {
                 "strategy_id": strategy["id"], "name": strategy["name"],
                 "horizon": strategy["horizon"], "strategy_rank": rank,
@@ -116,24 +121,45 @@ def _price_range(close):
     return float(low), float(high)
 
 
-def combine(groups):
+def _source_order(source):
+    horizon = source["horizon"]
+    return (source["strategy_rank"], GROUPS.index(horizon) if horizon in GROUPS else len(GROUPS))
+
+
+def _items(groups):
+    """Merge rows into per-symbol items, keeping every strategy that hit."""
     items = {}
     for group in groups:
         for row in group:
             item = items.setdefault(row["symbol"], {key: value for key, value in row.items()
                                                    if key != "source"})
             item.setdefault("sources", []).append(row["source"])
-    def order(source):
-        horizon = source["horizon"]
-        return (source["strategy_rank"], GROUPS.index(horizon) if horizon in GROUPS else len(GROUPS))
-
-    industry_counts, strategy_counts, picks = {}, {}, []
     for item in items.values():
-        item["sources"].sort(key=order)
-    for item in sorted(items.values(), key=lambda item: (order(item["sources"][0]), item["symbol"])):
+        item["sources"].sort(key=_source_order)
+    return items
+
+
+def _ordered(items, key=None):
+    values = list(items.values())
+    if key is None:
+        return sorted(values, key=lambda item: (_source_order(item["sources"][0]), item["symbol"]))
+    return sorted(values, key=key)
+
+
+def _fill(rows):
+    """Apply the deterministic portfolio rules to an ordered list of items.
+
+    The Agent may reorder and drop names; it does not change these caps, the
+    reference size or the entry interval.
+    """
+    total_cap = max(1, int(settings.picks_max_total))
+    per_strategy = max(1, int(settings.picks_max_per_strategy))
+    per_industry = max(1, int(settings.picks_max_per_industry))
+    industry_counts, strategy_counts, picks = {}, {}, []
+    for item in rows:
         source = item["sources"][0]
         strategy, industry = source["strategy_id"], item["industry"]
-        if strategy_counts.get(strategy, 0) >= 4 or industry_counts.get(industry, 0) >= 3:
+        if strategy_counts.get(strategy, 0) >= per_strategy or industry_counts.get(industry, 0) >= per_industry:
             continue
         strategy_counts[strategy] = strategy_counts.get(strategy, 0) + 1
         industry_counts[industry] = industry_counts.get(industry, 0) + 1
@@ -142,15 +168,97 @@ def combine(groups):
                       "entry_low": low, "entry_high": high,
                       "invalidation": source["invalidation"],
                       "risk": "仅尝试次日开盘；停牌、涨停不可买或越出入场区间则不买"})
-        if len(picks) == 10:
+        if len(picks) == total_cap:
             break
     for pick in picks:
         pick["max_position_pct"] = min(10, 100 / len(picks))
     return picks
 
 
-def generate():
-    past, target = _recommendation_window(clock())
+def combine(groups):
+    return _fill(_ordered(_items(groups)))
+
+
+def _watch_row(row, intent):
+    source = row.get("source") or {}
+    return {"symbol": row["symbol"], "name": row.get("name") or row["symbol"],
+            "industry": row.get("industry") or "未知",
+            "rank": source.get("strategy_rank"), "close": row.get("close"), "intent": intent}
+
+
+def review(pool, day, strategy):
+    """Layer ③ → ④: the Agent judges, these rules size and cap.
+
+    A degraded verdict (off, no key, call failure) falls back to the rank list so
+    the morning sheet is never empty for an infrastructure reason — but every
+    pick then carries 「未评估」 and the batch says why.
+    """
+    pool = list(pool)[: max(1, int(settings.picks_agent_pool))]
+    verdict = picks_agent.assess(pool, day=day, strategy=strategy)
+    items = verdict["items"]
+    meta = {
+        "version": verdict["version"], "model": verdict["model"], "status": verdict["status"],
+        "reason": verdict["reason"], "pool": len(pool),
+        "evaluated": sum(1 for intent in items.values() if intent["action"] != picks_agent.UNASSESSED),
+        "calls": verdict["calls"], "prompt_tokens": verdict["prompt_tokens"],
+        "completion_tokens": verdict["completion_tokens"],
+        "buy": 0, "watch": 0, "abandon": 0, "unassessed": 0,
+        "watch_list": [], "abandon_list": [], "unassessed_list": [],
+    }
+    if verdict["status"] in ("disabled", "unavailable", "failed"):
+        picks = combine([pool])
+        for pick in picks:
+            pick["intent"] = picks_agent.unassessed(verdict["reason"] or "Agent 未参与判断")
+        meta.update(buy=len(picks), unassessed=len(pool),
+                    unassessed_list=[_watch_row(row, items[row["symbol"]]) for row in pool])
+        return picks, meta
+
+    buckets = {"观察": [], "放弃": [], picks_agent.UNASSESSED: []}
+    bought = []
+    for row in pool:
+        intent = items.get(row["symbol"]) or picks_agent.unassessed("未评估")
+        if intent["action"] == "买入":
+            bought.append((intent["priority"], row))
+        else:
+            buckets.setdefault(intent["action"], []).append(_watch_row(row, intent))
+    merged = _items([[row for _, row in bought]])
+    intent_of = {row["symbol"]: items[row["symbol"]] for _, row in bought}
+    ordered = _ordered(merged, key=lambda item: (intent_of[item["symbol"]]["priority"],
+                                                 _source_order(item["sources"][0]), item["symbol"]))
+    picks = _fill(ordered)
+    chosen = {pick["symbol"] for pick in picks}
+    for pick in picks:
+        pick["intent"] = intent_of[pick["symbol"]]
+    # 被策略/行业配额挡在清单外的「买入」也留在观察里，说明原因，不悄悄丢掉。
+    for row in pool:
+        intent = items.get(row["symbol"]) or {}
+        if intent.get("action") == "买入" and row["symbol"] not in chosen:
+            buckets["观察"].append(_watch_row(row, {**intent, "reason": intent["reason"] + "（配额已满，未进入清单）"}))
+    meta.update(buy=len(picks), watch=len(buckets["观察"]), abandon=len(buckets["放弃"]),
+                unassessed=len(buckets[picks_agent.UNASSESSED]),
+                watch_list=buckets["观察"], abandon_list=buckets["放弃"],
+                unassessed_list=buckets[picks_agent.UNASSESSED])
+    if not picks:
+        if meta["unassessed"] == len(pool):
+            meta["reason"] = meta["reason"] or "模型没有给出可用的逐股判断，清单为空"
+        elif not bought:
+            meta["reason"] = meta["reason"] or "Agent 放弃全部候选"
+        else:
+            meta["reason"] = meta["reason"] or "买入意向均被策略/行业配额挡下"
+    return picks, meta
+
+
+def generate(force: bool = False):
+    """生成（或复用）当天的清单。
+
+    ``force=False`` 时，同一信号日、同一策略、同一份面板数据、同一规则版本
+    直接返回已存的清单，不再问模型——刷新页面、重复点按钮都不该花钱。
+    """
+    try:
+        past, target = _recommendation_window(clock())
+    except Exception as exc:  # noqa: BLE001 - 面板被占用时不写库，只回报
+        LOG.warning("今日推荐生成读取面板失败：%s", exc)
+        return {"status": "not_ready", "reason": PANEL_DOWN, "picks": []}
     if not past:
         return {"status": "not_ready", "reason": "缺少已收盘交易日日历，无法确定信号日", "picks": []}
     day = past[-1]
@@ -160,14 +268,14 @@ def generate():
     if panel_day is None or panel_day < day:
         return store.save(day, target, "not_ready", f"信号日 {day} 的收盘数据尚未就绪", version=VERSION)
     try:
-        return _build_batch(day, target, past)
+        return _build_batch(day, target, past, force=force)
     except Exception as exc:
         LOG.exception("今日推荐生成失败：%s", day)
         return store.save(day, target, "not_ready", f"生成失败（{type(exc).__name__}），可重试",
                           version=VERSION)
 
 
-def _build_batch(day, target, past):
+def _build_batch(day, target, past, force: bool = False):
     identity = fingerprint.current(through=day)
     if identity["as_of"] != day.isoformat():
         return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
@@ -186,15 +294,32 @@ def _build_batch(day, target, past):
     selected, reason = qualified(stability.latest(through=day), day, strategies.list_strategies())
     picks = []
     selection = None
+    agent_meta = None
+    retry = False
     if selected:
         strategy, grade = selected[0]
         selection = {"strategy_id": strategy["id"], "name": strategy["name"], "horizon": strategy["horizon"],
                      "definition": stability.definition(strategy), "grade": grade}
         existing = store.get(day)
-        if (existing and existing["status"] == "generated" and existing["picks"]
-                and existing["rule_version"] == VERSION
-                and (existing["fingerprint"] or {}).get("selection") == selection):
-            return existing
+        prior_agent = (existing or {}).get("agent") or {}
+        prior = (existing or {}).get("fingerprint") or {}
+        prior_selection = prior.get("selection") or {}
+        # 缓存键只看「同一信号日 / 同一策略 / 同一份面板数据 / 同一规则版本」。
+        # 以前比整个 selection（含中位收益等会随每次重建变化的成绩），导致只要重跑
+        # 一次稳定性批次，当天清单就会被判定"变了"而重新问模型。
+        cacheable = (
+            bool(existing) and existing["status"] == "generated" and bool(existing["picks"])
+            and existing["rule_version"] == VERSION
+            and prior_selection.get("strategy_id") == strategy["id"]
+            and prior.get("as_of") == identity.get("as_of")
+            and prior.get("digest") == identity.get("digest")
+            and prior_agent.get("status") in ("ok", "disabled")
+        )
+        if cacheable and not force:
+            return dict(existing, cached=True)
+        # 上一次是「没拿到判断」（没 key、调用失败、部分失败）时允许重试，
+        # 否则当天就再也不会有机会问模型。
+        retry = bool(existing) and prior_agent.get("status") not in (None, "ok", "disabled")
         if len(past) < 60:
             return store.save(day, target, "not_ready", "交易日历不足 60 日", version=VERSION)
         # A snapshot cached earlier on the same day may predate the completed sync.
@@ -204,18 +329,37 @@ def _build_batch(day, target, past):
             panel_day = conn.execute("SELECT MAX(trade_date) FROM daily WHERE trade_date <= ?", [day]).fetchone()[0]
             if snap_day != day or panel_day != day:
                 return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
-            picks = combine([candidates(conn, day, past, strategy, grade)])
-        reason = "" if picks else f"榜首策略「{strategy['name']}」没有命中可推荐标的，不用其他策略补位"
+            pool = candidates(conn, day, past, strategy, grade)
+        if pool:
+            picks, agent_meta = review(pool, day, strategy)
+        if not picks:
+            reason = (agent_meta or {}).get("reason") or (
+                f"榜首策略「{strategy['name']}」没有命中可推荐标的，不用其他策略补位")
     identity["selection"] = selection
-    return store.save(day, target, "generated", reason, version=VERSION,
-                      fingerprint=identity, gate=gate, picks=picks, refresh_selection=True)
+    saved = store.save(day, target, "generated", reason, version=VERSION,
+                       fingerprint=identity, gate=gate, picks=picks, agent=agent_meta,
+                       refresh_selection=True, force=force or retry)
+    return dict(saved, cached=False)
+
+
+PANEL_DOWN = "市场数据库被其他进程占用（可能正在同步），先显示最近一次保存的清单"
 
 
 def current(day=None):
     if day:
         return store.get(day)
     now = clock()
-    past, target = _recommendation_window(now)
+    try:
+        past, target = _recommendation_window(now)
+    except Exception as exc:  # noqa: BLE001 - 面板被占用时不该让整页报错
+        LOG.warning("今日推荐读取面板失败，回退到最近一次清单：%s", exc)
+        latest = store.get(None)
+        if latest is None:
+            return {"trade_date": None, "status": "not_generated",
+                    "reason": PANEL_DOWN, "picks": [], "degraded": PANEL_DOWN}
+        for_date = latest.get("for_date")
+        return {**latest, "target_is_today": for_date == now.date().isoformat(),
+                "degraded": PANEL_DOWN}
     if not past:
         return None
     latest = past[-1]
@@ -227,7 +371,13 @@ def current(day=None):
 
 
 def history():
-    past, _ = _recommendation_window(clock())
+    try:
+        past, _ = _recommendation_window(clock())
+    except Exception as exc:  # noqa: BLE001 - 面板被占用时用库里已有的批次撑住页面
+        LOG.warning("今日推荐历史读取面板失败，回退到最近批次：%s", exc)
+        rows = store.recent(6)
+        return {"days": [{**row, "target_is_today": False} for row in rows],
+                "degraded": PANEL_DOWN}
     window = past[-6:]
     # The latest closed signal day belongs to the current card, even before generation.
     recent = list(zip(window, window[1:]))

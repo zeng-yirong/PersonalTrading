@@ -1,4 +1,4 @@
-﻿"""SQLite persistence layer.
+"""SQLite persistence layer.
 
 The project deliberately uses the standard library ``sqlite3`` module so a
 local install has no database server dependency.
@@ -293,6 +293,7 @@ CREATE TABLE IF NOT EXISTS pick_batches (
     ranking_batch_id INTEGER,
     rule_version TEXT NOT NULL,
     gate_json TEXT,
+    agent_json TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS daily_picks (
@@ -658,15 +659,6 @@ def connection():
         conn.close()
 
 
-def enforce_backtest_history_limit(conn) -> None:
-    """Keep the five latest manual backtests, including on existing installations."""
-    prune = ("DELETE FROM backtest_runs WHERE id < "
-             "(SELECT id FROM backtest_runs ORDER BY id DESC LIMIT 1 OFFSET 4)")
-    conn.execute("CREATE TRIGGER IF NOT EXISTS keep_five_backtests AFTER INSERT ON backtest_runs "
-                 f"BEGIN {prune}; END")
-    conn.execute(prune)
-
-
 def remove_strategy_templates(conn: sqlite3.Connection) -> int:
     """Remove legacy example rows without touching upgraded strategies or history."""
     return conn.execute("DELETE FROM strategies WHERE status = 'template'").rowcount
@@ -676,7 +668,6 @@ def init_db() -> None:
     with connection() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
-        enforce_backtest_history_limit(conn)
         remove_strategy_templates(conn)
 
 
@@ -713,6 +704,7 @@ def _migrate(conn) -> None:
         ("watchlist", "added_close", "REAL"),
         ("watchlist", "added_adj", "REAL"),
         ("watchlist", "added_source", "TEXT"),
+        ("pick_batches", "agent_json", "TEXT"),
     )
     for table, column, kind in migrations:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}

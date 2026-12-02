@@ -1,12 +1,15 @@
+import json
 from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.agents.llm import Usage
 from app.config import settings
 from app.data import store as panel
 from app.db import connection, init_db
+from app.picks import agent as picks_agent
 from app.picks import service, store
 from app.routers.picks import router
 from app.screener import snapshot
@@ -64,23 +67,36 @@ def _save_cohort(day, grades):
                    (day.isoformat(), DEFAULT_MARKET_BUDGET, day.isoformat(), json.dumps(grades)))
 
 
-def test_combine_keeps_all_sources_and_enforces_caps():
+def test_combine_keeps_all_sources_and_enforces_caps(monkeypatch):
     def row(symbol, horizon, rank, industry):
         return {"symbol": symbol, "industry": industry, "close": 10,
                 "source": {"strategy_id": horizon, "horizon": horizon,
                            "strategy_rank": rank, "invalidation": "测试"}}
     short = [row(f"A{index}", "short", index, "A" if index < 5 else "B") for index in range(1, 7)]
     mid = [row("A1", "mid", 1, "A")] + [row(f"B{index}", "mid", index, "C") for index in range(2, 6)]
+
+    # 上限来自配置：收紧后结果是确定的，放宽后同一批输入能出更多票
+    monkeypatch.setattr(settings, "picks_max_total", 10)
+    monkeypatch.setattr(settings, "picks_max_per_strategy", 4)
+    monkeypatch.setattr(settings, "picks_max_per_industry", 3)
     result = service.combine([short, mid])
     assert [item["symbol"] for item in result] == ["A1", "A2", "B2", "A3", "B3", "B4", "A5"]
     assert [item["strategy_id"] for item in result[0]["sources"]] == ["short", "mid"]
     assert service.combine([mid, short]) == result
+
+    monkeypatch.setattr(settings, "picks_max_total", 12)
+    monkeypatch.setattr(settings, "picks_max_per_strategy", 8)
+    monkeypatch.setattr(settings, "picks_max_per_industry", 4)
+    wider = service.combine([short, mid])
+    assert len(wider) > len(result)
 
 
 @pytest.fixture
 def scenario(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "app.db"))
     monkeypatch.setattr(settings, "market_db_path", str(tmp_path / "panel.duckdb"))
+    # 默认关掉逐股 Agent：既有用例断言的是按名次出的清单，不能依赖真实模型。
+    monkeypatch.setattr(settings, "picks_agent_enabled", False)
     init_db()
     panel.init_schema()
     days = [date(2026, 2, 2) + timedelta(days=n) for n in range(122)]
@@ -122,7 +138,7 @@ def test_picks_generation_and_five_day_history(scenario, monkeypatch):
     assert [pick["symbol"] for pick in first["picks"]] == ["000001", "000002"]
     assert first["picks"][0]["sources"][0]["matches"][0]["observed"] == 10
     strategy["invalidation"] = "更改后的失效条件"
-    assert client.post("/api/picks/generate").json() == first
+    assert _payload(client.post("/api/picks/generate").json()) == _payload(first)
     recent = client.get("/api/picks/history").json()
     previous_days = days[days.index(signal) - 5:days.index(signal)]
     assert [batch["trade_date"] for batch in recent["days"]] == [
@@ -168,7 +184,7 @@ def test_generate_before_close_uses_previous_session_for_today(scenario, monkeyp
     assert result["for_date"] == entry.isoformat()
     assert result["fingerprint"]["as_of"] == signal.isoformat()
     assert result["fingerprint"]["bars"] == bars
-    assert client.get("/api/picks").json() == {**result, "target_is_today": True}
+    assert _payload(client.get("/api/picks").json()) == _payload({**result, "target_is_today": True})
     history = client.get("/api/picks/history").json()["days"]
     assert len(history) == 5
     assert all(batch["trade_date"] < result["trade_date"] for batch in history)
@@ -186,6 +202,32 @@ def test_holiday_uses_next_actual_session(scenario, monkeypatch):
     assert client.get("/api/picks").json()["target_is_today"] is False
 
 
+def test_generate_cache_survives_a_recomputed_grade(scenario, monkeypatch):
+    """同一天、同一策略、同一份数据 → 第二次直接命中缓存。
+
+    以前缓存键比的是整个 grade（含中位收益），只要重跑一次稳定性批次，
+    当天清单就会被判"变了"重新问模型——刷新一样花钱。
+    """
+    client, signal, entry, _, days, _, _ = scenario
+    first = client.post("/api/picks/generate").json()
+    original = service.qualified
+
+    def rebuilt(cohort, day, library):
+        selected, reason = original(cohort, day, library)
+        return ([(selected[0][0], {**selected[0][1], "median_return_pct": 999.0})], reason
+                if selected else (selected, reason))
+
+    monkeypatch.setattr(service, "qualified", rebuilt)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("命中缓存后不该再调用模型")
+
+    monkeypatch.setattr(service, "review", forbidden)
+    second = client.post("/api/picks/generate").json()
+    assert second["cached"] is True
+    assert [pick["symbol"] for pick in second["picks"]] == [pick["symbol"] for pick in first["picks"]]
+
+
 def test_at_close_uses_today_without_relabeling_previous_batch(scenario, monkeypatch):
     client, signal, entry, _, days, _, _ = scenario
     previous = client.post("/api/picks/generate").json()
@@ -195,8 +237,30 @@ def test_at_close_uses_today_without_relabeling_previous_batch(scenario, monkeyp
     assert result["trade_date"] == entry.isoformat()
     assert result["for_date"] == days[days.index(entry) + 1].isoformat()
     assert "收盘数据尚未就绪" in result["reason"]
-    assert client.get(f"/api/picks?date={signal}").json() == previous
-    assert client.get("/api/picks/history").json()["days"][0] == previous
+    assert _payload(client.get(f"/api/picks?date={signal}").json()) == _payload(previous)
+    assert _payload(client.get("/api/picks/history").json()["days"][0]) == _payload(previous)
+
+
+def test_panel_lock_falls_back_to_the_saved_batch(scenario, monkeypatch):
+    """面板被别的进程占用时，清单页应显示上一次保存的清单，而不是整块报错。"""
+    client, signal, entry, _, days, _, _ = scenario
+    first = client.post("/api/picks/generate").json()
+    assert first["picks"]
+
+    def locked(*_args, **_kwargs):
+        raise RuntimeError("StoreError: 市场数据库被其他进程占用")
+
+    monkeypatch.setattr(panel, "get_trade_days", locked)
+    payload = client.get("/api/picks").json()
+    assert payload["trade_date"] == first["trade_date"]
+    assert [pick["symbol"] for pick in payload["picks"]] == [pick["symbol"] for pick in first["picks"]]
+    assert "市场数据库" in (payload.get("degraded") or "")
+
+    history = client.get("/api/picks/history").json()
+    assert history["days"] and history["days"][0]["trade_date"] == first["trade_date"]
+
+    blocked = client.post("/api/picks/generate").json()
+    assert blocked["status"] == "not_ready" and "市场数据库" in blocked["reason"]
 
 
 def test_missing_target_calendar_reports_why(scenario, monkeypatch):
@@ -253,6 +317,219 @@ def test_failed_generation_keeps_retryable_evidence(scenario, monkeypatch):
     result = client.post("/api/picks/generate").json()
     assert result["status"] == "not_ready"
     assert "RuntimeError" in result["reason"]
-    assert client.get(f"/api/picks?date={signal}").json() == result
+    assert _payload(client.get(f"/api/picks?date={signal}").json()) == _payload(result)
     monkeypatch.setattr(snapshot, "build", lambda _: {})
     assert len(client.post("/api/picks/generate").json()["picks"]) == 2
+
+
+# ------------------------------------------------------- Agent 层（③ → ④）
+def _payload(value):
+    """比对时忽略 `cached`：它是本次响应「是否命中缓存」的标记，不属于批次内容。"""
+    return {key: item for key, item in value.items() if key != "cached"}
+
+
+def _row(symbol, rank, industry="测试行业", close=10.0, **fields):
+    return {"symbol": symbol, "name": symbol, "industry": industry, "close": close,
+            "ts_code": f"{symbol}.SZ",
+            "source": {"strategy_id": "s1", "name": "策略", "horizon": "long",
+                       "strategy_rank": rank, "invalidation": "跌破参考区间", "matches": []},
+            **fields}
+
+
+class FakeChat:
+    """Stands in for ChatClient; every test configures ``reply`` itself."""
+
+    reply = None
+    fail = False
+    ready = True
+    calls = 0
+    model = "fake-model"
+
+    def __init__(self, *args, **kwargs):
+        self.usage = Usage()
+
+    def available(self):
+        return (True, "") if FakeChat.ready else (False, "未配置 PERSONALTRADING_DEEPSEEK_API_KEY")
+
+    async def complete_json(self, system, user, **kwargs):
+        FakeChat.calls += 1
+        self.usage.add(120, 60)
+        if FakeChat.fail:
+            raise RuntimeError("boom")
+        return FakeChat.reply(json.loads(user))
+
+
+@pytest.fixture
+def fake_chat(monkeypatch):
+    FakeChat.calls = 0
+    FakeChat.fail = False
+    FakeChat.ready = True
+    FakeChat.reply = lambda payload: {"items": []}
+    monkeypatch.setattr(picks_agent, "ChatClient", FakeChat)
+    monkeypatch.setattr(settings, "picks_agent_enabled", True)
+    yield FakeChat
+    FakeChat.reply = None
+
+
+def _items_of(rows, actions):
+    """Build a model reply: ``actions`` maps symbol → (action, priority)."""
+    return {"items": [
+        {"symbol": row["symbol"], "action": actions[row["symbol"]][0],
+         "priority": actions[row["symbol"]][1], "reason": f"{row['symbol']} 的依据",
+         "evidence": ["close"], "invalid": "收盘跌破 5 元"}
+        for row in rows if row["symbol"] in actions
+    ]}
+
+
+def test_review_orders_by_priority_and_buckets_the_rest(fake_chat):
+    rows = [_row(f"00000{n}", n) for n in range(1, 6)]
+    fake_chat.reply = lambda payload: _items_of(rows, {
+        "000005": ("买入", 1), "000001": ("买入", 3), "000002": ("观察", 2),
+        "000003": ("放弃", 4),
+    })
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    assert [pick["symbol"] for pick in picks] == ["000005", "000001"]
+    assert [pick["rank"] for pick in picks] == [1, 2]
+    assert picks[0]["intent"]["action"] == "买入"
+    assert [item["symbol"] for item in meta["watch_list"]] == ["000002"]
+    assert [item["symbol"] for item in meta["abandon_list"]] == ["000003"]
+    assert [item["symbol"] for item in meta["unassessed_list"]] == ["000004"]
+    assert (meta["buy"], meta["watch"], meta["abandon"], meta["unassessed"]) == (2, 1, 1, 1)
+    assert meta["evaluated"] == 4 and meta["calls"] == 1
+
+
+def test_review_drops_items_whose_evidence_is_not_in_the_material(fake_chat):
+    rows = [_row("000001", 1), _row("000002", 2)]
+    def reply(_payload):
+        good = {"symbol": "000002", "action": "买入", "priority": 2, "reason": "证据在",
+                "evidence": ["close"], "invalid": "跌破 5 元"}
+        bad = {"symbol": "000001", "action": "买入", "priority": 1, "reason": "证据不在",
+               "evidence": ["毛利率"], "invalid": "跌破 5 元"}
+        return {"items": [bad, good]}
+    fake_chat.reply = reply
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    assert [pick["symbol"] for pick in picks] == ["000002"]
+    assert [item["symbol"] for item in meta["unassessed_list"]] == ["000001"]
+    assert "未通过校验" in meta["unassessed_list"][0]["intent"]["reason"]
+    assert meta["status"] == "partial"  # 被校验挡下的个股不算整批失败
+
+
+def test_review_without_a_usable_model_falls_back_to_the_rank_list(fake_chat):
+    rows = [_row("000001", 1), _row("000002", 2)]
+    fake_chat.ready = False
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    assert [pick["symbol"] for pick in picks] == ["000001", "000002"]
+    assert meta["status"] == "unavailable" and meta["buy"] == 2
+    assert all(pick["intent"]["action"] == "未评估" for pick in picks)
+    assert "DEEPSEEK_API_KEY" in picks[0]["intent"]["reason"]
+
+
+def test_review_failed_calls_keep_a_labelled_rank_list(fake_chat):
+    rows = [_row("000001", 1), _row("000002", 2)]
+    fake_chat.fail = True
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    assert meta["status"] == "failed" and len(picks) == 2
+    assert "模型调用或输出失败" in picks[0]["intent"]["reason"]
+    assert fake_chat.calls == 1
+
+
+def test_review_all_abandon_is_an_empty_list_with_a_reason(fake_chat):
+    rows = [_row("000001", 1), _row("000002", 2)]
+    fake_chat.reply = lambda payload: _items_of(rows, {
+        "000001": ("放弃", 1), "000002": ("放弃", 2)})
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    assert picks == []
+    assert meta["reason"] == "Agent 放弃全部候选"
+    assert len(meta["abandon_list"]) == 2
+
+
+def test_review_explains_buys_blocked_by_the_industry_cap(fake_chat):
+    rows = [_row(f"00000{n}", n, industry="同一行业") for n in range(1, 6)]
+    fake_chat.reply = lambda payload: _items_of(rows, {
+        row["symbol"]: ("买入", index) for index, row in enumerate(rows, 1)})
+    picks, meta = service.review(rows, date(2026, 4, 30), {"name": "策略", "horizon": "long"})
+    cap = settings.picks_max_per_industry
+    assert len(picks) == cap  # 同一行业最多 cap 只
+    blocked = [item for item in meta["watch_list"] if "配额已满" in item["intent"]["reason"]]
+    assert len(blocked) == len(rows) - cap
+
+
+def test_evidence_accepts_a_dotted_path_but_not_identity_fields():
+    row = _row("000001", 1, pe_ttm=4.2)
+    assert picks_agent._has_evidence(row, "close")
+    assert picks_agent._has_evidence(row, "pe_ttm")
+    assert not picks_agent._has_evidence(row, "source.invalidation")  # 策略元数据不算证据
+    assert not picks_agent._has_evidence(row, "symbol")
+    assert not picks_agent._has_evidence(row, "source.name")
+    assert not picks_agent._has_evidence(row, "absent")
+    assert not picks_agent._has_evidence(row, "")
+
+
+def test_evidence_accepts_the_materialised_aliases():
+    """材料里 rank/strategy/matches 是顶层字段，校验必须认得这些别名。
+
+    2026-12-02 重跑时 24 只候选里有 16 只被判「缺少有效逐股判断」，就是模型照着
+    材料引用 `matches.0.field` / `rank`，而校验只认 row 的 source.* 结构。
+    """
+    row = _row("000001", 1)
+    assert picks_agent._has_evidence(row, "rank") is False   # 身份字段，不算证据
+    assert picks_agent._has_evidence(row, "strategy")
+    assert picks_agent._has_evidence(row, "horizon")
+    assert picks_agent._has_evidence(row, "invalidation")
+    assert picks_agent._has_evidence(row, "matches") is False  # 空列表不算证据
+    row["source"]["matches"] = [{"field": "pe_ttm", "op": "<=", "value": 10, "observed": 8.0}]
+    assert picks_agent._has_evidence(row, "matches.0.observed")
+    assert picks_agent._has_evidence(row, "matches.0.field")
+
+
+def test_agent_materials_flatten_the_strategy_fields():
+    row = _row("000001", 1, pe_ttm=4.2, pb=0.8)
+    material = picks_agent.materials([row])[0]
+    assert material["pe_ttm"] == 4.2 and material["pb"] == 0.8
+    assert "source" not in material and "values" not in material
+    assert material["rank"] == 1 and material["strategy"] == "策略"
+
+
+def test_agent_replay_is_deterministic_and_rejects_tampered_items():
+    rows = [_row("000001", 1), _row("000002", 2)]
+    items = {"000001": {"action": "买入", "priority": 1, "reason": "r", "evidence": ["close"],
+                        "invalid": "x"},
+             "000002": {"action": "买入", "priority": 1, "reason": "r", "evidence": ["nope"],
+                        "invalid": "x"}}
+    first = picks_agent.replay(rows, items)
+    assert first == picks_agent.replay(rows, items)
+    assert first["000001"]["action"] == "买入"
+    assert first["000002"]["action"] == "未评估"
+
+
+def test_picks_api_judges_with_agent_and_does_not_ask_twice(scenario, fake_chat, monkeypatch):
+    client, *_ = scenario
+    monkeypatch.setattr(settings, "picks_agent_enabled", True)
+    fake_chat.reply = lambda payload: {"items": [
+        {"symbol": item["symbol"], "action": "放弃" if item["symbol"] == "000001" else "买入",
+         "priority": 1, "reason": "测试依据", "evidence": ["close"], "invalid": "跌破 5 元"}
+        for item in payload["candidates"]]}
+    result = client.post("/api/picks/generate").json()
+    assert [pick["symbol"] for pick in result["picks"]] == ["000002"]
+    assert result["picks"][0]["intent"]["action"] == "买入"
+    assert result["agent"]["status"] == "ok" and result["agent"]["model"]
+    assert [item["symbol"] for item in result["agent"]["abandon_list"]] == ["000001"]
+    calls = fake_chat.calls
+    assert _payload(client.post("/api/picks/generate").json()) == _payload(result)
+    assert fake_chat.calls == calls  # 已生成的非空清单直接复用，不再问模型
+
+
+def test_retry_after_a_failed_judgement_asks_the_model_again(scenario, fake_chat, monkeypatch):
+    client, signal, *_ = scenario
+    monkeypatch.setattr(settings, "picks_agent_enabled", True)
+    fake_chat.fail = True
+    degraded = client.post("/api/picks/generate").json()
+    assert degraded["agent"]["status"] == "failed"
+    assert degraded["picks"][0]["intent"]["action"] == "未评估"
+    fake_chat.fail = False
+    fake_chat.reply = lambda payload: _items_of(payload["candidates"], {
+        "000001": ("买入", 1), "000002": ("观察", 2)})
+    fixed = client.post("/api/picks/generate").json()
+    assert fixed["agent"]["status"] == "ok"
+    assert [pick["symbol"] for pick in fixed["picks"]] == ["000001"]
+    assert fake_chat.calls == 2

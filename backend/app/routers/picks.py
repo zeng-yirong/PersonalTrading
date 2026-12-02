@@ -16,8 +16,8 @@ async def current(date_: date | None = Query(None, alias="date")):
 
 
 @router.post("/generate")
-async def generate():
-    return await run_in_threadpool(service.generate)
+async def generate(force: bool = Query(False, description="忽略当天缓存，强制重新生成")):
+    return await run_in_threadpool(service.generate, force)
 
 
 @router.get("/history")

@@ -76,7 +76,7 @@ const BASE = '/api'
 export const picksApi = {
   current: () => request<PickBatch | null>('/picks'),
   history: () => request<PickHistory>('/picks/history'),
-  generate: () => request<PickGeneration>('/picks/generate', { method: 'POST' }),
+  generate: (force = false) => request<PickGeneration>(`/picks/generate?force=${force}`, { method: 'POST' }),
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onActivated, ref } from 'vue'
 import { api, picksApi } from '../api'
-import type { PickBatch, PickHistory, PickItem } from '../picks'
+import type { PickAgent, PickBatch, PickHistory, PickItem, PickIntent } from '../picks'
 import type { ScreenField } from '../types'
 
 const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
@@ -15,7 +15,6 @@ const historyError = ref('')
 const hasLoaded = ref(false)
 const groupLabels = { short: '短线', mid: '中线', long: '长线' }
 const fields = ref<Record<string, ScreenField>>({})
-const gates: Record<string, string> = { open: '开放', selective: '选择性开放', closed: '关闭' }
 
 function primarySource(pick: PickItem) {
   return pick.sources.find(source => source.strategy_id === pick.primary_strategy_id) ?? pick.sources[0]
@@ -50,6 +49,16 @@ async function loadFields() {
 function pct(value?: number | null, suffix = '%') {
   return value == null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}${suffix}`
 }
+function agentJudged(agent?: PickAgent | null) {
+  return agent?.status === 'ok' || agent?.status === 'partial'
+}
+function intentTone(intent?: PickIntent) {
+  if (!intent) return 'unknown'
+  if (intent.action === '买入') return 'buy'
+  if (intent.action === '观察') return 'watch'
+  if (intent.action === '放弃') return 'abandon'
+  return 'unknown'
+}
 function batchLabel(batch: PickBatch) {
   if (batch.status === 'not_ready') return '数据未就绪'
   if (batch.status === 'not_generated') return '未生成'
@@ -58,18 +67,20 @@ function batchLabel(batch: PickBatch) {
 function errorMessage(exc: unknown) {
   return exc instanceof Error ? exc.message : String(exc)
 }
-async function sync(action: 'load' | 'generate' = 'load') {
+async function sync(action: 'load' | 'generate' | 'force' = 'load') {
   if (pending.value) return
-  pending.value = action
+  pending.value = action === 'load' ? 'load' : 'generate'
   generationError.value = ''
   currentError.value = ''
   historyError.value = ''
   notice.value = ''
   try {
-    if (action === 'generate') {
+    if (action !== 'load') {
       try {
-        const result = await picksApi.generate()
-        notice.value = result.status === 'not_ready' ? result.reason : ''
+        const result = await picksApi.generate(action === 'force')
+        if (result.status === 'not_ready') notice.value = result.reason
+        else if (result.cached) notice.value = '当天清单已存在，直接复用（没有重新生成）'
+        else notice.value = `已生成 ${result.picks?.length ?? 0} 只`
       } catch (exc) {
         generationError.value = errorMessage(exc)
       }
@@ -91,7 +102,7 @@ onActivated(() => { void sync(); void loadFields() })
     <header class="picks-header">
       <div>
         <h2>今日推荐</h2>
-        <p>观察和正式策略均可参加，按近一年收益中位数取第一名，未评分策略排在后面。手动生成，不自动下单。</p>
+        <p>观察和正式策略均可参加，按近一年收益中位数取第一名；再由 Agent 对该策略选出的候选逐股判断买入、观察或放弃，仓位与配额仍由固定规则决定。手动生成，不自动下单。</p>
       </div>
     </header>
 
@@ -100,20 +111,27 @@ onActivated(() => { void sync(); void loadFields() })
         <div>
           <h3>{{ current?.target_is_today ? '今日早盘' : '下一交易日早盘' }} <span v-if="current" class="target-date">{{ current.for_date ?? '目标日期待确认' }}</span></h3>
           <p v-if="current" class="muted">信号日 {{ current.trade_date }}（收盘数据） · <span class="batch-status">{{ batchLabel(current) }}</span></p>
-          <p v-if="current?.fingerprint?.selection" class="muted">
-            选股策略：{{ current.fingerprint.selection.name }}
-            <template v-if="current.fingerprint.selection.grade.end">
-              · 近一年收益中位数 {{ pct(current.fingerprint.selection.grade.median_return_pct) }}
-              · 成绩截至 {{ current.fingerprint.selection.grade.end }}
+          <p v-if="current?.agent" class="agent-summary">
+            <b>Agent 逐股判断：</b>
+            <template v-if="agentJudged(current.agent)">
+              {{ current.agent.pool }} 只候选 → 买入 {{ current.agent.buy }} · 观察 {{ current.agent.watch }} · 放弃 {{ current.agent.abandon }}<template v-if="current.agent.unassessed"> · 未评估 {{ current.agent.unassessed }}</template>
+              <span class="muted">（{{ current.agent.model || '模型未记录' }}）</span>
             </template>
-            <template v-else> · 暂无可用的稳定性成绩</template>
+            <template v-else>
+              <span class="warn">本次没有可用的逐股判断（{{ current.agent.reason || '原因未记录' }}）</span>
+              ，清单按名次保留，每只标为「未评估」。
+            </template>
           </p>
-          <p v-if="current?.target_is_today" class="muted">基于上一交易日收盘数据，不使用今日盘中数据。若已开盘，请勿将清单视为盘中入场信号。</p>
         </div>
-        <button class="btn" :disabled="pending !== null" @click="sync('generate')">
-          {{ pending === 'generate' ? '正在生成清单…' : '生成推荐清单' }}
-        </button>
+        <div class="batch-actions">
+          <button class="btn" :disabled="pending !== null" @click="sync('generate')">
+            {{ pending === 'generate' ? '正在生成清单…' : (current?.picks.length ? '复用当天清单' : '生成推荐清单') }}
+          </button>
+          <button v-if="current?.picks.length" class="btn ghost" :disabled="pending !== null"
+                  title="忽略当天缓存，重新调用模型" @click="sync('force')">强制重算</button>
+        </div>
       </div>
+      <p v-if="current?.degraded" role="status" class="picks-degraded">{{ current.degraded }}</p>
       <p v-if="pending === 'load'" role="status" class="muted">正在加载推荐清单…</p>
       <p v-if="generationError" role="alert" class="picks-error">清单生成请求失败：{{ generationError }}</p>
       <p v-if="notice && notice !== current?.reason" role="status">{{ notice }}</p>
@@ -122,14 +140,6 @@ onActivated(() => { void sync(); void loadFields() })
       </p>
       <p v-else-if="hasLoaded && !current" class="muted">暂无推荐数据。</p>
       <p v-if="current && !current.picks.length && current.reason" class="muted">{{ current.reason }}</p>
-      <details v-if="current && (current.ranking_batch_id != null || current.fingerprint || current.gate)" class="batch-meta">
-        <summary>数据与策略来源</summary>
-        <ul class="evidence">
-          <li v-if="current.ranking_batch_id != null">排名批次 #{{ current.ranking_batch_id }}</li>
-          <li v-if="current.fingerprint">面板 {{ current.fingerprint.as_of }} / {{ current.fingerprint.digest }}</li>
-          <li v-if="current.gate">大盘闸门：{{ gates[current.gate.status] ?? current.gate.status }}（仅参考）</li>
-        </ul>
-      </details>
       <div v-if="current?.picks.length" class="stock-list">
         <article v-for="pick in current.picks" :key="pick.id" class="stock-card">
           <div class="stock-header">
@@ -137,6 +147,15 @@ onActivated(() => { void sync(); void loadFields() })
             <span class="mode">{{ operationMode(pick) }}</span>
             <span v-if="pick.industry" class="muted">{{ pick.industry }}</span>
           </div>
+          <p v-if="pick.intent" class="agent-intent" :class="intentTone(pick.intent)">
+            <span class="intent-badge">{{ pick.intent.action }}</span>
+            <template v-if="pick.intent.action !== '未评估'">
+              优先级 {{ pick.intent.priority }} · {{ pick.intent.reason }}
+              <span v-if="pick.intent.evidence.length" class="muted">（引用 {{ pick.intent.evidence.join('、') }}）</span>
+              <span v-if="pick.intent.invalid" class="muted"> · 失效条件：{{ pick.intent.invalid }}</span>
+            </template>
+            <template v-else>{{ pick.intent.reason }}</template>
+          </p>
           <p>
             <b>推荐理由：</b>
             <template v-if="primarySource(pick)">
@@ -185,6 +204,17 @@ onActivated(() => { void sync(); void loadFields() })
           </div>
         </article>
       </div>
+      <footer v-if="current" class="picks-footnote">
+        <p v-if="current.fingerprint?.selection" class="muted">
+          选股策略：{{ current.fingerprint.selection.name }}
+          <template v-if="current.fingerprint.selection.grade.end">
+            · 近一年收益中位数 {{ pct(current.fingerprint.selection.grade.median_return_pct) }}
+            · 成绩截至 {{ current.fingerprint.selection.grade.end }}
+          </template>
+          <template v-else> · 暂无可用的稳定性成绩</template>
+        </p>
+        <p v-if="current.target_is_today" class="muted">基于上一交易日收盘数据，不使用今日盘中数据。若已开盘，请勿将清单视为盘中入场信号。</p>
+      </footer>
     </section>
 
     <section class="picks-card">
@@ -203,6 +233,7 @@ onActivated(() => { void sync(); void loadFields() })
         <div v-for="pick in day.picks" :key="pick.id" class="history-row">
           <button class="btn ghost" @click="emit('select', pick.symbol)">{{ pick.name }} {{ pick.symbol }}</button>
           <span class="mode">{{ operationMode(pick) }}</span>
+          <span v-if="pick.intent" class="intent-badge" :class="intentTone(pick.intent)">{{ pick.intent.action }}</span>
           <span>主策略：{{ primarySource(pick)?.name ?? '未记录' }}</span>
           <span>入场区间 {{ entryRange(pick) }}</span>
         </div>
@@ -215,13 +246,13 @@ onActivated(() => { void sync(); void loadFields() })
 .picks-panel { display: grid; gap: 1rem; padding: 1rem; }
 .batch-header, .stock-header, .history-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .85rem; }
 .batch-header { justify-content: space-between; align-items: start; }
+.batch-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 .picks-header h2, .picks-card h3 { margin: 0 0 .4rem; }
 .picks-header p, .picks-card p { margin: .4rem 0; }
 .picks-header p, .muted { color: var(--muted); }
 .picks-card, .stock-card { min-width: 0; padding: 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
 .target-date { display: inline-block; margin-inline-start: .35rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 .batch-status { color: var(--text-soft); font-weight: 600; }
-.batch-meta { margin-top: .55rem; }
 .stock-list { display: grid; gap: .75rem; margin-top: .8rem; }
 .stock-card { background: var(--panel-2); }
 .stock-header h4 { margin: 0; font-size: 1rem; }
@@ -232,12 +263,24 @@ onActivated(() => { void sync(); void loadFields() })
 .exit-guidance dt { font-weight: 600; margin-bottom: .25rem; }
 .exit-guidance dd { margin: 0; color: var(--text-soft); }
 .stock-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem; }
-.stock-footer summary, .batch-meta summary, .history-day summary { cursor: pointer; padding: .35rem 0; }
-.stock-footer summary, .batch-meta summary { color: var(--accent-text); }
+.stock-footer summary, .history-day summary { cursor: pointer; padding: .35rem 0; }
+.stock-footer summary { color: var(--accent-text); }
 .history-day { border-top: 1px solid var(--border); padding: .35rem 0; }
 .history-day summary .muted { margin-inline-start: .75rem; }
 .history-row { margin: .4rem 0 0 1rem; }
 .evidence { margin: .35rem 0 .65rem; padding-left: 1.3rem; overflow-wrap: anywhere; }
 .evidence li + li { margin-top: .35rem; }
+.agent-summary { margin: .5rem 0; padding: .4rem .7rem; background: var(--bg-soft); border-inline-start: 2px solid var(--accent); border-radius: .35rem; }
+.agent-summary .warn { color: var(--warn-text); }
+.agent-intent { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .5rem; margin: .45rem 0; font-size: .95em; }
+.intent-badge { display: inline-block; padding: .05rem .45rem; border: 1px solid var(--border); border-radius: .4rem; font-size: .85em; white-space: nowrap; }
+.intent-badge.buy { color: var(--accent-text); border-color: var(--accent-line); background: var(--accent-soft); font-weight: 600; }
+.intent-badge.watch { color: var(--text-soft); background: var(--bg-soft); }
+.intent-badge.abandon { color: var(--warn-text); border-color: var(--warn-text); background: transparent; }
+.intent-badge.unknown { color: var(--muted); border-style: dashed; }
 .picks-error { color: var(--warn-text); }
+.picks-degraded { margin: .5rem 0; padding: .4rem .7rem; border-radius: .35rem;
+  background: var(--bg-soft); border-inline-start: 2px solid var(--warn-text); color: var(--text-soft); }
+.picks-footnote { margin-top: .9rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+.picks-footnote p { margin: .2rem 0; }
 </style>

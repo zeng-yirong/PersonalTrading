@@ -54,6 +54,18 @@ class Settings(BaseSettings):
     # retire_batch.py 也拒绝执行；恢复（retired → candidate）始终允许。
     strategy_retire_enabled: bool = False
 
+    # 今日推荐的 Agent 层：对选股候选再做一次逐股甄别（买入/观察/放弃）。
+    # 关掉或没有 key 时退回按名次出清单，并把「未评估」写进清单，不假装已经判断过。
+    picks_agent_enabled: bool = True
+    picks_agent_pool: int = 24          # 交给模型的候选只取前 N 只，控制 token
+    picks_agent_batch: int = 8          # 每次调用最多几只，逐批校验
+    picks_agent_timeout: float = 90.0
+    # 清单规模：总共几只、单条策略最多几只、同行业最多几只。调大这三个数就能多出票，
+    # 但单票参考仓位 = min(10%, 100%/数量)，票越多每只越轻。
+    picks_max_total: int = 12
+    picks_max_per_strategy: int = 8
+    picks_max_per_industry: int = 4
+
     # Experience memory (P8-2): active cards only, small prompt budget.
     experience_limit: int = 2
     experience_block_chars: int = 300
