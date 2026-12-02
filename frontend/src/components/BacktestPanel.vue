@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
@@ -6,7 +6,6 @@ import type {
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
-  BacktestRunSummary,
   BudgetMode,
   ScreenQueryPayload,
   StrategyRecommendation,
@@ -46,7 +45,6 @@ const budgetCounts = computed(() => {
   }
   return Object.entries(counts).map(([state, n]) => `${stateLabel[state]} ${n} 期`).join(' · ')
 })
-const runs = ref<BacktestRunSummary[]>([])
 const selectedPeriod = ref<number | null>(null)
 const showSpec = ref(false)
 
@@ -104,14 +102,6 @@ function money(value: number | null | undefined, digits = 0): string {
 function weightPct(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return '—'
   return `${(value * 100).toFixed(2)}%`
-}
-
-function fmtTime(value: string | null | undefined): string {
-  if (!value) return ''
-  const date = new Date(value)
-  return Number.isNaN(date.getTime())
-    ? value
-    : date.toLocaleString('zh-CN', { hour12: false })
 }
 
 function clamp(value: number, low: number, high: number, fallback: number): number {
@@ -259,7 +249,6 @@ async function loadMeta() {
   try {
     const data = await api.backtestMeta()
     meta.value = data
-    // A history run opened while meta was still loading owns the controls.
     if (result.value) return
     budgetMode.value ??= data.defaults.budget_mode
     rebalance.value = data.defaults.rebalance
@@ -276,30 +265,6 @@ async function loadMeta() {
   }
 }
 
-async function loadRuns() {
-  try {
-    const data = await api.backtestRuns(5)
-    runs.value = data.runs
-  } catch {
-    /* history is optional: the form still works without it */
-  }
-}
-
-function syncControls(data: BacktestResult) {
-  pendingQuery.value = data.spec.query
-  title.value = data.spec.title || data.title
-  startDate.value = data.spec.start
-  endDate.value = data.spec.end
-  rebalance.value = data.spec.rebalance
-  topN.value = data.spec.top_n
-  slippage.value = data.spec.slippage_bps
-  initialCash.value = data.spec.initial_cash
-  benchmark.value = data.spec.benchmark
-  budgetMode.value = data.spec.budget_mode ?? 'fixed'
-  fixedCap.value = data.spec.fixed_cap_pct ?? 100
-  legacySchedule.value = (data.spec.empty_signal_policy ?? 'legacy_skip') === 'legacy_skip'
-}
-
 async function run() {
   const query = pendingQuery.value
   if (!query) {
@@ -314,7 +279,6 @@ async function run() {
   try {
     const data = await api.backtestRun(buildRequest(query))
     await applyResult(data)
-    await loadRuns()
   } catch (exc) {
     error.value = messageOf(exc)
   } finally {
@@ -453,31 +417,12 @@ async function playStrategy(row: {
   await run()
 }
 
-async function loadRun(id: number) {
-  if (loading.value) return
-  loading.value = true
-  loadingText.value = `读取历史回测 #${id}…`
-  error.value = ''
-  try {
-    const data = await api.backtestRunDetail(id)
-    syncControls(data)
-    await applyResult(data)
-    resultHead.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  } catch (exc) {
-    error.value = `读取历史回测失败：${messageOf(exc)}`
-  } finally {
-    loading.value = false
-    loadingText.value = ''
-  }
-}
-
 function togglePeriod(index: number) {
   selectedPeriod.value = selectedPeriod.value === index ? null : index
 }
 
 onMounted(() => {
   metaReady = loadMeta()
-  void loadRuns()
   void loadStrategies()
 })
 
@@ -502,7 +447,6 @@ onActivated(() => {
         <h3 style="margin: 0">策略回测</h3>
       </div>
       <div style="display: flex; align-items: center; gap: 8px">
-        <button class="btn ghost" :disabled="loading" @click="loadRuns">刷新历史</button>
         <button class="btn" :disabled="loading || !pendingQuery" @click="run">
           {{ loading ? '回测中…' : '开始回测' }}
         </button>
@@ -796,44 +740,5 @@ onActivated(() => {
         <pre>{{ JSON.stringify(result.spec, null, 2) }}</pre>
       </details>
     </template>
-
-    <div v-if="runs.length" class="backtest-history">
-      <div class="sub-meta" style="margin: 0 0 6px">历史回测（{{ runs.length }}）——点击载入</div>
-      <div class="backtest-run-list">
-        <div class="backtest-run-row head">
-          <span>#</span>
-          <span>策略 / 区间</span>
-          <span>收益</span>
-          <span>超额年化</span>
-          <span>最大回撤</span>
-        </div>
-        <div
-          v-for="run in runs"
-          :key="run.id"
-          class="backtest-run-row"
-          :class="{ active: result?.id === run.id }"
-          @click="loadRun(run.id)"
-        >
-          <span class="mono">#{{ run.id }}</span>
-          <span class="backtest-run-title">
-            <span>{{ run.title || '未命名回测' }}</span>
-            <span class="sub-meta" style="margin: 0">
-              {{ run.spec.start || '—' }} → {{ run.spec.end || '—' }} ·
-              {{ run.spec.rebalance ?? '—' }}日 · {{ run.spec.top_n ?? '—' }}只 ·
-              {{ fmtTime(run.created_at) }}
-            </span>
-          </span>
-          <span :class="tone(run.metrics.total_return_pct)">
-            {{ pct(run.metrics.total_return_pct) }}
-          </span>
-          <span :class="tone(run.metrics.excess_cagr_pct)">
-            {{ pct(run.metrics.excess_cagr_pct) }}
-          </span>
-          <span :class="tone(run.metrics.max_drawdown_pct)">
-            {{ pct(run.metrics.max_drawdown_pct) }}
-          </span>
-        </div>
-      </div>
-    </div>
   </section>
 </template>

@@ -1,4 +1,4 @@
-﻿export type AssetType = 'stock' | 'etf'
+export type AssetType = 'stock' | 'etf'
 
 export interface WatchlistItem {
   symbol: string
@@ -1000,29 +1000,6 @@ export interface BacktestResult {
   periods: BacktestPeriod[]
   trades: BacktestTrade[]
   warnings: string[]
-}
-
-export interface BacktestRunSummary {
-  id: number
-  title: string
-  created_at: string
-  spec: {
-    start: string | null
-    end: string | null
-    rebalance: number | null
-    top_n: number | null
-  }
-  metrics: {
-    total_return_pct: number | null
-    cagr_pct: number | null
-    benchmark_return_pct: number | null
-    excess_cagr_pct: number | null
-    max_drawdown_pct: number | null
-    sharpe: number | null
-    hit_rate_pct: number | null
-    periods: number | null
-    trades: number | null
-  }
 }
 
 export type TopicScope = '大盘' | '行业' | '题材' | '情绪' | '其他'

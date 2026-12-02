@@ -1,4 +1,4 @@
-﻿"""来源 A（人工假设）批量录入：50 条手写策略假设。
+"""来源 A（人工假设）批量录入：50 条手写策略假设。
 
 每条都写清三件事：**假设**（为什么现在有效）、**条件**（可执行的 ScreenQuery）、
 **失效条件**（什么情况下停用）。没有失效条件的假设不是策略，只是一句感想。
@@ -691,7 +691,7 @@ def backtest(items: list[dict[str, Any]], two_years: int = 0) -> list[dict[str, 
         if end:
             payload["end"] = end.isoformat()
         try:
-            result = backtest_service.run(payload, persist=False)
+            result = backtest_service.run(payload)
         except Exception as exc:  # noqa: BLE001 - 一条失败不打断整批
             results.append({"id": item["id"], "status": "failed", "error": str(exc)})
             print(f"[{index}/{len(items)}] {item['name']} 失败：{exc}")
@@ -733,7 +733,7 @@ def backtest(items: list[dict[str, Any]], two_years: int = 0) -> list[dict[str, 
             if start:
                 payload["start"] = start
             try:
-                long_result = backtest_service.run(payload, persist=False)
+                long_result = backtest_service.run(payload)
             except Exception as exc:  # noqa: BLE001
                 print(f"  两年窗口失败 {item['name']}：{exc}")
                 continue

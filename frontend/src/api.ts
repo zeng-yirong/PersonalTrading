@@ -1,11 +1,10 @@
-﻿import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
+import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
 import type {
   AgentCalibration,
   AgentRunSummary,
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
-  BacktestRunSummary,
   ChartData,
   ExperienceDetail,
   ExperienceEvaluation,
@@ -250,9 +249,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  backtestRuns: (limit = 20) =>
-    request<{ count: number; runs: BacktestRunSummary[] }>(`/backtest/runs?limit=${limit}`),
-  backtestRunDetail: (id: number) => request<BacktestResult>(`/backtest/runs/${id}`),
 
   factorLibrary: () => request<FactorMeta>('/factors/library'),
   factorRun: (payload: FactorRequest) =>

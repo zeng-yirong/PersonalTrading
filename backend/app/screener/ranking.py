@@ -1,4 +1,4 @@
-﻿"""每周把策略库里的 champion 跑一遍（近一年 + 近两年），按超额排序留档。
+"""每周把策略库里的 champion 跑一遍（近一年 + 近两年），按超额排序留档。
 
 两个约束写在代码里：
 
@@ -90,8 +90,7 @@ def run_all(
         result: Optional[dict[str, Any]] = None
         error = ""
         try:
-            result = backtest_service.run({**base, "end": end.isoformat()} if end else base,
-                                          persist=False)
+            result = backtest_service.run({**base, "end": end.isoformat()} if end else base)
         except Exception as exc:  # noqa: BLE001 - 一条策略失败不打断整批
             error = f"{type(exc).__name__}: {exc}"
 
@@ -118,7 +117,7 @@ def run_all(
             start_2y = (end - timedelta(days=WINDOWS["2y"])).isoformat()
             try:
                 long_result = backtest_service.run(
-                    {**base, "start": start_2y, "end": end.isoformat()}, persist=False
+                    {**base, "start": start_2y, "end": end.isoformat()}
                 )
                 long_metrics = _metrics_of(long_result)
                 long_spec = long_result.get("spec") or {}

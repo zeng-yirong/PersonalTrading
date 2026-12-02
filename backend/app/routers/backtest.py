@@ -1,7 +1,8 @@
-"""Backtest endpoints: run a screener query over history, keep the runs.
+"""Backtest endpoints: run a screener query over history.
 
 The request reuses the screener's query model on purpose: whatever the screener
 accepts, the backtest accepts, and the field whitelist is validated in one place.
+回测结果不落库，也不提供历史列表——同一份面板与参数随时可以重算。
 """
 
 from __future__ import annotations
@@ -33,7 +34,6 @@ class RunModel(BaseModel):
     slippage_bps: float = 5
     benchmark: str = "000300.SH"
     title: str = ""
-    persist: bool = True
     source_run_id: Optional[int] = None
     budget_mode: str = DEFAULT_MARKET_BUDGET
     fixed_cap_pct: float = 100.0
@@ -51,7 +51,6 @@ async def meta() -> dict[str, Any]:
 @router.post("/run")
 async def run_backtest(payload: RunModel) -> dict[str, Any]:
     body = payload.model_dump(exclude_unset=True)
-    persist = bool(body.pop("persist", True))
     strategy_id = body.pop("strategy_id", None)
     use_strategy = bool(body.pop("use_strategy_params", True))
 
@@ -72,7 +71,7 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
         else:
             params_source = "manual"
     try:
-        result = await run_in_threadpool(service.run, body, persist)
+        result = await run_in_threadpool(service.run, body)
     except BacktestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except StoreError as exc:
@@ -84,7 +83,7 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(result, dict) and isinstance(result.get("spec"), dict):
         result["spec"]["params_source"] = params_source
-        if (strategy and strategy["status"] == "candidate" and persist
+        if (strategy and strategy["status"] == "candidate"
                 and result.get("benchmark_endpoints") is True and result["spec"].get("query")):
             from app.strategy.lifecycle import watch_if_excess
 
@@ -96,25 +95,10 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
             if (saved == tested and await run_in_threadpool(
                 watch_if_excess, strategy_id, (result.get("metrics") or {}).get("excess_cagr_pct"),
                 basis="本次回测", evidence={
-                    "backtest_run_id": result.get("id"),
                     **{k: result["spec"].get(k) for k in ("start", "end", "benchmark", "budget_mode")},
                 },
             )):
                 result.setdefault("warnings", []).append("本次超额年化大于 10%，策略已从「候选」自动转为「观察」。")
-    return result
-
-
-@router.get("/runs")
-async def runs(limit: int = Query(20, ge=1, le=200)) -> dict[str, Any]:
-    items = await run_in_threadpool(service.history, limit)
-    return {"count": len(items), "runs": items}
-
-
-@router.get("/runs/{run_id}")
-async def run_detail(run_id: int) -> dict[str, Any]:
-    result = await run_in_threadpool(service.detail, run_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail=f"回测 {run_id} 不存在")
     return result
 
 
@@ -136,19 +120,3 @@ async def presets_run(
     return await run_in_threadpool(
         lambda: ranking.run_all(rebalance=rebalance, top_n=top_n, persist=True)
     )
-
-
-@router.post("/runs/{run_id}/commentary")
-async def run_commentary(run_id: int) -> dict[str, Any]:
-    """按 strategy-review 技能复核这次回测：rubric 先跑，模型只做解释。"""
-    from app.agents import commentary
-    from app.backtest import store as backtest_store
-
-    run = await run_in_threadpool(backtest_store.get_run, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"回测 {run_id} 不存在")
-    payload = await commentary.comment_backtest(
-        run.get("metrics") or {}, run.get("title") or "", ref_id=run_id
-    )
-    payload["run_id"] = run_id
-    return payload

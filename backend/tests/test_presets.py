@@ -83,7 +83,7 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
 
     excess = {"低波动": 12.0, "高成长": -8.0}
 
-    def fake_run(payload, persist=True):
+    def fake_run(payload):
         label = payload["title"]
         if label == "涨停回踩":
             raise RuntimeError("命中太少")

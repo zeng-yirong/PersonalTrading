@@ -2,7 +2,6 @@
 
     python scripts/backtest.py "市盈率低于30、ROE大于15%" --start 2025-01-01
     python scripts/backtest.py --json '{"filters":[{"field":"pe_ttm","op":"<=","value":20}]}'
-    python scripts/backtest.py --list          # 历史回测
     python scripts/backtest.py "股息率超过4%" --rebalance 60 --top 5 --detail
 """
 
@@ -47,7 +46,7 @@ def print_summary(result: dict) -> None:
         f"{spec['rebalance']} 日调仓，最多 {spec['top_n']} 只）"
     )
     if result.get("id"):
-        print(f"运行编号：#{result['id']}（--list 可回看）")
+        print(f"运行编号：#{result['id']}")
     print()
     print(f"  策略收益    {metrics['total_return_pct']:>10.2f}%   年化 {metrics['cagr_pct']:>8.2f}%")
     print(f"  基准收益    {metrics['benchmark_return_pct']:>10.2f}%   年化 {metrics['benchmark_cagr_pct']:>8.2f}%")
@@ -101,35 +100,6 @@ def print_periods(result: dict) -> None:
             print(f"  #{item['index']} {item['entry_date']}：{item['note']}")
 
 
-def print_history(limit: int = 20) -> None:
-    runs = service.history(limit)
-    if not runs:
-        print("还没有回测记录")
-        return
-    headers = ["#", "时间", "条件", "区间", "收益", "基准", "超额年化", "期数"]
-    rows = []
-    for item in runs:
-        metrics = item["metrics"]
-        spec = item["spec"]
-        rows.append(
-            [
-                str(item["id"]),
-                str(item["created_at"])[:16],
-                (item["title"] or "—")[:16],
-                f"{spec.get('start')}~{spec.get('end')}",
-                f"{metrics.get('total_return_pct') or 0:+.2f}%",
-                f"{metrics.get('benchmark_return_pct') or 0:+.2f}%",
-                f"{metrics.get('excess_cagr_pct') or 0:+.2f}%",
-                str(metrics.get("periods")),
-            ]
-        )
-    widths = [max(_width(headers[i]), max(_width(r[i]) for r in rows)) for i in range(len(headers))]
-    print("  ".join(_pad(headers[i], widths[i]) for i in range(len(headers))))
-    print("-" * (sum(widths) + 2 * (len(widths) - 1)))
-    for row in rows:
-        print("  ".join(_pad(row[i], widths[i]) for i in range(len(row))))
-
-
 async def build_query(args: argparse.Namespace) -> dict:
     if args.json_file:
         # utf-8-sig: PowerShell's Set-Content writes a BOM that json 无法直接解析
@@ -138,16 +108,13 @@ async def build_query(args: argparse.Namespace) -> dict:
         return json.loads(args.json)
     text = " ".join(args.text or []).strip()
     if not text:
-        raise BacktestError("请给出筛选条件（自然语言或 --json/--json-file），或用 --list 查看历史")
+        raise BacktestError("请给出筛选条件（自然语言或 --json/--json-file）")
     parsed = await nl.parse(text)
     return parsed.to_dict()
 
 
 async def main_async(args: argparse.Namespace) -> int:
     init_db()
-    if args.list:
-        print_history(args.limit_history)
-        return 0
     try:
         query = await build_query(args)
     except Exception as exc:  # noqa: BLE001 - CLI boundary
@@ -168,7 +135,7 @@ async def main_async(args: argparse.Namespace) -> int:
             payload[key] = value
 
     try:
-        result = service.run(payload, persist=not args.no_persist)
+        result = service.run(payload)
     except BacktestError as exc:
         print(f"[失败] {exc}", file=sys.stderr)
         return 1
@@ -197,10 +164,7 @@ def main() -> int:
     parser.add_argument("--slippage", type=float, help="滑点（基点，默认 5）")
     parser.add_argument("--detail", action="store_true", help="打印每期明细")
     parser.add_argument("--json-out", help="把完整结果写到文件")
-    parser.add_argument("--no-persist", action="store_true", help="不写历史记录")
     parser.add_argument("--source-run", type=int, help="关联的推演编号（写成推演的后续动作）")
-    parser.add_argument("--list", action="store_true", help="列出历史回测")
-    parser.add_argument("--limit-history", type=int, default=20)
     args = parser.parse_args()
     return asyncio.run(main_async(args))
 

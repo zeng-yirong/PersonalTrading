@@ -1,8 +1,10 @@
-"""Backtest orchestration: spec → panel → simulation → stored run.
+"""Backtest orchestration: spec → panel → simulation.
 
 Everything that touches the panel happens inside **one** DuckDB connection, so the
 cross-section, the bars used for fills and the benchmark all describe the same
 snapshot of the database. The simulation itself is pure Python.
+
+回测不落库：每次运行都用同一份面板 + 同一份参数重算，结果直接返回给调用方。
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import threading
 from datetime import date
 from typing import Any, Optional
 
-from app.backtest import budget, data, engine, features, store
+from app.backtest import budget, data, engine, features
 from app.backtest import spec as spec_module
 from app.data import store as panel
 from app.data import fingerprint
@@ -60,11 +62,11 @@ def meta() -> dict[str, Any]:
     return described
 
 
-def run(payload: dict[str, Any], persist: bool = True) -> dict[str, Any]:
+def run(payload: dict[str, Any]) -> dict[str, Any]:
     first, last, _ = panel_bounds()
     spec, warnings = spec_module.from_dict(payload, first, last)
     source_run_id = _source_run(payload.get("source_run_id"))
-    result = execute(spec, warnings, persist=persist, source_run_id=source_run_id)
+    result = execute(spec, warnings, source_run_id=source_run_id)
     return result
 
 
@@ -83,7 +85,7 @@ def _source_run(raw: Any) -> Optional[int]:
     return run_id
 
 
-def execute(spec, warnings: list[str], persist: bool = True,
+def execute(spec, warnings: list[str],
             source_run_id: Optional[int] = None) -> dict[str, Any]:
     days = panel.get_trade_days(spec.start, spec.end)
     if len(days) < 20:
@@ -166,10 +168,6 @@ def execute(spec, warnings: list[str], persist: bool = True,
         # 数据指纹：同一窗口、同一参数下，指纹不同就说明数据被改过，结果不可比。
         "fingerprint": fingerprint.window(spec.start, spec.end)["digest"],
     }
-    if persist:
-        run_id = store.save(result)
-        result["id"] = run_id
-        result["created_at"] = _created_at(run_id)
     return result
 
 
@@ -192,16 +190,3 @@ def _add_warnings(
         warnings.append(f"基准 {spec.benchmark} 没有行情，超额收益无法计算")
     if coverage.get("dates", 0) and coverage["dates"] < 6:
         warnings.append(f"只有 {coverage['dates']} 个调仓截面，统计意义有限，建议拉长区间")
-
-
-def _created_at(run_id: int) -> Optional[str]:
-    record = store.get_run(run_id)
-    return record["created_at"] if record else None
-
-
-def history(limit: int = 20) -> list[dict[str, Any]]:
-    return store.list_runs(limit)
-
-
-def detail(run_id: int) -> Optional[dict[str, Any]]:
-    return store.get_run(run_id)

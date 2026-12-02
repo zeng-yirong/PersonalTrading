@@ -226,8 +226,7 @@ def panel(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------- spec
 def test_spec_rejects_unknown_field(panel):
     with pytest.raises(BacktestError, match="未知字段"):
-        service.run({"query": {"filters": [{"field": "pe_ratio", "op": "<", "value": 1}]}},
-                    persist=False)
+        service.run({"query": {"filters": [{"field": "pe_ratio", "op": "<", "value": 1}]}})
 
 
 def test_spec_rejects_unsupported_field():
@@ -496,7 +495,7 @@ def test_old_and_new_empty_signal_contracts():
             from_dict({**base, **extra})
 
 
-def test_dynamic_api_persists_comparisons_and_empty_periods(panel, monkeypatch):
+def test_dynamic_api_returns_comparisons_and_empty_periods(panel, monkeypatch):
     from app.backtest import budget
     monkeypatch.setattr(budget, "historical", lambda conn, ds, version: budget.fixed(ds, 50))
     result = service.run({"filters": [{"field": "pe_ttm", "op": "<", "value": 0}],
@@ -504,9 +503,7 @@ def test_dynamic_api_persists_comparisons_and_empty_periods(panel, monkeypatch):
     assert result["metrics"]["trades"] == 0 and result["metrics"]["periods"] >= 3
     assert all(p["candidates"] == [] for p in result["periods"])
     assert result["periods"][0]["exit_date"] == result["periods"][1]["entry_date"]
-    detail = service.detail(result["id"])
-    assert detail["comparisons"] == result["comparisons"] and len(detail["comparisons"]) == 2
-    assert detail["periods"] == result["periods"]
+    assert len(result["comparisons"]) == 2
 
 
 def test_schedule_drops_an_uninvestable_tail():
@@ -526,8 +523,7 @@ def test_run_end_to_end_on_a_small_panel(panel):
             "end": panel[-1].isoformat(),
             "rebalance": 5,
             "top_n": 2,
-        },
-        persist=False,
+        }
     )
     metrics = result["metrics"]
     assert metrics["periods"] >= 3
@@ -539,7 +535,9 @@ def test_run_end_to_end_on_a_small_panel(panel):
     assert all(point["nav"] > 0 for point in result["nav"])
 
 
-def test_run_persists_and_lists(panel):
+def test_run_does_not_persist(panel):
+    from app.db import connection
+
     payload = {
         "query": {"filters": [{"field": "pe_ttm", "op": "<=", "value": 100}]},
         "start": panel[0].isoformat(),
@@ -547,13 +545,10 @@ def test_run_persists_and_lists(panel):
         "rebalance": 10,
         "top_n": 1,
     }
-    first = service.run(payload)
-    assert first["id"] >= 1
-    listed = service.history(5)
-    assert listed[0]["id"] == first["id"]
-    assert listed[0]["metrics"]["periods"] == first["metrics"]["periods"]
-    detail = service.detail(first["id"])
-    assert detail["periods"] == first["periods"]
+    result = service.run(payload)
+    assert "id" not in result and "created_at" not in result
+    with connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM backtest_runs").fetchone()[0] == 0
 
 
 def test_run_links_back_to_a_research_run(panel):
@@ -574,11 +569,10 @@ def test_run_links_back_to_a_research_run(panel):
     }
     result = service.run(payload)
     assert result["source_run_id"] == 7
-    assert service.history(1)[0]["source_run_id"] == 7
 
     bad = dict(payload, source_run_id=999)
     with pytest.raises(BacktestError):
-        service.run(bad, persist=False)
+        service.run(bad)
 
 
 def test_http_contract(panel):
@@ -612,7 +606,8 @@ def test_http_contract(panel):
     data = response.json()
     assert data["spec"]["budget_mode"] == "market_v5_2d"
     assert all(p["budget"]["version"] == "market_v5_2d" for p in data["periods"])
-    assert {"id", "spec", "metrics", "nav", "periods", "trades", "warnings"} <= set(data)
+    assert {"spec", "metrics", "nav", "periods", "trades", "warnings"} <= set(data)
+    assert "id" not in data
     assert set(data["nav"][0]) == {"trade_date", "nav", "benchmark", "invested_ratio"}
     assert set(data["periods"][0]) >= {
         "index", "signal_date", "entry_date", "exit_date", "return_pct",
@@ -622,8 +617,8 @@ def test_http_contract(panel):
         "total_return_pct", "cagr_pct", "excess_cagr_pct", "max_drawdown_pct",
         "sharpe", "hit_rate_pct", "periods", "trades", "fees", "exposure_pct",
     }
-    assert client.get(f"/api/backtest/runs/{data['id']}").status_code == 200
-    assert client.get("/api/backtest/runs/999999").status_code == 404
+    assert client.get("/api/backtest/runs").status_code == 404
+    assert client.get("/api/backtest/runs/1").status_code == 404
     assert client.post(
         "/api/backtest/run",
         json={"query": {"filters": [{"field": "pe_pct_3y", "op": "<", "value": 30}]}},
