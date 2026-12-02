@@ -10,7 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
-from app import skills
+from app import exits, skills
 from app.agents import memory
 from app.backtest.budget import CONFIRMED_V5
 from app.data import store
@@ -128,12 +128,15 @@ def _select_targets(rows, count, limit_pct, max_weight, sector_cap):
 
 
 def _exit_reasons(positions, day, days, profile):
-    """Stop / take-profit / time exit, evaluated on the close for the next fill."""
+    """Stop / take-profit / trailing / time exit, evaluated on the close for the next fill.
+
+    与回测共用 :mod:`app.exits`：同一份判定，回测才是模拟盘的真实预演。
+    """
+    rule = exits.from_profile(profile)
+    if not rule.active:
+        return {}
     index_of = {str(item): index for index, item in enumerate(days)}
     today = index_of.get(str(day))
-    stop = float(profile.get('stop_loss_pct') or 0.0)
-    take = float(profile.get('take_profit_pct') or 0.0)
-    max_hold = int(profile.get('max_holding_days') or 0)
     reasons: dict[str, str] = {}
     for symbol, position in positions.items():
         shares = float(position.get('shares') or 0)
@@ -143,18 +146,12 @@ def _exit_reasons(positions, day, days, profile):
         price = float(position.get('price') or 0)
         if average <= 0 or price <= 0:
             continue
-        pnl = (price / average - 1) * 100
         entry = index_of.get(str(position.get('entry_day') or ''))
         held = (today - entry + 1) if today is not None and entry is not None else 0
-        reason = None
-        if stop and pnl <= -stop:
-            reason = f'止损 {pnl:+.1f}%'
-        elif take and pnl >= take:
-            reason = f'止盈 {pnl:+.1f}%'
-        elif max_hold and held >= max_hold:
-            reason = f'持有 {held} 日到期'
-        if reason:
-            reasons[symbol] = reason
+        hit = rule.check(entry=average, price=price,
+                         peak=float(position.get('peak_price') or price), held_days=held)
+        if hit:
+            reasons[symbol] = hit.label
     return reasons
 
 
@@ -233,6 +230,9 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
         if ratio != 1.0:
             p['shares'] *= ratio
             p['avg_cost'] /= ratio
+            # 峰值与 avg_cost 同口径，除权后一起折算，否则移动止损会假触发。
+            if p.get('peak_price'):
+                p['peak_price'] = p['peak_price'] / ratio
             ratios[symbol] = ratio
             adjustments.append(dict(symbol=symbol, ratio=ratio, units=p['shares']))
         p['adj_factor'] = factor
@@ -281,6 +281,8 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
     for symbol, p in positions.items():
         p['price'] = bar(symbol).get('close') or p['price']
         p['market_value'] = round(p['shares'] * p['price'], 2)
+        # 移动止损要的峰值：建仓以来最高的收盘价，与 avg_cost 同一口径。
+        p['peak_price'] = round(max(float(p.get('peak_price') or p['price']), p['price']), 4)
     total = round(cash + sum(p['market_value'] for p in positions.values()), 2)
     exits = _exit_reasons(positions, day, days, profile)
     last = prior.get('rebalance')

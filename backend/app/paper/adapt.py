@@ -63,7 +63,7 @@ def _backtest_payload(policy: dict[str, Any], start: date, end: date) -> dict[st
 
 def _window(policy: dict[str, Any], start: date, end: date) -> Optional[dict[str, Any]]:
     try:
-        result = backtest_service.run(_backtest_payload(policy, start, end), persist=False)
+        result = backtest_service.run(_backtest_payload(policy, start, end))
     except Exception:  # noqa: BLE001 - a candidate that cannot be scored is simply rejected
         return None
     metrics = dict(result.get("metrics") or {})

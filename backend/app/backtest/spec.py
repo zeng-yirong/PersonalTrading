@@ -1,4 +1,4 @@
-﻿"""Backtest specification: validate everything before a single SQL statement runs.
+"""Backtest specification: validate everything before a single SQL statement runs.
 
 The rule is the screener's rule: a closed catalogue, explicit bounds, and errors
 that say what to do instead. Nothing here touches the panel.
@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Optional
 
+from app import exits as exit_rules
 from app.backtest.features import UNSUPPORTED
 from app.backtest.budget import DEFAULT_MARKET_BUDGET, VERSION_WEIGHTS
 from app.screener import query as screen_query
@@ -54,6 +55,7 @@ class Spec:
     budget_mode: str = DEFAULT_MARKET_BUDGET
     fixed_cap_pct: float = 100.0
     empty_signal_policy: str = "rebalance"
+    exits: exit_rules.Rule = exit_rules.EMPTY
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -70,6 +72,7 @@ class Spec:
             "budget_mode": self.budget_mode,
             "fixed_cap_pct": self.fixed_cap_pct,
             "empty_signal_policy": self.empty_signal_policy,
+            "exits": self.exits.to_dict(),
         }
 
 
@@ -188,8 +191,13 @@ def from_dict(
         policy == "legacy_skip" and (mode != "fixed" or cap != 100)
     ):
         raise BacktestError("旧版跳过空名单口径仅支持固定 100% 仓位")
+    try:
+        exit_rule = exit_rules.parse(payload.get("exits"))
+    except exit_rules.ExitError as exc:
+        raise BacktestError(str(exc)) from exc
     spec = Spec(
         budget_mode=mode, fixed_cap_pct=cap, empty_signal_policy=policy,
+        exits=exit_rule,
         query=query,
         start=start,
         end=end,
@@ -216,6 +224,7 @@ def describe() -> dict[str, Any]:
             "benchmark": DEFAULT_BENCHMARK,
             "fill": DEFAULT_FILL,
             "lookback_years": 1,
+            "exits": exit_rules.EMPTY.to_dict(),
         },
         "limits": {
             "top_n": MAX_TOP_N,
@@ -223,6 +232,7 @@ def describe() -> dict[str, Any]:
             "max_years": MAX_YEARS,
             "min_window_days": MIN_WINDOW_DAYS,
             "fill_choices": list(FILL_CHOICES),
+            "exits": exit_rules.BOUNDS,
         },
         "rebalance_choices": list(REBALANCE_CHOICES),
         "unsupported_fields": UNSUPPORTED,

@@ -24,6 +24,10 @@ const endDate = ref('')
 const rebalance = ref(20)
 const topN = ref(10)
 const slippage = ref(5)
+const stopLoss = ref(0)
+const takeProfit = ref(0)
+const trailingStop = ref(0)
+const maxHold = ref(0)
 const initialCash = ref<number | null>(null)
 const benchmark = ref('')
 const budgetMode = ref<BudgetMode>()
@@ -47,6 +51,19 @@ const budgetCounts = computed(() => {
 })
 const selectedPeriod = ref<number | null>(null)
 const showSpec = ref(false)
+const exitSummary = computed(() => {
+  const rule = result.value?.metrics.exit_rule
+  if (!rule) return ''
+  const parts: string[] = []
+  if (rule.stop_loss_pct) parts.push(`止损 ${rule.stop_loss_pct}%`)
+  if (rule.take_profit_pct) parts.push(`止盈 ${rule.take_profit_pct}%`)
+  if (rule.trailing_stop_pct) parts.push(`移动止损 ${rule.trailing_stop_pct}%`)
+  if (rule.max_holding_days) parts.push(`最长持有 ${rule.max_holding_days} 日`)
+  if (!parts.length) return ''
+  const counts = result.value?.metrics.exits
+  const fired = counts ? counts.stop + counts.take + counts.trail + counts.time : 0
+  return `${parts.join(' + ')}（触发 ${fired} 次）`
+})
 
 let chart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
@@ -109,6 +126,11 @@ function clamp(value: number, low: number, high: number, fallback: number): numb
   return Math.min(high, Math.max(low, Math.round(value)))
 }
 
+function clampFloat(value: number, low: number, high: number, fallback = 0): number {
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(high, Math.max(low, value))
+}
+
 function buildRequest(query: ScreenQueryPayload): BacktestRequest {
   const payload: BacktestRequest = {
     query,
@@ -120,6 +142,12 @@ function buildRequest(query: ScreenQueryPayload): BacktestRequest {
     slippage_bps: Number.isFinite(slippage.value)
       ? Math.min(200, Math.max(0, slippage.value))
       : 5,
+    exits: {
+      stop_loss_pct: clampFloat(stopLoss.value, 0, 50),
+      take_profit_pct: clampFloat(takeProfit.value, 0, 200),
+      trailing_stop_pct: clampFloat(trailingStop.value, 0, 50),
+      max_holding_days: clamp(maxHold.value, 0, 250, 0),
+    },
   }
   if (startDate.value) payload.start = startDate.value
   if (endDate.value) payload.end = endDate.value
@@ -254,6 +282,13 @@ async function loadMeta() {
     rebalance.value = data.defaults.rebalance
     topN.value = data.defaults.top_n
     slippage.value = data.defaults.slippage_bps
+    const exits = data.defaults.exits
+    if (exits) {
+      stopLoss.value = exits.stop_loss_pct ?? 0
+      takeProfit.value = exits.take_profit_pct ?? 0
+      trailingStop.value = exits.trailing_stop_pct ?? 0
+      maxHold.value = exits.max_holding_days ?? 0
+    }
     initialCash.value = data.defaults.initial_cash
     benchmark.value = data.defaults.benchmark
     if (data.panel.end) {
@@ -542,6 +577,26 @@ onActivated(() => {
           step="1"
         />
       </div>
+      <div class="backtest-field">
+        <label for="backtest-stop">止损（%）</label>
+        <input id="backtest-stop" v-model.number="stopLoss" type="number" min="0" max="50" step="0.5" />
+      </div>
+      <div class="backtest-field">
+        <label for="backtest-take">止盈（%）</label>
+        <input id="backtest-take" v-model.number="takeProfit" type="number" min="0" max="200" step="0.5" />
+      </div>
+      <div class="backtest-field">
+        <label for="backtest-trail">移动止损（%）</label>
+        <input id="backtest-trail" v-model.number="trailingStop" type="number" min="0" max="50" step="0.5" />
+      </div>
+      <div class="backtest-field">
+        <label for="backtest-hold">最长持有（日）</label>
+        <input id="backtest-hold" v-model.number="maxHold" type="number" min="0" max="250" step="1" />
+      </div>
+    </div>
+
+    <div class="sub-meta" style="margin-top: 6px">
+      退出规则：0 = 关闭。收盘判定、次日按成交模式卖出（T+1；不使用盘中最低价，跳空按实际成交价）。
     </div>
 
     <div v-if="pendingQuery" class="sub-meta" style="margin-top: 8px">
@@ -571,6 +626,7 @@ onActivated(() => {
         <span class="sub-meta" style="margin: 0">
           {{ result.spec.rebalance }}日调仓 · {{ result.spec.top_n }}只 · 滑点
           {{ result.spec.slippage_bps }}bp
+          <template v-if="exitSummary"> · {{ exitSummary }}</template>
         </span>
       </div>
 
@@ -692,7 +748,7 @@ onActivated(() => {
                   <td class="backtest-note">{{ period.note || '—' }}</td>
                 </tr>
                 <tr v-if="selectedPeriod === period.index" class="backtest-holdings">
-                  <td colspan="10">
+                  <td colspan="11">
                     <div v-if="period.budget" class="sub-meta">
                       {{ stateLabel[period.budget.state] }}（{{ period.budget.version }}<template v-if="period.budget.score != null">，综合 {{ period.budget.score }} 分</template>）：{{ period.budget.reasons.join('；') }}<br />
                       原始候选：{{ period.candidates?.map(p => `${p.name} ${p.symbol}${period.unfilled?.[p.symbol] ? '（' + period.unfilled[p.symbol] + '）' : ''}`).join('、') || '无' }}
@@ -712,6 +768,7 @@ onActivated(() => {
                           <th>卖出价</th>
                           <th>个股收益</th>
                           <th>平仓日</th>
+                          <th>出场</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -723,6 +780,9 @@ onActivated(() => {
                           <td>{{ num(holding.exit_price, 3) }}</td>
                           <td :class="tone(holding.return_pct)">{{ pct(holding.return_pct) }}</td>
                           <td>{{ holding.exit_date }}</td>
+                          <td :title="`最大浮亏 ${num(holding.mae_pct, 1)}% / 最大浮盈 ${num(holding.mfe_pct, 1)}%`">
+                            {{ holding.exit_reason ?? '—' }}
+                          </td>
                         </tr>
                       </tbody>
                     </table>

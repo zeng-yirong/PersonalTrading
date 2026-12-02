@@ -774,6 +774,8 @@ export interface BacktestDefaults {
   slippage_bps: number
   benchmark: string
   lookback_years: number
+  fill?: 'open' | 'close'
+  exits?: ExitRule
 }
 
 export interface BacktestLimits {
@@ -781,6 +783,7 @@ export interface BacktestLimits {
   rebalance: number
   max_years: number
   min_window_days: number
+  exits?: Record<string, [number, number]>
 }
 
 export interface BacktestPanelBounds {
@@ -837,6 +840,8 @@ export interface BacktestRequest {
   strategy_id?: string
   /** false = 用户手动改了参数，按请求里的值跑 */
   use_strategy_params?: boolean
+  /** 可选退出规则；0 表示关闭，收盘判定、次日成交 */
+  exits?: ExitRule
 }
 
 /** 策略的推荐回测参数（来源可追溯）。 */
@@ -897,6 +902,20 @@ export interface BacktestPeriodBrief {
   excess_pct: number
 }
 
+export interface ExitRule {
+  stop_loss_pct: number
+  take_profit_pct: number
+  trailing_stop_pct: number
+  max_holding_days: number
+}
+
+export interface ExitCounts {
+  stop: number
+  take: number
+  trail: number
+  time: number
+}
+
 export interface BacktestMetrics {
   turnover_pct?: number
   start: string
@@ -921,6 +940,8 @@ export interface BacktestMetrics {
   avg_positions: number
   best_period: BacktestPeriodBrief | null
   worst_period: BacktestPeriodBrief | null
+  exits?: ExitCounts
+  exit_rule?: ExitRule
 }
 
 export interface BacktestNavPoint {
@@ -938,6 +959,9 @@ export interface BacktestHolding {
   exit_price: number | null
   return_pct: number
   exit_date: string
+  exit_reason?: string
+  mae_pct?: number | null
+  mfe_pct?: number | null
 }
 
 export interface BacktestPeriod {
@@ -971,6 +995,8 @@ export interface BacktestTrade {
   price: number | null
   fee: number
   period: number
+  reason?: string
+  exit_reason?: string
 }
 
 export interface BacktestSpec {
@@ -986,6 +1012,7 @@ export interface BacktestSpec {
   slippage_bps: number
   benchmark: string
   query: ScreenQueryPayload
+  exits?: ExitRule
 }
 
 export interface BacktestResult {

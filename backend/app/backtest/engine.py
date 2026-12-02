@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Optional
 
+from app import exits as exit_rules
 from app.backtest.data import close_adj
 from app.fees import LOT, fees, shares_for
 
@@ -46,6 +47,11 @@ class Position:
     period: int
     sell_due: bool = False
     last_adj: Optional[float] = None
+    entry_index: int = 0              # 建仓日在 days 里的下标，用来算持有天数
+    min_adj: Optional[float] = None   # 持有期内最低收盘（MAE）
+    max_adj: Optional[float] = None   # 持有期内最高收盘（MFE、移动止损峰值）
+    exit_code: Optional[str] = None   # stop / take / trail / time，None = 调仓卖出
+    exit_reason: Optional[str] = None # 人读的理由，如「止损 -8.2%」
 
 
 def schedule(days: list[date], rebalance: int, min_period: int = 3) -> list[date]:
@@ -105,6 +111,8 @@ def simulate(
     trades: list[dict[str, Any]] = []
     skipped_buys = 0
     blocked_sells = 0
+    exit_rule = getattr(spec, "exits", None) or exit_rules.EMPTY
+    exit_counts = {"stop": 0, "take": 0, "trail": 0, "time": 0}
 
     def period_of(index: int) -> dict[str, Any]:
         return periods[index]
@@ -174,6 +182,9 @@ def simulate(
                     "exit_price": round(float(bar[fill_key]), 3),
                     "return": round((proceeds - fee) / cost - 1, 6),
                     "exit_date": day.isoformat(),
+                    "exit_reason": position.exit_reason or "调仓",
+                    "mae_pct": _move_pct(position.min_adj, position.entry_adj),
+                    "mfe_pct": _move_pct(position.max_adj, position.entry_adj),
                 }
             )
             record["fees"] += fee
@@ -192,7 +203,12 @@ def simulate(
                     "period": position.period + 1,
                 }
             )
-            if not position.sell_due:
+            if position.exit_code:
+                trades[-1]["reason"] = position.exit_code
+                trades[-1]["exit_reason"] = position.exit_reason
+            elif position.sell_due:
+                trades[-1]["reason"] = "rebalance"
+            else:
                 trades[-1]["reason"] = "daily_risk_trim"
 
         # 3. buys at the fill price of the day after the signal
@@ -274,6 +290,9 @@ def simulate(
                     entry_date=day,
                     period=len(periods),
                 )
+                position.entry_index = i
+                mark = close_adj(bar)
+                position.min_adj = position.max_adj = mark if mark is not None else position.entry_adj
                 positions.append(position)
                 record["invested"] += gross + fee
                 record["fees"] += fee
@@ -306,7 +325,7 @@ def simulate(
                 record["note"] = (record["note"] + "；" if record["note"] else "") + "旧仓卖出受限，已计入实际敞口"
             periods.append(record)
 
-        # 4. mark to market at the close
+        # 4. mark to market at the close, then judge today's exit rules
         value = 0.0
         invested = 0.0
         for position in positions:
@@ -314,6 +333,19 @@ def simulate(
             adj = close_adj(bar)
             if adj is not None:
                 position.last_adj = adj
+                position.min_adj = adj if position.min_adj is None else min(position.min_adj, adj)
+                position.max_adj = adj if position.max_adj is None else max(position.max_adj, adj)
+                # 收盘判定、次日成交：今天收盘看到的信号，只能明天卖。
+                if exit_rule.active and not position.sell_due:
+                    hit = exit_rule.check(
+                        entry=position.entry_adj, price=adj, peak=position.max_adj,
+                        held_days=i - position.entry_index + 1,
+                    )
+                    if hit:
+                        position.sell_due = True
+                        position.exit_code = hit.code
+                        position.exit_reason = hit.label
+                        exit_counts[hit.code] += 1
             adj = position.last_adj
             if adj is None:
                 adj = position.entry_adj
@@ -346,6 +378,9 @@ def simulate(
                 "exit_price": round(proceeds / position.shares, 3) if position.shares else None,
                 "return": round(proceeds / position.cost - 1, 6),
                 "exit_date": last_day.isoformat(),
+                "exit_reason": position.exit_reason or "期末未平仓",
+                "mae_pct": _move_pct(position.min_adj, position.entry_adj),
+                "mfe_pct": _move_pct(position.max_adj, position.entry_adj),
             }
         )
         record["invested"] += position.cost
@@ -385,7 +420,8 @@ def simulate(
         record["excess"] = round(record["return"] - record["benchmark_return"], 6)
 
     metrics = _metrics(
-        nav_rows, periods, bench, trades, spec, days, skipped_buys, blocked_sells
+        nav_rows, periods, bench, trades, spec, days, skipped_buys, blocked_sells,
+        exit_counts=exit_counts,
     )
     if skipped_buys:
         warnings.append(f"{skipped_buys} 次买入因{fill_label}涨停被跳过（无法成交）")
@@ -420,6 +456,13 @@ def simulate(
 
 
 # --------------------------------------------------------------------- helpers
+def _move_pct(value: Optional[float], base: Optional[float]) -> Optional[float]:
+    """把持有期内的极值折成相对入场价的百分比（MAE / MFE）。"""
+    if not value or not base:
+        return None
+    return round((value / base - 1) * 100, 3)
+
+
 def _weight(cost: float, equity: float) -> float:
     return round(cost / equity, 6) if equity else 0.0
 
@@ -475,6 +518,9 @@ def _serialise_periods(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "exit_price": item["exit_price"],
                         "return_pct": round(item["return"] * 100, 4),
                         "exit_date": item["exit_date"],
+                        "exit_reason": item["exit_reason"],
+                        "mae_pct": item["mae_pct"],
+                        "mfe_pct": item["mfe_pct"],
                     }
                     for item in record["holdings"]
                 ],
@@ -492,6 +538,7 @@ def _metrics(
     days: list[date],
     skipped_buys: int = 0,
     blocked_sells: int = 0,
+    exit_counts: Optional[dict[str, int]] = None,
 ) -> dict[str, Any]:
     navs = [row["nav"] for row in nav_rows]
     total = navs[-1] / navs[0] - 1 if navs and navs[0] else 0.0
@@ -591,6 +638,8 @@ def _metrics(
         "win_loss_ratio": round(win_loss, 3),
         "skipped_buys": int(skipped_buys),
         "blocked_sells": int(blocked_sells),
+        "exits": dict(exit_counts or {}),
+        "exit_rule": getattr(spec, "exits", exit_rules.EMPTY).to_dict(),
     }
 
 
