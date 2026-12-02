@@ -18,6 +18,7 @@ from app.backtest.budget import DEFAULT_MARKET_BUDGET
 from app.backtest.spec import BacktestError
 from app.data.store import StoreError
 from app.routers.screener import QueryModel
+from app.screener.query import ScreenQuery
 
 router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 
@@ -55,6 +56,7 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
     use_strategy = bool(body.pop("use_strategy_params", True))
 
     params_source = "manual"
+    strategy = None
     if strategy_id:
         from app.strategy import recommend, store
 
@@ -82,6 +84,23 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(result, dict) and isinstance(result.get("spec"), dict):
         result["spec"]["params_source"] = params_source
+        if (strategy and strategy["status"] == "candidate" and persist
+                and result.get("benchmark_endpoints") is True and result["spec"].get("query")):
+            from app.strategy.lifecycle import watch_if_excess
+
+            saved = ScreenQuery.from_dict(strategy["query"]).to_dict()
+            tested = ScreenQuery.from_dict(result["spec"]["query"]).to_dict()
+            for key in ("title", "explanation", "limit"):
+                saved.pop(key, None)
+                tested.pop(key, None)
+            if (saved == tested and await run_in_threadpool(
+                watch_if_excess, strategy_id, (result.get("metrics") or {}).get("excess_cagr_pct"),
+                basis="本次回测", evidence={
+                    "backtest_run_id": result.get("id"),
+                    **{k: result["spec"].get(k) for k in ("start", "end", "benchmark", "budget_mode")},
+                },
+            )):
+                result.setdefault("warnings", []).append("本次超额年化大于 10%，策略已从「候选」自动转为「观察」。")
     return result
 
 

@@ -75,6 +75,11 @@ def test_ranking_sorts_by_excess_and_keeps_failures_last():
 
 def test_run_all_ranks_and_persists(app_db, monkeypatch):
     from app.backtest import service as backtest_service
+    from app.strategy import store
+
+    for preset in presets_module.PRESETS:
+        store.create(preset.label, preset.query, strategy_id=preset.id,
+                     horizon=preset.horizon, status="watch")
 
     excess = {"低波动": 12.0, "高成长": -8.0}
 

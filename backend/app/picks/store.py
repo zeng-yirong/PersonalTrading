@@ -48,7 +48,7 @@ def records(start: date, end: date):
 
 
 def save(day, for_date, status, reason, *, version, fingerprint=None, ranking_id=None,
-         gate=None, picks=()):
+         gate=None, picks=(), refresh_selection=False):
     with connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         key = day.isoformat()
@@ -57,10 +57,13 @@ def save(day, for_date, status, reason, *, version, fingerprint=None, ranking_id
             has_picks = conn.execute(
                 "SELECT COUNT(*) FROM daily_picks WHERE batch_id = ?", (row["id"],)
             ).fetchone()[0]
-            if has_picks:
+            prior_selection = json.loads(row["fingerprint_json"] or "{}") or {}
+            refresh = (refresh_selection and status == "generated" and
+                       (row["rule_version"] != version or
+                        prior_selection.get("selection") != (fingerprint or {}).get("selection")))
+            if has_picks and not refresh:
                 return _read(conn, row)
-            # 空清单可以被下一次生成替换（当天还没有值得冻结的推荐）。
-            conn.execute("DELETE FROM pick_batches WHERE id = ?", (row["id"],))
+            conn.execute("DELETE FROM daily_picks WHERE batch_id = ?", (row["id"],))
         conn.execute(
             """INSERT INTO pick_batches(trade_date, for_date, status, reason,
                 fingerprint_json, ranking_batch_id, rule_version, gate_json, created_at)

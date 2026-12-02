@@ -15,8 +15,9 @@ export interface PickItem {
     strategy_id: string
     name: string
     horizon: 'short' | 'mid' | 'long'
-    one_year_excess: number
-    two_year_excess: number
+    one_year_excess: number | null
+    two_year_excess: number | null
+    one_year_median_return?: number | null
     matches: { field: string; op: string; value: unknown; observed: unknown }[]
   }[]
 }
@@ -27,7 +28,11 @@ export interface PickBatch {
   target_is_today?: boolean
   status: 'generated' | 'not_ready' | 'not_generated'
   reason: string
-  fingerprint?: { digest: string; as_of: string } | null
+  fingerprint?: {
+    digest: string
+    as_of: string
+    selection?: { name: string; grade: { end?: string; median_return_pct?: number } } | null
+  } | null
   ranking_batch_id?: number | null
   gate?: { status: string } | null
   picks: PickItem[]

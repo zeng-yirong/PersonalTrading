@@ -8,25 +8,21 @@ from math import isfinite
 from app.data import fingerprint, store as panel
 from app.overall import store as overall
 from app.picks import store
-from app.screener import ranking, snapshot
+from app.screener import snapshot
 from app.screener.query import ScreenQuery
-from app.strategy import store as strategies
+from app.strategy import stability, store as strategies
 
 CN = timezone(timedelta(hours=8))
 CLOSE = time(15)
-VERSION = "picks-v1"
+VERSION = "picks-v3"
 GROUPS = ("short", "mid", "long")
-MAX_BATCH_AGE = 10
+ELIGIBLE_STATUSES = {"watch", "champion"}
 MIN_AMOUNT = 50_000_000
 LOG = logging.getLogger(__name__)
 
 
 def clock():
     return datetime.now(CN)
-
-
-def positive(value):
-    return isinstance(value, (int, float)) and isfinite(value) and value > 0
 
 
 def cutoff(now):
@@ -42,47 +38,26 @@ def _recommendation_window(now):
     return past, target
 
 
-def _full_window(record, end, length):
-    try:
-        start = date.fromisoformat(record.get("start") or "")
-        return record.get("end") == end.isoformat() and (end - start).days >= length
-    except ValueError:
-        return False
-
-
-def qualified(batch, day, days, champions):
-    if not champions:
-        return [], "还没有正式策略（champion）：请先在策略库把观察期结束的策略升为正式"
-    if batch is None:
-        return [], "没有有效的整批策略回测"
-    end = date.fromisoformat(batch["as_of"])
-    if sum(end < session <= day for session in days) > MAX_BATCH_AGE:
-        return [], "策略回测批次超过 10 个交易日"
-    if not any(row.get("benchmark_endpoints") for row in batch["rows"]):
-        return [], "策略回测批次缺少完整窗口依据：请重跑 python scripts/preset_backtest.py"
-    active = {item["id"]: item for item in champions}
-    winners = {}
-    for row in batch["rows"]:
-        group = row.get("horizon")
-        strategy = active.get(row["id"])
-        two = row.get("year2") or {}
-        if (strategy is None or group not in GROUPS or strategy["horizon"] != group
-                or row.get("status") != "ok" or row.get("query") != strategy["query"]
-                or not strategy.get("invalidation")
-                or (strategy["query"].get("universe") or {}).get(
-                    "asset_type", strategy["query"].get("asset_type")
-                ) == "etf"
-                or not row.get("benchmark_endpoints") or not two.get("benchmark_endpoints")
-                or not positive(row.get("excess_cagr_pct")) or not positive(two.get("excess_cagr_pct"))
-                or not _full_window(row, end, 365) or not _full_window(two, end, 730)):
+def qualified(cohort, day, library):
+    """Status sets eligibility; valid available grades order the candidates."""
+    eligible = []
+    for strategy in library:
+        if strategy["status"] not in ELIGIBLE_STATUSES:
             continue
-        key = (-row["excess_cagr_pct"], row["id"])
-        if group not in winners or key < winners[group][0]:
-            winners[group] = (key, strategy, row)
-    return (
-        [(winners[group][1], winners[group][2]) for group in GROUPS if group in winners],
-        "没有合格正式策略（须用新版批量回测，且两个完整窗口超额均为正）",
-    )
+        query = strategy["query"]
+        if (query.get("universe") or {}).get("asset_type", query.get("asset_type")) == "etf":
+            continue  # this module only recommends stocks
+        row = stability.grade(strategy, cohort) or {}
+        try:
+            end = date.fromisoformat(row["end"])
+        except (KeyError, TypeError, ValueError):
+            end = None
+        value = row.get("median_return_pct")
+        if end is None or end > day or not isinstance(value, (int, float)) or not isfinite(value):
+            row = {}
+        eligible.append((strategy, row))
+    selected = sorted(eligible, key=lambda item: stability.sort_key({**item[0], "stability": item[1] or None}))[:1]
+    return selected, "" if selected else "策略库没有处于观察或正式状态的选股策略"
 
 
 def candidates(conn, day, days, strategy, grade):
@@ -120,13 +95,15 @@ def candidates(conn, day, days, strategy, grade):
             "ts_code": ts_code,
             "source": {
                 "strategy_id": strategy["id"], "name": strategy["name"],
-                "horizon": grade["horizon"], "strategy_rank": rank,
-                "one_year_excess": grade["excess_cagr_pct"],
-                "two_year_excess": grade["year2"]["excess_cagr_pct"],
+                "horizon": strategy["horizon"], "strategy_rank": rank,
+                "one_year_excess": grade.get("median_excess_cagr_pct"),
+                "two_year_excess": (grade.get("year2") or {}).get("median_excess_cagr_pct"),
+                "one_year_median_return": grade.get("median_return_pct"),
+                "grade_end": grade.get("end"),
                 "query": strategy["query"],
                 "matches": [{**condition, "observed": actuals[condition["field"]]}
                             for condition in query.to_dict()["filters"]],
-                "invalidation": strategy["invalidation"],
+                "invalidation": strategy.get("invalidation") or "",
             },
         })
     return result
@@ -147,7 +124,8 @@ def combine(groups):
                                                    if key != "source"})
             item.setdefault("sources", []).append(row["source"])
     def order(source):
-        return (source["strategy_rank"], GROUPS.index(source["horizon"]))
+        horizon = source["horizon"]
+        return (source["strategy_rank"], GROUPS.index(horizon) if horizon in GROUPS else len(GROUPS))
 
     industry_counts, strategy_counts, picks = {}, {}, []
     for item in items.values():
@@ -176,10 +154,6 @@ def generate():
     if not past:
         return {"status": "not_ready", "reason": "缺少已收盘交易日日历，无法确定信号日", "picks": []}
     day = past[-1]
-    existing = store.get(day)
-    if existing and existing["status"] == "generated" and existing["picks"]:
-        return existing
-    # 空清单不冻结信号日：策略升正式或回测批次更新后允许重算。
     if not target:
         return store.save(day, None, "not_ready", "缺少目标交易日日历", version=VERSION)
     panel_day = panel.latest_trade_date()
@@ -209,10 +183,18 @@ def _build_batch(day, target, past):
     gate = overall.latest_gate()
     if gate and gate["as_of"] != day.isoformat():
         gate = None
-    batch = ranking.latest(day)
-    selected, reason = qualified(batch, day, past, strategies.list_strategies("champion"))
+    selected, reason = qualified(stability.latest(through=day), day, strategies.list_strategies())
     picks = []
+    selection = None
     if selected:
+        strategy, grade = selected[0]
+        selection = {"strategy_id": strategy["id"], "name": strategy["name"], "horizon": strategy["horizon"],
+                     "definition": stability.definition(strategy), "grade": grade}
+        existing = store.get(day)
+        if (existing and existing["status"] == "generated" and existing["picks"]
+                and existing["rule_version"] == VERSION
+                and (existing["fingerprint"] or {}).get("selection") == selection):
+            return existing
         if len(past) < 60:
             return store.save(day, target, "not_ready", "交易日历不足 60 日", version=VERSION)
         # A snapshot cached earlier on the same day may predate the completed sync.
@@ -222,11 +204,11 @@ def _build_batch(day, target, past):
             panel_day = conn.execute("SELECT MAX(trade_date) FROM daily WHERE trade_date <= ?", [day]).fetchone()[0]
             if snap_day != day or panel_day != day:
                 return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
-            picks = combine(candidates(conn, day, past, strategy, grade) for strategy, grade in selected)
-        reason = "" if picks else "正式策略没有命中可推荐标的"
+            picks = combine([candidates(conn, day, past, strategy, grade)])
+        reason = "" if picks else f"榜首策略「{strategy['name']}」没有命中可推荐标的，不用其他策略补位"
+    identity["selection"] = selection
     return store.save(day, target, "generated", reason, version=VERSION,
-                      fingerprint=identity, ranking_id=batch["id"] if batch else None,
-                      gate=gate, picks=picks)
+                      fingerprint=identity, gate=gate, picks=picks, refresh_selection=True)
 
 
 def current(day=None):

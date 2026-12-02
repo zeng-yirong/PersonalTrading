@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from typing import Any, Optional
 
 from app.db import connection, now_iso
@@ -25,6 +27,31 @@ from app.strategy import store
 
 MIN_WATCH_DAYS = 28          # 4 周
 AUTO_ACTOR = "auto:lifecycle"
+WATCH_EXCESS_THRESHOLD = 10.0  # percentage points; strictly greater
+
+
+def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,
+                    evidence: dict[str, Any], conn=None) -> bool:
+    """Promote a candidate once and audit the backtest that triggered it."""
+    if (isinstance(excess, bool) or not isinstance(excess, (int, float))
+            or not isfinite(excess) or excess <= WATCH_EXCESS_THRESHOLD):
+        return False
+    stamp = now_iso()
+    reason = f"自动转观察：{basis}超额年化 {excess:g}% > {WATCH_EXCESS_THRESHOLD:g}%"
+    with (connection() if conn is None else nullcontext(conn)) as db:
+        changed = db.execute(
+            "UPDATE strategies SET status = 'watch', watch_since = ? "
+            "WHERE id = ? AND status = 'candidate'", (stamp, strategy_id)
+        ).rowcount
+        if not changed:
+            return False
+        db.execute(
+            "INSERT INTO strategy_events(strategy_id, from_status, to_status, reason, "
+            "metrics_json, actor, created_at) VALUES(?, 'candidate', 'watch', ?, ?, ?, ?)",
+            (strategy_id, reason, json.dumps({**evidence, "excess_cagr_pct": excess},
+                                             ensure_ascii=False), "auto:backtest", stamp),
+        )
+    return True
 
 
 def _parse(value: Optional[str]) -> Optional[datetime]:

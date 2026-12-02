@@ -9,6 +9,8 @@ from app.config import settings
 from app.data import store
 from app.db import connection, init_db
 from app.paper import books, service
+from app.screener.presets import PRESETS
+from app.strategy import store as strategies
 
 
 @pytest.fixture
@@ -20,6 +22,8 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'market_db_path', str(tmp_path / 'panel.duckdb'))
     monkeypatch.setattr(settings, 'database_path', str(tmp_path / 'test.sqlite'))
     init_db()
+    for preset in PRESETS:
+        strategies.create(preset.label, preset.query, strategy_id=preset.id, horizon=preset.horizon)
     store.init_schema()
     start = date(2024, 6, 3)
     days = [start + timedelta(days=i) for i in range(5)]

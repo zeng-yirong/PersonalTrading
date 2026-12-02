@@ -8,14 +8,14 @@ from app.db import connection, now_iso
 from app.backtest import budget, data, engine, features, spec
 from app.data import fingerprint, store as panel
 from app.screener.query import ScreenQuery
-from app.strategy import horizon, store
+from app.strategy import horizon, lifecycle, store
 
 ACTIVE = ("candidate", "watch", "champion")
 
 
 def population(include_templates=True):
-    statuses = (*ACTIVE, "template") if include_templates else ACTIVE
-    return [s for s in store.list_strategies() if s["status"] in statuses]
+    # Keep the legacy argument for existing research scripts; templates are no longer graded.
+    return [s for s in store.list_strategies() if s["status"] in ACTIVE]
 
 
 def calculate(start, end, strategies):
@@ -113,13 +113,30 @@ def rebuild():
     with connection() as db:
         db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) VALUES (?,?,?,?)",
                    (end.isoformat(), budget.DEFAULT_MARKET_BUDGET, now_iso(), json.dumps(grades)))
+        for s in strategies:
+            if s["status"] != "candidate":
+                continue
+            grade = grades[s["id"]]
+            for label, window in (("近一年", grade), ("近二年", grade["year2"])):
+                if lifecycle.watch_if_excess(
+                    s["id"], window["median_excess_cagr_pct"],
+                    basis=f"{label}全起点中位", evidence={
+                        "start": window["start"], "end": window["end"],
+                        "benchmark": "000300.SH", "budget_mode": grade["budget_mode"],
+                    }, conn=db,
+                ):
+                    break
     return len(grades)
 
 
-def latest():
+def latest(through=None):
+    sql = "SELECT results_json FROM strategy_phase_batches WHERE budget_mode=?"
+    params = [budget.DEFAULT_MARKET_BUDGET]
+    if through is not None:
+        sql += " AND end<=?"
+        params.append(through.isoformat())
     with connection() as db:
-        row = db.execute("SELECT results_json FROM strategy_phase_batches WHERE budget_mode=? "
-                         "ORDER BY end DESC,id DESC LIMIT 1", (budget.DEFAULT_MARKET_BUDGET,)).fetchone()
+        row = db.execute(sql + " ORDER BY end DESC,id DESC LIMIT 1", params).fetchone()
     return json.loads(row[0]) if row else {}
 
 

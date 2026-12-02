@@ -337,7 +337,7 @@ def twin(slot: int) -> Optional[dict[str, Any]]:
 
 
 def _rank(strategy: dict[str, Any]) -> tuple[int, str]:
-    order = {"champion": 0, "watch": 1, "candidate": 2, "template": 3}
+    order = {"champion": 0, "watch": 1, "candidate": 2}
     return order.get(str(strategy["status"]), 9), str(strategy["name"])
 
 
@@ -345,7 +345,7 @@ def _pick_strategy(horizon: str, used: set[str]) -> Optional[dict[str, Any]]:
     library = [
         item
         for item in strategy_store.list_strategies()
-        if item["horizon"] == horizon and item["status"] not in {"paused", "retired"}
+        if item["horizon"] == horizon and item["status"] in {"champion", "watch", "candidate"}
     ]
     library.sort(key=_rank)
     fresh = [item for item in library if item["id"] not in used]

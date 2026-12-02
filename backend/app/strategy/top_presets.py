@@ -26,11 +26,10 @@ def top(limit: int = LIMIT) -> list[dict[str, Any]]:
 
 
 def fallback() -> list[dict[str, Any]]:
-    """成绩不够 10 条时的兜底：模板 + 观察（保证选股页不会空着）。"""
+    """成绩不足时仅用观察策略补位，不再提供模板。"""
     with connection() as conn:
         rows = conn.execute(
-            "SELECT id, name, notes FROM strategies WHERE status IN ('template', 'watch') "
-            "ORDER BY CASE status WHEN 'watch' THEN 0 ELSE 1 END, name LIMIT 10"
+            "SELECT id, name, notes FROM strategies WHERE status = 'watch' ORDER BY name LIMIT 10"
         ).fetchall()
     return [
         {"id": row["id"], "label": row["name"], "text": row["notes"] or "", "status": "fallback"}
@@ -49,10 +48,12 @@ def describe(limit: int = LIMIT) -> dict[str, Any]:
             item["label"] = f"{item['label']}·{item['id'].split('-')[0]}"
     source = "median_return"
     if len(picks) < limit:
-        picks = picks + [
+        fallback_picks = [
             item for item in fallback() if item["id"] not in {p["id"] for p in picks}
         ][: limit - len(picks)]
-        source = "median_return+fallback"
+        if fallback_picks:
+            picks += fallback_picks
+            source = "median_return+fallback"
     return {
         "presets": picks,
         "source": source,

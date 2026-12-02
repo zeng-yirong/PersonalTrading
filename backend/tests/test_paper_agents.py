@@ -11,6 +11,8 @@ from app.config import settings
 from app.data import store
 from app.db import connection, init_db
 from app.paper import adapt, agents, books, compare, runtime
+from app.screener.presets import PRESETS
+from app.strategy import store as strategies
 
 
 @pytest.fixture()
@@ -18,6 +20,8 @@ def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "app.db"))
     monkeypatch.setattr(settings, "market_db_path", str(tmp_path / "market.duckdb"))
     init_db()
+    for preset in PRESETS:
+        strategies.create(preset.label, preset.query, strategy_id=preset.id, horizon=preset.horizon)
     store.init_schema()
     days = [date(2026, 9, 1) + timedelta(days=index) for index in range(45)]
     store.upsert_calendar([(day, True) for day in days], "test")

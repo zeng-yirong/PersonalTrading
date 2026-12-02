@@ -6,34 +6,44 @@ import pytest
 
 from app.config import settings
 from app.db import init_db
+from app.screener.presets import PRESETS
 from app.strategy import store
 
 
 @pytest.fixture()
-def app_db(tmp_path, monkeypatch):
+def empty_db(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "personal.db"))
     init_db()
 
 
-def test_presets_are_seeded_as_templates_once(app_db):
-    templates = store.list_strategies("template")
-    assert len(templates) == 12
-    assert {item["id"] for item in templates} >= {"low-valuation", "high-dividend"}
-    # 示例不是 champion：未验证，库里没有正式策略
-    assert store.list_strategies("champion") == []
-    assert store.seed_from_presets() == 0          # 幂等
-    # 来源写在 provenance 里：origin=hand、verified=False
-    sample = store.get("low-valuation")
-    assert sample["provenance"]["origin"] == "hand"
-    assert sample["provenance"]["verified"] is False
+@pytest.fixture()
+def app_db(empty_db):
+    for preset in PRESETS:
+        store.create(preset.label, preset.query, strategy_id=preset.id, horizon=preset.horizon)
+
+
+def test_init_removes_templates_without_reseeding_or_deleting_promoted_examples(empty_db):
+    from app.strategy import top_presets
+
+    assert store.list_strategies() == []
+    example = store.create("示例", {}, source="template", status="template")
+    upgraded = store.create("已升级的示例", {}, source="template", status="watch")
+    store.save_run(example["id"], "1y", {"total_return_pct": 12.0})
+    assert [item["id"] for item in top_presets.describe()["presets"]] == [upgraded["id"]]
+
+    init_db()
+    init_db()
+
+    assert store.get(example["id"]) is None
+    assert store.latest_run(example["id"], "1y")["metrics"]["total_return_pct"] == 12.0
+    assert store.list_strategies() == [upgraded]
 
 
 def test_status_upgrade_downgrade_and_retire(app_db):
-    store.clone("low-valuation", "我的低波")
-    candidate = [item for item in store.list_strategies("candidate")][0]
+    candidate = store.clone("low-valuation", "我的低波")
 
     watch = store.set_status(candidate["id"], "watch", "回测通过")
-    assert watch["status"] == "watch"
+    assert watch["status"] == "watch" and watch["watch_since"]
 
     champion = store.set_status(candidate["id"], "champion", "观察 8 周")
     assert champion["status"] == "champion" and champion["promoted_at"]
@@ -85,8 +95,7 @@ def test_api_lists_and_rejects_illegal_status(app_db):
 
     listing = asyncio.run(router.list_all(status=""))
     assert listing["count"] == 12
-    # 12 条都是模板：示例不是正式策略
-    assert all(item["status"] == "template" for item in listing["strategies"])
+    assert all(item["status"] == "candidate" for item in listing["strategies"])
 
     try:
         asyncio.run(router.change_status("low-valuation", router.StatusModel(status="bogus")))
@@ -139,7 +148,7 @@ def test_long_gate_passes_a_steady_strategy():
     assert horizon.gate_check("long", metrics)["passed"] is True
 
 
-def test_seed_keeps_horizon_from_presets(app_db):
+def test_strategies_keep_their_horizon(app_db):
     by_id = {item["id"]: item for item in store.list_strategies("")}
     assert by_id["limit-up-pullback"]["horizon"] == "short"
     assert by_id["high-dividend"]["horizon"] == "long"
@@ -321,6 +330,40 @@ def test_backtest_run_marks_manual_params(app_db, monkeypatch):
 
     assert captured["rebalance"] == 7 and captured["top_n"] == 3
     assert result["spec"]["params_source"] == "manual"
+
+
+@pytest.mark.parametrize(("excess", "benchmark_ok", "edited", "persist", "promoted"), [
+    (10.0001, True, False, True, True),
+    (10.0, True, False, True, False),
+    (20.0, False, False, True, False),
+    (20.0, True, True, True, False),
+    (20.0, True, False, False, False),
+])
+def test_saved_strategy_backtest_auto_watch(app_db, monkeypatch, excess, benchmark_ok,
+                                           edited, persist, promoted):
+    import asyncio
+
+    from app.routers import backtest
+
+    saved = store.get("low-volatility")
+    query = {"filters": [{"field": "pe_ttm", "op": "<=", "value": 30}]} if edited else saved["query"]
+    payload = backtest.RunModel(query=query, strategy_id=saved["id"], persist=persist)
+    monkeypatch.setattr(backtest.service, "run", lambda body, persist: {
+        "spec": {"query": body["query"]}, "benchmark_endpoints": benchmark_ok,
+        "metrics": {"excess_cagr_pct": excess}, "warnings": [],
+    })
+
+    result = asyncio.run(backtest.run_backtest(payload))
+    updated = store.get(saved["id"])
+    assert updated["status"] == ("watch" if promoted else "candidate")
+    assert bool(updated["watch_since"]) is promoted
+    assert bool(result["warnings"]) is promoted
+    asyncio.run(backtest.run_backtest(payload))
+    events = store.list_events(saved["id"])
+    assert len(events) == int(promoted)
+    if promoted:
+        assert events[0]["actor"] == "auto:backtest"
+
 
 def test_scan_marks_stale_when_data_changed(app_db):
     from app.strategy import recommend
@@ -610,7 +653,8 @@ def test_top_presets_orders_by_return_and_limits(app_db):
     assert len(top_presets.top(limit=1)) == 1
 
 
-def test_stability_publishes_independent_windows_together(app_db, monkeypatch):
+@pytest.mark.parametrize("two_year_excess", [-7.3, 10.0, 10.01])
+def test_stability_publishes_independent_windows_together(app_db, monkeypatch, two_year_excess):
     from datetime import date
     from app.strategy import stability
 
@@ -624,7 +668,8 @@ def test_stability_publishes_independent_windows_together(app_db, monkeypatch):
         query, params = stability.definition(strategies[0])
         cfg = dict(query=query, **params, start=start.isoformat(), end=end.isoformat(), budget_mode="market_v4")
         return dict(window={"digest": str(span)}, strategies=[dict(
-            id=strategy["id"], spec=cfg, median=span/100, median_excess=-span/100, default=99,
+            id=strategy["id"], spec=cfg, median=span/100,
+            median_excess=-3.65 if span == 365 else two_year_excess, default=99,
             low=-5, high=99, spread=104, profitable=12, phases=list(range(20)), excess=88, gate=True,
         )])
 
@@ -632,8 +677,9 @@ def test_stability_publishes_independent_windows_together(app_db, monkeypatch):
     assert stability.rebuild() == 1
     g = stability.grade(strategy, stability.latest())
     assert (g["median_return_pct"], g["median_excess_cagr_pct"]) == (3.65, -3.65)
-    assert (g["year2"]["median_return_pct"], g["year2"]["median_excess_cagr_pct"]) == (7.3, -7.3)
+    assert (g["year2"]["median_return_pct"], g["year2"]["median_excess_cagr_pct"]) == (7.3, two_year_excess)
     assert g["year2"]["window_digest"] == "730"
+    assert store.get(strategy["id"])["status"] == ("watch" if two_year_excess > 10 else "candidate")
 
 
 def test_top_presets_ignores_retired_and_paused(app_db):
@@ -655,7 +701,7 @@ def test_presets_describe_has_source_and_scores(app_db):
 
     save_phase_fixture({"low-valuation": -3.0})
     payload = ranking.describe()
-    assert payload["preset_source"] == "median_return+fallback"
+    assert payload["preset_source"] == "median_return"
     assert payload["presets"][0]["median_return_pct"] == -3.0
     assert payload["presets"]
     assert payload["presets"][0]["total_return_pct"] == 6.0

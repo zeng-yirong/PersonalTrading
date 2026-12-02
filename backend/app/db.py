@@ -649,20 +649,17 @@ def enforce_backtest_history_limit(conn) -> None:
     conn.execute(prune)
 
 
+def remove_strategy_templates(conn: sqlite3.Connection) -> int:
+    """Remove legacy example rows without touching upgraded strategies or history."""
+    return conn.execute("DELETE FROM strategies WHERE status = 'template'").rowcount
+
+
 def init_db() -> None:
     with connection() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
         enforce_backtest_history_limit(conn)
-    # 首次启动把 presets.json 导入为模板（幂等）；旧库把误标成 champion 的示例行改回
-    # template。两者失败都不该挡住启动。
-    try:
-        from app.strategy import store as strategy_store
-
-        strategy_store.seed_from_presets()
-        strategy_store.backfill_legacy_presets()
-    except Exception:  # noqa: BLE001 - 冷启动时策略表可能还没建好
-        pass
+        remove_strategy_templates(conn)
 
 
 def _migrate(conn) -> None:

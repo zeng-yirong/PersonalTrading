@@ -6,49 +6,62 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.data import store as panel
-from app.db import init_db
+from app.db import connection, init_db
 from app.picks import service, store
 from app.routers.picks import router
-from app.screener import ranking, snapshot
-from app.strategy import store as strategies
+from app.screener import snapshot
+from app.strategy import stability, store as strategies
 
 
 def test_entry_interval_rounds_inward():
     assert service._price_range(10.01) == (9.86, 10.16)
 
 
-def _strategy(key, horizon="long"):
+def _strategy(key, horizon="long", status="watch"):
     return {
-        "id": key, "name": key, "horizon": horizon,
+        "id": key, "name": key, "horizon": horizon, "params": {}, "status": status,
         "query": {"filters": [{"field": "close", "op": ">", "value": 5}]},
         "invalidation": "跌破参考区间",
     }
 
 
-def _grade(strategy, day, excess=4):
+def _grade(strategy, day, excess=4, median=12):
     return {
-        "id": strategy["id"], "horizon": strategy["horizon"], "status": "ok",
-        "query": strategy["query"], "excess_cagr_pct": excess, "benchmark_endpoints": True,
+        "definition": stability.definition(strategy),
+        "median_return_pct": median, "median_excess_cagr_pct": excess,
         "start": (day - timedelta(days=365)).isoformat(), "end": day.isoformat(),
         "year2": {"start": (day - timedelta(days=730)).isoformat(),
-                  "end": day.isoformat(), "excess_cagr_pct": 2, "benchmark_endpoints": True},
+                  "end": day.isoformat(), "median_excess_cagr_pct": 2},
     }
 
 
-def test_qualification_uses_only_complete_same_batch_current_champions():
+def test_qualification_uses_watch_and_champion_without_return_gates():
     day = date(2026, 6, 1)
-    days = [day - timedelta(days=offset) for offset in range(30)]
-    one, two, three, candidate = [_strategy(key) for key in ("one", "two", "three", "candidate")]
-    grade = _grade(two, day, 8)
-    grade["year2"]["start"] = grade["start"]
-    batch = {"as_of": day.isoformat(), "rows": [
-        _grade(candidate, day, 20), _grade(one, day), grade, _grade(three, day, -1),
-    ]}
-    assert [item["id"] for item, _ in service.qualified(batch, day, days, [one, two, three])[0]] == ["one"]
-    changed = {**one, "query": {}}
-    assert service.qualified(batch, day, days, [changed, two, three])[0] == []
-    batch["as_of"] = (day - timedelta(days=11)).isoformat()
-    assert "超过" in service.qualified(batch, day, days, [one, two, three])[1]
+    one = _strategy("one", status="champion")
+    two = {**_strategy("two"), "invalidation": ""}
+    candidate = _strategy("candidate", status="candidate")
+    etf = {**_strategy("etf"), "query": {"universe": {"asset_type": "etf"}}}
+    grade = _grade(two, day - timedelta(days=20), excess=-2, median=18)
+    del grade["year2"]
+    cohort = {s["id"]: _grade(s, day) for s in (one, candidate, etf)}
+    cohort["candidate"]["median_return_pct"] = 90
+    cohort["etf"]["median_return_pct"] = 99
+    cohort["two"] = grade
+    assert service.qualified(cohort, day, [candidate, one, two, etf])[0] == [(two, stability.grade(two, cohort))]
+    assert service.qualified({}, day, [candidate, etf, two, one])[0] == [(one, {})]
+    changed = {**one, "params": {"top_n": 2}}
+    assert service.qualified(cohort, day, [changed])[0] == [(changed, {})]
+    assert service.qualified({"one": _grade(one, day + timedelta(days=1))}, day, [one])[0] == [(one, {})]
+    assert service.qualified(cohort, day, [candidate, etf])[0] == []
+
+
+def _save_cohort(day, grades):
+    import json
+    from app.backtest.budget import DEFAULT_MARKET_BUDGET
+
+    with connection() as db:
+        db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) VALUES (?,?,?,?)",
+                   (day.isoformat(), DEFAULT_MARKET_BUDGET, day.isoformat(), json.dumps(grades)))
 
 
 def test_combine_keeps_all_sources_and_enforces_caps():
@@ -93,18 +106,18 @@ def scenario(tmp_path, monkeypatch):
                          [signal, symbol, name, symbol + ".SZ"])
     monkeypatch.setattr(service, "clock", lambda: datetime.combine(signal, service.time(18), service.CN))
     monkeypatch.setattr(snapshot, "build", lambda day: {})
-    monkeypatch.setattr(strategies, "list_strategies", lambda status: [strategy] if status == "champion" else [])
-    rank_id = ranking.save({"created_at": signal.isoformat(), "as_of": signal.isoformat(),
-                            "rebalance": 20, "top_n": 10, "rows": [_grade(strategy, signal)]})
+    monkeypatch.setattr(strategies, "list_strategies", lambda: [strategy])
+    _save_cohort(signal, {strategy["id"]: _grade(strategy, signal)})
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app), signal, entry, fifth, days, strategy, rank_id
+    return TestClient(app), signal, entry, fifth, days, strategy, None
 
 
 def test_picks_generation_and_five_day_history(scenario, monkeypatch):
-    client, signal, entry, fifth, days, strategy, rank_id = scenario
+    client, signal, entry, fifth, days, strategy, _ = scenario
     first = client.post("/api/picks/generate").json()
-    assert first["status"] == "generated" and first["ranking_batch_id"] == rank_id
+    assert first["status"] == "generated" and first["ranking_batch_id"] is None
+    assert first["fingerprint"]["selection"]["strategy_id"] == strategy["id"]
     assert first["for_date"] == entry.isoformat()
     assert [pick["symbol"] for pick in first["picks"]] == ["000001", "000002"]
     assert first["picks"][0]["sources"][0]["matches"][0]["observed"] == 10
@@ -120,6 +133,21 @@ def test_picks_generation_and_five_day_history(scenario, monkeypatch):
     assert "review" not in first["picks"][0]
     assert client.get("/api/picks/review").status_code == 404
     assert client.post("/api/picks/review/refresh").status_code == 404
+
+
+def test_generation_refreshes_to_new_library_winner_and_does_not_backfill(scenario, monkeypatch):
+    client, signal, entry, _, _, one, _ = scenario
+    assert len(client.post("/api/picks/generate").json()["picks"]) == 2
+    two = _strategy("better", "short")
+    two["query"] = {"filters": [{"field": "close", "op": ">", "value": 50}]}
+    monkeypatch.setattr(strategies, "list_strategies", lambda: [one, two])
+    _save_cohort(entry, {"better": _grade(two, entry, median=99)})
+    assert client.post("/api/picks/generate").json()["fingerprint"]["selection"]["strategy_id"] == one["id"]
+    _save_cohort(signal, {one["id"]: _grade(one, signal), "better": _grade(two, signal, median=30)})
+    result = client.post("/api/picks/generate").json()
+    assert result["fingerprint"]["selection"]["strategy_id"] == "better"
+    assert not result["picks"] and "不用其他策略补位" in result["reason"]
+    assert store.get(signal)["picks"] == []
 
 
 @pytest.mark.parametrize("hour", [8, 13])
@@ -185,25 +213,36 @@ def test_empty_generated_and_retryable_stale_panel_are_distinct(scenario, monkey
     monkeypatch.setattr(panel, "latest_trade_date", lambda: signal - timedelta(days=1))
     assert client.post("/api/picks/generate").json()["status"] == "not_ready"
     monkeypatch.setattr(panel, "latest_trade_date", lambda: signal)
-    monkeypatch.setattr(strategies, "list_strategies", lambda _: [])
+    monkeypatch.setattr(strategies, "list_strategies", lambda: [])
     result = client.post("/api/picks/generate").json()
     assert result["status"] == "generated" and not result["picks"]
     assert store.get(signal)["status"] == "generated"
 
 
-def test_empty_generated_can_be_regenerated_when_a_champion_appears(scenario, monkeypatch):
+def test_empty_generated_can_be_regenerated_when_a_watch_strategy_appears(scenario, monkeypatch):
     client, signal, _, _, _, strategy, _ = scenario
-    monkeypatch.setattr(strategies, "list_strategies", lambda _: [])
+    monkeypatch.setattr(strategies, "list_strategies", lambda: [])
     first = client.post("/api/picks/generate").json()
     assert first["status"] == "generated" and not first["picks"]
-    assert "正式策略" in first["reason"]
+    assert "观察或正式" in first["reason"]
     monkeypatch.setattr(
         strategies, "list_strategies",
-        lambda status: [strategy] if status == "champion" else [],
+        lambda: [strategy],
     )
     second = client.post("/api/picks/generate").json()
     assert second["status"] == "generated"
     assert [pick["symbol"] for pick in second["picks"]] == ["000001", "000002"]
+
+
+def test_watch_strategy_can_generate_recommendations_without_grade(scenario, monkeypatch):
+    client, _, _, _, _, strategy, _ = scenario
+    monkeypatch.setattr(stability, "latest", lambda through: {})
+    result = client.post("/api/picks/generate").json()
+    assert result["status"] == "generated"
+    assert result["fingerprint"]["selection"]["strategy_id"] == strategy["id"]
+    assert result["fingerprint"]["selection"]["grade"] == {}
+    assert [pick["symbol"] for pick in result["picks"]] == ["000001", "000002"]
+    assert result["picks"][0]["sources"][0]["one_year_excess"] is None
 
 
 def test_failed_generation_keeps_retryable_evidence(scenario, monkeypatch):

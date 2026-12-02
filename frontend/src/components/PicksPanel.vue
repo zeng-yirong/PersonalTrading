@@ -22,7 +22,7 @@ function primarySource(pick: PickItem) {
 }
 function operationMode(pick: PickItem) {
   const source = primarySource(pick)
-  return source ? groupLabels[source.horizon] : '未记录'
+  return (source && groupLabels[source.horizon]) || '未记录'
 }
 function entryRange(pick: PickItem) {
   return `${pick.entry_low.toFixed(2)}–${pick.entry_high.toFixed(2)} 元`
@@ -91,7 +91,7 @@ onActivated(() => { void sync(); void loadFields() })
     <header class="picks-header">
       <div>
         <h2>今日推荐</h2>
-        <p>展示当前领先正式策略的信号与操作建议。手动生成，不自动下单。</p>
+        <p>观察和正式策略均可参加，按近一年收益中位数取第一名，未评分策略排在后面。手动生成，不自动下单。</p>
       </div>
     </header>
 
@@ -100,6 +100,14 @@ onActivated(() => { void sync(); void loadFields() })
         <div>
           <h3>{{ current?.target_is_today ? '今日早盘' : '下一交易日早盘' }} <span v-if="current" class="target-date">{{ current.for_date ?? '目标日期待确认' }}</span></h3>
           <p v-if="current" class="muted">信号日 {{ current.trade_date }}（收盘数据） · <span class="batch-status">{{ batchLabel(current) }}</span></p>
+          <p v-if="current?.fingerprint?.selection" class="muted">
+            选股策略：{{ current.fingerprint.selection.name }}
+            <template v-if="current.fingerprint.selection.grade.end">
+              · 近一年收益中位数 {{ pct(current.fingerprint.selection.grade.median_return_pct) }}
+              · 成绩截至 {{ current.fingerprint.selection.grade.end }}
+            </template>
+            <template v-else> · 暂无可用的稳定性成绩</template>
+          </p>
           <p v-if="current?.target_is_today" class="muted">基于上一交易日收盘数据，不使用今日盘中数据。若已开盘，请勿将清单视为盘中入场信号。</p>
         </div>
         <button class="btn" :disabled="pending !== null" @click="sync('generate')">
@@ -165,6 +173,7 @@ onActivated(() => { void sync(); void loadFields() })
                 <li v-for="source in pick.sources" :key="source.strategy_id">
                   <b>{{ source.name }}</b>（{{ groupLabels[source.horizon] }}）
                   · 策略库历史回测：1 年超额年化 {{ pct(source.one_year_excess) }} / 2 年 {{ pct(source.two_year_excess) }}
+                  <span v-if="source.one_year_median_return != null">（中位数）</span>
                   <div v-if="source.matches.length">{{ source.matches.map(conditionText).join('；') }}</div>
                   <div v-else>未记录逐项命中条件。</div>
                 </li>
