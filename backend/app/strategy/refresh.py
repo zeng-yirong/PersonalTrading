@@ -47,7 +47,9 @@ def backtest_one(strategy: dict[str, Any]) -> dict[str, Any]:
 def refresh(limit: int = 10) -> dict[str, Any]:
     """重跑收益前 N 条（预设备选），返回刷新结果与新预设。"""
     graded = stability.rebuild()
-    picked = top_presets.top(limit=limit)
+    # Re-test every contender, including ones that just failed a gate: the preset
+    # row hides them, but hiding must not stop them from being re-scored later.
+    picked = top_presets.top(limit=limit, gate_required=False)
     refreshed: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     for row in picked:

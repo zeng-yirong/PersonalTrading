@@ -1,4 +1,4 @@
-﻿"""生成候选策略：B 因子组合 / C 参数邻域 / D 反向画像 / F AI 自构建。
+"""生成候选策略：B 因子组合 / C 参数邻域 / D 反向画像 / F AI 自构建。
 
     python scripts/generate.py --source factor_combo --n 10 --backtest
     python scripts/generate.py --source neighbourhood --strategy a06-lowvol-dividend
@@ -44,6 +44,9 @@ def _ai_composer(model: str = ""):
         available, _reason = client.available()
         if not available:
             raise SystemExit("模型不可用：检查 .env 里的 DEEPSEEK_API_KEY")
+        # ``from_ai`` reads the model back off the payload: without this every
+        # real generation was filed as provenance.model == "injected".
+        payload["model"] = getattr(client, "model", "") or ""
         user = json.dumps(
             {
                 "已有正式策略": payload["champions"],
@@ -70,12 +73,13 @@ def _ai_composer(model: str = ""):
                     items = value
                     break
         usage = getattr(client, "usage", None)
-        generator.log_ai_usage(
+        if not generator.log_ai_usage(
             getattr(client, "model", "") or "default",
             getattr(usage, "prompt_tokens", 0) or 0,
             getattr(usage, "completion_tokens", 0) or 0,
             len(items),
-        )
+        ):
+            print("[警告] token 记账失败，本次生成没有写入 ai_generations", file=sys.stderr)
         return items
 
     return compose

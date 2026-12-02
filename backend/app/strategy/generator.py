@@ -19,13 +19,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import date
 from typing import Any, Callable, Optional
 
-from app.db import connection
+from app.db import connection, now_iso
 from app.screener import query as screen_query
 from app.strategy import horizon as horizon_mod
 from app.strategy import store
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # B：因子组合
@@ -406,7 +409,9 @@ def from_ai(
                 "query": query,
                 "provenance": {
                     "origin": "ai_composed",
-                    "model": payload.get("model") or "injected",
+                    # ``injected`` used to be the fallback for every real run because
+                    # the composer never reported its model; unnamed now says so.
+                    "model": payload.get("model") or "unspecified",
                     "prompt_id": payload.get("prompt_id") or "strategy-compose@v0.1",
                     "inputs": {
                         "champions": len(payload["champions"]),
@@ -428,8 +433,13 @@ def from_ai(
 
 def log_ai_usage(
     model: str, prompt_tokens: int, completion_tokens: int, candidates: int, batch: str = ""
-) -> None:
-    """F 的 token 记账：不记的话，"AI 生成很便宜"就只是一句感觉。"""
+) -> bool:
+    """F 的 token 记账：不记的话，"AI 生成很便宜"就只是一句感觉。
+
+    Returns ``True`` when the row landed. A swallowed failure once made a real
+    generation look like a test stub (``ai_generations`` empty, provenance
+    ``model: injected``), so the failure is logged and reported instead.
+    """
     try:
         with connection() as conn:
             conn.execute(
@@ -437,8 +447,10 @@ def log_ai_usage(
                 "candidates, batch, created_at) VALUES(?, ?, ?, ?, ?, ?)",
                 (model, prompt_tokens, completion_tokens, candidates, batch, now_iso()),
             )
-    except Exception:  # noqa: BLE001 - 记账失败不该影响生成
-        pass
+        return True
+    except Exception:  # noqa: BLE001 - 记账失败不该影响已生成的候选，但必须留痕
+        log.exception("F 的 token 记账失败（model=%s, batch=%s）", model, batch)
+        return False
 
 
 def insert(items: list[dict[str, Any]], batch: str = "") -> int:

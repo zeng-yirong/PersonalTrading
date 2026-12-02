@@ -8,7 +8,14 @@ from app.strategy import stability, store
 LIMIT = 10
 
 
-def top(limit: int = LIMIT) -> list[dict[str, Any]]:
+def top(limit: int = LIMIT, *, gate_required: bool = True) -> list[dict[str, Any]]:
+    """Rank active strategies by phase-median return.
+
+    ``gate_required`` is the default because these chips feed the screener
+    directly: a candidate that fails a pre-registered gate can still be researched
+    in 策略库, but it must not sit in the preset row as if it were validated.
+    ``refresh`` keeps re-testing without the filter so a failed strategy can return.
+    """
     cohort = stability.latest()
     rows = []
     for s in store.list_strategies():
@@ -16,6 +23,8 @@ def top(limit: int = LIMIT) -> list[dict[str, Any]]:
             continue
         grade = stability.grade(s, cohort)
         if grade is None:
+            continue
+        if gate_required and grade.get("default_gate_passed") is not True:
             continue
         rows.append(dict(id=s["id"], label=s["name"], text=s["notes"] or "", status=s["status"],
                          horizon=s["horizon"], source=s["source"], stability=grade,

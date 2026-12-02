@@ -85,6 +85,7 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
         result["spec"]["params_source"] = params_source
         if (strategy and strategy["status"] == "candidate"
                 and result.get("benchmark_endpoints") is True and result["spec"].get("query")):
+            from app.strategy import horizon as horizon_mod
             from app.strategy.lifecycle import watch_if_excess
 
             saved = ScreenQuery.from_dict(strategy["query"]).to_dict()
@@ -92,13 +93,16 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
             for key in ("title", "explanation", "limit"):
                 saved.pop(key, None)
                 tested.pop(key, None)
+            metrics = result.get("metrics") or {}
+            gate = horizon_mod.gate_check(strategy.get("horizon") or "long", metrics)
             if (saved == tested and await run_in_threadpool(
-                watch_if_excess, strategy_id, (result.get("metrics") or {}).get("excess_cagr_pct"),
-                basis="本次回测", evidence={
+                watch_if_excess, strategy_id, metrics.get("excess_cagr_pct"),
+                basis="本次回测", gate_passed=gate["passed"],
+                evidence={
                     **{k: result["spec"].get(k) for k in ("start", "end", "benchmark", "budget_mode")},
                 },
             )):
-                result.setdefault("warnings", []).append("本次超额年化大于 10%，策略已从「候选」自动转为「观察」。")
+                result.setdefault("warnings", []).append("本次超额年化大于 10% 且过门槛，策略已从「候选」自动转为「观察」。")
     return result
 
 

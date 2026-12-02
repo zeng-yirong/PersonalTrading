@@ -354,9 +354,14 @@ def test_saved_strategy_backtest_auto_watch(app_db, monkeypatch, excess, benchma
     saved = store.get("low-volatility")
     query = {"filters": [{"field": "pe_ttm", "op": "<=", "value": 30}]} if edited else saved["query"]
     payload = backtest.RunModel(query=query, strategy_id=saved["id"])
+    # A passing gate is part of the precondition now, so the fake run must carry
+    # the metrics the horizon gate reads.
     monkeypatch.setattr(backtest.service, "run", lambda body: {
         "spec": {"query": body["query"]}, "benchmark_endpoints": benchmark_ok,
-        "metrics": {"excess_cagr_pct": excess}, "warnings": [],
+        "metrics": {"excess_cagr_pct": excess, "periods": 12, "trades": 80,
+                    "hit_rate_pct": 55.0, "win_loss_ratio": 2.0, "fee_drag_pct": 1.0,
+                    "max_drawdown_pct": -10.0},
+        "warnings": [],
     })
 
     result = asyncio.run(backtest.run_backtest(payload))
@@ -369,6 +374,27 @@ def test_saved_strategy_backtest_auto_watch(app_db, monkeypatch, excess, benchma
     assert len(events) == int(promoted)
     if promoted:
         assert events[0]["actor"] == "auto:backtest"
+
+
+def test_saved_strategy_backtest_does_not_promote_when_gate_fails(app_db, monkeypatch):
+    """High excess is not enough: a failed gate keeps the strategy in 候选."""
+    import asyncio
+
+    from app.routers import backtest
+
+    saved = store.get("low-volatility")
+    payload = backtest.RunModel(query=saved["query"], strategy_id=saved["id"])
+    monkeypatch.setattr(backtest.service, "run", lambda body: {
+        "spec": {"query": body["query"]}, "benchmark_endpoints": True,
+        "metrics": {"excess_cagr_pct": 50.0, "periods": 12, "trades": 80,
+                    "hit_rate_pct": 10.0, "win_loss_ratio": 1.0, "fee_drag_pct": 1.0,
+                    "max_drawdown_pct": -10.0},
+        "warnings": [],
+    })
+
+    result = asyncio.run(backtest.run_backtest(payload))
+    assert store.get(saved["id"])["status"] == "candidate"
+    assert not result["warnings"]
 
 
 def test_scan_marks_stale_when_data_changed(app_db):
@@ -628,14 +654,14 @@ def test_profile_aggregates_multiple_periods(app_db, monkeypatch):
     assert {"total_mv", "pe_ttm", "turnover_rate"} <= fields
 
 # ------------------------------------------------------------------ 预设 = 同批相位中位收益前 10
-def save_phase_fixture(medians):
+def save_phase_fixture(medians, gate=True):
     import json
     from app.backtest.budget import DEFAULT_MARKET_BUDGET
     from app.db import connection
     from app.strategy import stability
 
     grades = {sid: dict(definition=stability.definition(store.get(sid)), median_return_pct=value,
-                        default_return_pct=6.0, default_excess_pct=2.0, default_gate_passed=True,
+                        default_return_pct=6.0, default_excess_pct=2.0, default_gate_passed=gate,
                         start="2025-12-01", end="2026-12-01") for sid, value in medians.items()}
     with connection() as db:
         db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) "
@@ -686,6 +712,96 @@ def test_stability_publishes_independent_windows_together(app_db, monkeypatch, t
     assert (g["year2"]["median_return_pct"], g["year2"]["median_excess_cagr_pct"]) == (7.3, two_year_excess)
     assert g["year2"]["window_digest"] == "730"
     assert store.get(strategy["id"])["status"] == ("watch" if two_year_excess > 10 else "candidate")
+
+
+def test_presets_skip_gate_failing_strategies(app_db):
+    """Clips feed the screener directly: a failed gate keeps the name out of the row."""
+    from app.strategy import top_presets
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    save_phase_fixture({"low-valuation": 99.0})
+    assert [row["id"] for row in top_presets.top(limit=10)] == ["low-valuation"]
+
+    save_phase_fixture({"low-valuation": 99.0}, gate=False)
+    assert top_presets.top(limit=10) == []
+    assert [row["id"] for row in top_presets.top(limit=10, gate_required=False)] == ["low-valuation"]
+
+
+def test_stability_never_promotes_a_candidate_that_fails_the_gate(app_db, monkeypatch):
+    """Strong median excess is not enough: the representative run must pass the gate."""
+    from datetime import date
+    from app.strategy import stability
+
+    strategy = store.get("low-valuation")
+    end = date(2026, 12, 1)
+    monkeypatch.setattr(stability, "population", lambda: [strategy])
+    monkeypatch.setattr(stability.panel, "latest_trade_date", lambda: end)
+
+    def calculate(start, end, strategies):
+        span = (end - start).days
+        query, params = stability.definition(strategies[0])
+        cfg = dict(query=query, **params, start=start.isoformat(), end=end.isoformat(),
+                   budget_mode="market_v4")
+        return dict(window={"digest": str(span)}, strategies=[dict(
+            id=strategy["id"], spec=cfg, median=span / 100, median_excess=88.0,
+            default=99, low=-5, high=99, spread=104, profitable=12,
+            phases=list(range(20)), excess=88, gate=False,
+        )])
+
+    monkeypatch.setattr(stability, "calculate", calculate)
+    assert stability.rebuild() == 1
+    assert store.get(strategy["id"])["status"] == "candidate"
+    assert store.list_events(strategy["id"]) == []
+
+
+def test_ai_provenance_records_the_real_model(app_db):
+    from app.strategy import generator
+
+    def composer(payload):
+        payload["model"] = "deepseek-flash"
+        return [dict(name="测试F", hypothesis="h", invalidation="失效条件", horizon="short",
+                     filters=[{"field": "pe_ttm", "op": "<=", "value": 20}],
+                     sort=[{"field": "roe", "desc": True}])]
+
+    items = generator.from_ai(composer, limit=1)
+    assert items and items[0]["provenance"]["model"] == "deepseek-flash"
+    assert items[0]["provenance"]["origin"] == "ai_composed"
+
+
+def test_ai_provenance_marks_an_unnamed_model(app_db):
+    from app.strategy import generator
+
+    def composer(_payload):
+        return [dict(name="测试F2", hypothesis="h", invalidation="失效条件", horizon="short",
+                     filters=[{"field": "pe_ttm", "op": "<=", "value": 20}],
+                     sort=[{"field": "roe", "desc": True}])]
+
+    items = generator.from_ai(composer, limit=1)
+    assert items and items[0]["provenance"]["model"] == "unspecified"
+
+
+def test_ai_usage_failure_is_logged_not_swallowed(app_db, monkeypatch, caplog):
+    from app.strategy import generator
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(generator, "connection", boom)
+    with caplog.at_level("ERROR"):
+        assert generator.log_ai_usage("deepseek-flash", 10, 5, 2, "gen-x") is False
+    assert "token 记账失败" in caplog.text
+
+
+def test_ai_usage_writes_a_row(app_db):
+    from app.db import connection
+    from app.strategy import generator
+
+    assert generator.log_ai_usage("deepseek-flash", 10, 5, 2, "gen-x") is True
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM ai_generations ORDER BY id DESC LIMIT 1").fetchone()
+    assert (row["model"], row["prompt_tokens"], row["completion_tokens"],
+            row["candidates"], row["batch"]) == ("deepseek-flash", 10, 5, 2, "gen-x")
 
 
 def test_top_presets_ignores_retired_and_paused(app_db):

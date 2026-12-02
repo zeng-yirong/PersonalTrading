@@ -120,7 +120,10 @@ def rebuild():
             for label, window in (("近一年", grade), ("近二年", grade["year2"])):
                 if lifecycle.watch_if_excess(
                     s["id"], window["median_excess_cagr_pct"],
-                    basis=f"{label}全起点中位", evidence={
+                    basis=f"{label}全起点中位",
+                    # 门槛以 1 年默认起点那次为准（与 lifecycle.latest_gate 同口径）
+                    gate_passed=grade.get("default_gate_passed"),
+                    evidence={
                         "start": window["start"], "end": window["end"],
                         "benchmark": "000300.SH", "budget_mode": grade["budget_mode"],
                     }, conn=db,

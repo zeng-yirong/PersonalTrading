@@ -1,4 +1,4 @@
-﻿"""状态机自动化：把「更新」环节做成每周自动跑，而不是靠人点按钮。
+"""状态机自动化：把「更新」环节做成每周自动跑，而不是靠人点按钮。
 
 三条规则（全部写死，不提供参数界面）：
 
@@ -31,8 +31,18 @@ WATCH_EXCESS_THRESHOLD = 10.0  # percentage points; strictly greater
 
 
 def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,
-                    evidence: dict[str, Any], conn=None) -> bool:
-    """Promote a candidate once and audit the backtest that triggered it."""
+                    evidence: dict[str, Any], gate_passed: Optional[bool] = None,
+                    conn=None) -> bool:
+    """Promote a candidate once and audit the backtest that triggered it.
+
+    ``gate_passed`` is a precondition, not a tie-breaker: a candidate whose
+    representative run fails a pre-registered gate never enters 观察, however
+    strong the median excess looks. On 2026-12-02 the median-only rule put a
+    strategy with 盈亏比 1.28 into 观察 and the preset list; omissions now refuse
+    instead of promoting, so a missing gate cannot silently pass.
+    """
+    if gate_passed is not True:
+        return False
     if (isinstance(excess, bool) or not isinstance(excess, (int, float))
             or not isfinite(excess) or excess <= WATCH_EXCESS_THRESHOLD):
         return False
