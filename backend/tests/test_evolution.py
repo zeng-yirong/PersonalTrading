@@ -23,6 +23,23 @@ def panel(tmp_path, monkeypatch):
     store.init_schema()
     days = [date(2026, 9, 1) + timedelta(days=index) for index in range(45)]
     store.upsert_calendar([(day, True) for day in days], "test")
+    # 建账要求策略库里有短 / 中 / 长线各一条可用策略（模板已不再参与建账），
+    # 且 paper_books.strategy_id 唯一，所以短线与中线各给两条。
+    with connection() as conn:
+        conn.executemany(
+            "INSERT INTO strategies(id, name, query_json, params_json, source, horizon, "
+            "status, created_at, invalidation) VALUES(?, ?, ?, '{}', 'test', ?, 'candidate', ?, ?)",
+            [
+                (key, key, json.dumps({"filters": []}), horizon, days[0].isoformat(), "测试用失效条件")
+                for key, horizon in (
+                    ("test-short-1", "short"),
+                    ("test-short-2", "short"),
+                    ("test-mid-1", "mid"),
+                    ("test-mid-2", "mid"),
+                    ("test-long-1", "long"),
+                )
+            ],
+        )
     agents.ensure_policies(days[0])
     return days
 
