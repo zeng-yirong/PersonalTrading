@@ -1,4 +1,4 @@
-﻿"""策略库：种子、状态机、成绩读取。"""
+"""策略库：种子、状态机、成绩读取。"""
 
 from __future__ import annotations
 
@@ -186,6 +186,13 @@ def test_retired_can_be_restored_to_candidate(app_db):
     assert restored["status"] == "candidate"
     assert restored["retire_reason"] == "测试淘汰"     # 历史留在库里
 
+
+def test_paused_can_resume_as_candidate(app_db):
+    """暂停不是淘汰：去重后留下的最优策略可以恢复候选继续跑。"""
+    store.set_status("low-valuation", "paused", "相关性去重")
+    resumed = store.set_status("low-valuation", "candidate", "同族最优，恢复候选")
+    assert resumed["status"] == "candidate"
+
 def test_retire_is_disabled_by_default(app_db):
     """淘汰默认关闭：API 返回 403，恢复不受影响。"""
     import asyncio
@@ -291,7 +298,7 @@ def test_backtest_run_uses_strategy_params(app_db, monkeypatch):
 
     captured: dict = {}
 
-    def fake_run(body, persist=True):
+    def fake_run(body):
         captured.update(body)
         return {"spec": {"rebalance": body.get("rebalance")}, "metrics": {}}
 
@@ -316,7 +323,7 @@ def test_backtest_run_marks_manual_params(app_db, monkeypatch):
     captured: dict = {}
     monkeypatch.setattr(
         backtest_service, "run",
-        lambda body, persist=True: captured.update(body) or {"spec": {}, "metrics": {}},
+        lambda body: captured.update(body) or {"spec": {}, "metrics": {}},
     )
 
     payload = backtest_router.RunModel(
@@ -332,23 +339,22 @@ def test_backtest_run_marks_manual_params(app_db, monkeypatch):
     assert result["spec"]["params_source"] == "manual"
 
 
-@pytest.mark.parametrize(("excess", "benchmark_ok", "edited", "persist", "promoted"), [
-    (10.0001, True, False, True, True),
-    (10.0, True, False, True, False),
-    (20.0, False, False, True, False),
-    (20.0, True, True, True, False),
-    (20.0, True, False, False, False),
+@pytest.mark.parametrize(("excess", "benchmark_ok", "edited", "promoted"), [
+    (10.0001, True, False, True),
+    (10.0, True, False, False),
+    (20.0, False, False, False),
+    (20.0, True, True, False),
 ])
 def test_saved_strategy_backtest_auto_watch(app_db, monkeypatch, excess, benchmark_ok,
-                                           edited, persist, promoted):
+                                           edited, promoted):
     import asyncio
 
     from app.routers import backtest
 
     saved = store.get("low-volatility")
     query = {"filters": [{"field": "pe_ttm", "op": "<=", "value": 30}]} if edited else saved["query"]
-    payload = backtest.RunModel(query=query, strategy_id=saved["id"], persist=persist)
-    monkeypatch.setattr(backtest.service, "run", lambda body, persist: {
+    payload = backtest.RunModel(query=query, strategy_id=saved["id"])
+    monkeypatch.setattr(backtest.service, "run", lambda body: {
         "spec": {"query": body["query"]}, "benchmark_endpoints": benchmark_ok,
         "metrics": {"excess_cagr_pct": excess}, "warnings": [],
     })

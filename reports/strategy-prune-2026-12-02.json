@@ -1,0 +1,229 @@
+{
+  "created_at": "2026-12-02T23:09:16+08:00",
+  "threshold": 0.8,
+  "deleted": [
+    "c-b37697a380",
+    "c-ea4294b3de",
+    "b-2bbc350185",
+    "b-ddd159eaac",
+    "b-de72586612",
+    "b-edc8a47f7d",
+    "b-05b6e2ed6c",
+    "b-93493d056d",
+    "b-0a9731d0b4",
+    "b-79e14f9176",
+    "e-4c2d032090"
+  ],
+  "restored": [
+    "b-603f813ebf"
+  ],
+  "plan": {
+    "threshold": 0.8,
+    "families": [
+      {
+        "size": 3,
+        "keep": {
+          "id": "a14-below-book-repair",
+          "name": "破净待修复",
+          "status": "champion",
+          "excess": 7.8267
+        },
+        "drop": [
+          {
+            "id": "c-b37697a380",
+            "name": "破净待修复（profit_yoy down）",
+            "status": "watch",
+            "excess": 7.8267,
+            "correlation": 1.0
+          },
+          {
+            "id": "c-ea4294b3de",
+            "name": "破净待修复（pb/roe down）",
+            "status": "paused",
+            "excess": 6.2849,
+            "correlation": 0.971
+          }
+        ]
+      },
+      {
+        "size": 5,
+        "keep": {
+          "id": "b-417b21293d",
+          "name": "量价相关 20 日≤-0.1·量价相关 5 日≤0.05",
+          "status": "watch",
+          "excess": 15.116
+        },
+        "drop": [
+          {
+            "id": "b-2bbc350185",
+            "name": "量价相关 20 日≤0.0·量价相关 5 日≤0.05",
+            "status": "paused",
+            "excess": 15.116,
+            "correlation": 1.0
+          },
+          {
+            "id": "b-ddd159eaac",
+            "name": "量价相关 20 日≤-0.1·量价相关 5 日≤-0.1",
+            "status": "paused",
+            "excess": 14.9568,
+            "correlation": 0.969
+          },
+          {
+            "id": "b-de72586612",
+            "name": "量价相关 20 日≤0.0·量价相关 5 日≤-0.1",
+            "status": "paused",
+            "excess": 14.9568,
+            "correlation": 0.969
+          },
+          {
+            "id": "b-edc8a47f7d",
+            "name": "量价相关 20 日≤0.0425·量价相关 5 日≤0.4721",
+            "status": "paused",
+            "excess": 9.855,
+            "correlation": 0.951
+          }
+        ]
+      },
+      {
+        "size": 5,
+        "keep": {
+          "id": "b-603f813ebf",
+          "name": "量价相关 20 日≤-0.2362·上影线占比≤0.9638",
+          "status": "paused",
+          "excess": 5.9452
+        },
+        "drop": [
+          {
+            "id": "b-05b6e2ed6c",
+            "name": "量价相关 20 日≤-0.1·上影线占比≤4.0",
+            "status": "paused",
+            "excess": 2.5718,
+            "correlation": 0.801
+          },
+          {
+            "id": "b-93493d056d",
+            "name": "量价相关 20 日≤0.0·上影线占比≤4.0",
+            "status": "paused",
+            "excess": 2.5718,
+            "correlation": 0.801
+          },
+          {
+            "id": "b-0a9731d0b4",
+            "name": "量价相关 20 日≤0.0·上影线占比≤2.0",
+            "status": "paused",
+            "excess": -0.0214,
+            "correlation": 0.917
+          },
+          {
+            "id": "b-79e14f9176",
+            "name": "量价相关 20 日≤-0.1·上影线占比≤2.0",
+            "status": "paused",
+            "excess": -0.0214,
+            "correlation": 0.917
+          }
+        ]
+      }
+    ],
+    "keep": [],
+    "restore": [
+      {
+        "id": "b-603f813ebf",
+        "name": "量价相关 20 日≤-0.2362·上影线占比≤0.9638",
+        "excess": 5.9452
+      }
+    ],
+    "drop": [
+      {
+        "id": "c-b37697a380",
+        "name": "破净待修复（profit_yoy down）",
+        "status": "watch",
+        "source": "neighbourhood",
+        "excess": 7.8267
+      },
+      {
+        "id": "c-ea4294b3de",
+        "name": "破净待修复（pb/roe down）",
+        "status": "paused",
+        "source": "neighbourhood",
+        "excess": 6.2849
+      },
+      {
+        "id": "b-2bbc350185",
+        "name": "量价相关 20 日≤0.0·量价相关 5 日≤0.05",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 15.116
+      },
+      {
+        "id": "b-ddd159eaac",
+        "name": "量价相关 20 日≤-0.1·量价相关 5 日≤-0.1",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 14.9568
+      },
+      {
+        "id": "b-de72586612",
+        "name": "量价相关 20 日≤0.0·量价相关 5 日≤-0.1",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 14.9568
+      },
+      {
+        "id": "b-edc8a47f7d",
+        "name": "量价相关 20 日≤0.0425·量价相关 5 日≤0.4721",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 9.855
+      },
+      {
+        "id": "b-05b6e2ed6c",
+        "name": "量价相关 20 日≤-0.1·上影线占比≤4.0",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 2.5718
+      },
+      {
+        "id": "b-93493d056d",
+        "name": "量价相关 20 日≤0.0·上影线占比≤4.0",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": 2.5718
+      },
+      {
+        "id": "b-0a9731d0b4",
+        "name": "量价相关 20 日≤0.0·上影线占比≤2.0",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": -0.0214
+      },
+      {
+        "id": "b-79e14f9176",
+        "name": "量价相关 20 日≤-0.1·上影线占比≤2.0",
+        "status": "paused",
+        "source": "factor_combo",
+        "excess": -0.0214
+      },
+      {
+        "id": "e-4c2d032090",
+        "name": "银行·主题",
+        "status": "paused",
+        "source": "theme",
+        "excess": null
+      }
+    ],
+    "themes": [
+      {
+        "id": "e-4c2d032090",
+        "name": "银行·主题",
+        "status": "paused"
+      }
+    ],
+    "protected": [
+      "a14-below-book-repair",
+      "a40-dividend-flow",
+      "t01-kdj-oversold",
+      "t04-boll-lower",
+      "t05-boll-breakout"
+    ]
+  }
+}

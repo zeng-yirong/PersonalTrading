@@ -1,4 +1,4 @@
-﻿"""策略库：实体、状态机、以及"最近一批成绩"的读取。
+"""策略库：实体、状态机、以及"最近一批成绩"的读取。
 
 策略以前只是 `presets.json` 里的常量——不能新增、不能下架、不能留档。这里把它变成
 一张表，并把"每周跑一次"的结果写进 `strategy_runs`（1 年 / 2 年两个窗口各一行）。
@@ -18,7 +18,8 @@ from typing import Any, Optional
 from app.db import connection, now_iso
 
 STATUSES = ("template", "candidate", "watch", "champion", "retired", "paused")
-UP = {"template": "candidate", "candidate": "watch", "watch": "champion", "retired": "watch"}
+UP = {"template": "candidate", "candidate": "watch", "watch": "champion",
+      "retired": "watch", "paused": "candidate"}
 DOWN = {"champion": "watch", "watch": "candidate", "retired": "candidate"}
 
 

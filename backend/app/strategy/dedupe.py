@@ -6,7 +6,7 @@ B 来源一次就生成了 5 条「量价相关」组合（+15%、回撤 −5%�
 
 规则：
 * 日收益相关 ≥ 阈值（默认 0.8）视为同一族；
-* 每族只留一条：先看状态（champion > watch > candidate），再看近一年超额；
+* 每族只留**回测效果最好**的一条（近一年超额最高，同分再看状态与 id）；
 * 其余转 ``paused``（不是淘汰——淘汰默认关闭，且这些条件本身没错，只是重复）。
 """
 
@@ -110,7 +110,8 @@ def plan(threshold: float = DEFAULT_THRESHOLD) -> list[dict[str, Any]]:
     for group in groups:
         if len(group) == 1:
             continue
-        group.sort(key=lambda row: (RANK.get(row["status"], 9), -(row["excess"] or -999)))
+        group.sort(key=lambda row: (-(row["excess"] if row["excess"] is not None else -999),
+                                    RANK.get(row["status"], 9), row["id"]))
         keeper = group[0]
         pairs = []
         for other in group[1:]:
