@@ -4,6 +4,10 @@
 
 ## 未发布（v0.10.1）
 
+- 自动升降级成体系（`strategy/ladder.py`，`ladder-v1`）：新增 `strategy_decisions` 台账（每策略每批次一行，`reason_code` + 证据 + 规则版本，同批次幂等）。候选「门槛 + 中位超额 >10%」单期进观察；观察满 4 周 + 门槛 + 组内名额（短 6 / 中 6 / 长 4）升正式，名额满时领先现任最弱正式 ≥2pp 的挑战者顶替；观察/正式「门槛连续两期不过」才降级，正式另有「排名连续两期掉出名额×2」。缺成绩 / 成绩过期（>2 周）只记 `no_score` / `stale`，不改状态
+- 单一写入方：`stability.rebuild()` 不再顺手晋级（只算成绩），改状态只由 ladder 做；`refresh.full()`（全量回测按钮）与周度任务第 4 步都走 ladder；手动回测的即时晋升保留为例外，理由里标明「即时晋升例外」。`store.set_status` 支持写指标快照，`list_events` 回传 `metrics`，升降级不再产生重复事件
+- CLI / API：`scripts/ladder.py --dry-run / --explain <id> / --history`、`GET /api/strategies/decisions?batch_end=&limit=`
+
 - 长线门槛改看 2 年窗口：1 年 20 日调仓只有 12 期，胜率只能是 5/12、6/12、7/12 三个值（实测 8 条策略全卡在 5/12），`gate_check` 增加 `secondary`（2 年指标）并在长线胜率上优先采用，`checks[].window` 标明用的哪个窗口；全量回测用同批 2 年成绩，其余入口用最近一次已有 2 年成绩，缺失时退回 1 年。按新口径 5 条长线策略可过门槛
 - 候选→观察只剩一条规则：`lifecycle.watch_if_excess` 统一「门槛 + 超额 >10%」，周度生成、`generate.py --promote`、`seed_manual_batch` 不再直接 `set_status('watch')`；`actor` 可区分 auto:cycle / auto:backtest
 - 观察不过门槛自动回候选：`lifecycle.run()` 新增 watch→candidate（最近一次 1 年门槛不过即降，写 `strategy_events`，actor=auto:lifecycle），首次运行清理 10 条带病观察；`watch_since` 改为离开观察即清零，避免"降级再升级"继承旧日期跳过 4 周观察期

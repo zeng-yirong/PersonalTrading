@@ -8,7 +8,7 @@ from app.db import connection, now_iso
 from app.backtest import budget, data, engine, features, spec
 from app.data import fingerprint, store as panel
 from app.screener.query import ScreenQuery
-from app.strategy import horizon, lifecycle, store
+from app.strategy import horizon, store
 
 ACTIVE = ("candidate", "watch", "champion")
 
@@ -18,7 +18,8 @@ def population(include_templates=True):
     return [s for s in store.list_strategies() if s["status"] in ACTIVE]
 
 
-def calculate(start, end, strategies):
+def calculate(start, end, strategies, secondary=None):
+    """跑一批起点；``secondary`` 是 2 年窗口的默认起点指标（长线胜率用）。"""
     days = panel.get_trade_days(start, end)
     configs = {s["id"]: horizon.params_for(s["horizon"], s["params"])
                for s in strategies}
@@ -65,7 +66,10 @@ def calculate(start, end, strategies):
             values = [p["total_return_pct"] for p in phases]
             results.append(dict(id=s["id"], name=s["name"], status=s["status"], horizon=s["horizon"],
                                 spec=settings.to_dict(), phases=phases, default=values[0],
-                                excess=base["excess_cagr_pct"], gate=horizon.gate_check(s["horizon"], base)["passed"],
+                                default_metrics=base,
+                                excess=base["excess_cagr_pct"],
+                                gate=horizon.gate_check(s["horizon"], base,
+                                                        secondary=(secondary or {}).get(s["id"]))["passed"],
                                 median=median(values), median_excess=median(p["excess_cagr_pct"] for p in phases),
                                 low=min(values), high=max(values),
                                 spread=round(max(values)-min(values), 4),
@@ -88,9 +92,12 @@ def rebuild():
         raise ValueError("尚无交易日行情")
     start = end - timedelta(days=365)
     strategies = population()
-    report = calculate(start, end, strategies)
+    # 先算 2 年窗口，再算 1 年：长线门槛的胜率看 2 年那 24 期
     two = calculate(end - timedelta(days=730), end, strategies)
     year2 = {r["id"]: r for r in two["strategies"]}
+    report = calculate(start, end, strategies,
+                       secondary={sid: r.get("default_metrics") or {}
+                                  for sid, r in year2.items()})
     if strategies != population():
         raise ValueError("回测期间策略库已变更，请重新刷新")
     grades = {}
@@ -113,22 +120,8 @@ def rebuild():
     with connection() as db:
         db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) VALUES (?,?,?,?)",
                    (end.isoformat(), budget.DEFAULT_MARKET_BUDGET, now_iso(), json.dumps(grades)))
-        for s in strategies:
-            if s["status"] != "candidate":
-                continue
-            grade = grades[s["id"]]
-            for label, window in (("近一年", grade), ("近二年", grade["year2"])):
-                if lifecycle.watch_if_excess(
-                    s["id"], window["median_excess_cagr_pct"],
-                    basis=f"{label}全起点中位",
-                    # 门槛以 1 年默认起点那次为准（与 lifecycle.latest_gate 同口径）
-                    gate_passed=grade.get("default_gate_passed"),
-                    evidence={
-                        "start": window["start"], "end": window["end"],
-                        "benchmark": "000300.SH", "budget_mode": grade["budget_mode"],
-                    }, conn=db,
-                ):
-                    break
+    # 这里只算成绩，不碰 strategies.status：升降级由 strategy/ladder.py 统一裁决，
+    # 否则两个写入方会在同一周给出互相矛盾的结论。
     return len(grades)
 
 

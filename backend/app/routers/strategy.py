@@ -1,4 +1,4 @@
-﻿"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
+"""策略库 API：列表、创建、状态迁移、克隆、单条重跑。"""
 
 from __future__ import annotations
 
@@ -63,6 +63,16 @@ async def full_backtest_status(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"任务 {job_id} 不存在或已过期")
     return job
+
+
+@router.get("/decisions")
+async def ladder_decisions(
+    batch_end: Optional[str] = None, limit: int = Query(200, ge=1, le=1000)
+) -> dict[str, Any]:
+    """自动升降级台账：每周每策略一行，含 reason_code 与证据。"""
+    from app.strategy import ladder
+
+    return {"decisions": await run_in_threadpool(ladder.decisions, batch_end, limit)}
 
 
 @router.get("/retire-suggestions")

@@ -86,9 +86,12 @@ def refresh(limit: int = 10) -> dict[str, Any]:
 
 
 def full(limit: int = 10) -> dict[str, Any]:
-    """全量回测：周度批次 + 刷新前 N。"""
+    """全量回测：周度批次 + 刷新前 N + 自动升降级。"""
+    from app.strategy import ladder
+
     batch = ranking.run_all(persist=True)
     summary = refresh(limit=limit)
+    decided = ladder.run(apply_changes=True)
     return {
         "batch_id": batch.get("id"),
         "rows": len(batch.get("rows") or []),
@@ -97,4 +100,8 @@ def full(limit: int = 10) -> dict[str, Any]:
         "failed": summary["failed"],
         "presets": summary["presets"],
         "source": summary["source"],
+        "ladder": {"batch_end": decided.get("batch_end"),
+                   "changed": [{"id": item["strategy_id"], "to": item["to_status"],
+                                "why": item["reason_code"]}
+                               for item in decided.get("changed") or []]},
     }

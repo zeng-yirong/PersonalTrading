@@ -488,34 +488,32 @@ def test_entering_watch_records_start_time(app_db):
     assert events[0]["actor"] == "manual"
 
 
-def test_lifecycle_promotes_only_after_four_weeks(app_db):
-    from app.strategy import lifecycle
+def test_ladder_promotes_watch_after_four_weeks(app_db):
+    from datetime import date
+
+    from app.db import connection
+    from app.strategy import ladder
 
     store.set_status("low-volatility", "candidate", "先转候选")
     store.set_status("low-volatility", "watch", "进观察")
-    store.save_run("low-volatility", "1y", {
-        "periods": 12, "excess_cagr_pct": 9.0, "max_drawdown_pct": -12.0, "hit_rate_pct": 60.0,
-        "gate": {"passed": True, "checks": [], "failures": []},
-    })
+    save_phase_fixture({"low-volatility": 12.0}, gate=True, excess=20.0)
 
     # 刚进观察：不能晋级
-    result = lifecycle.run()
-    assert not [row for row in result["promoted"] if row["id"] == "low-volatility"]
-    assert any(row["id"] == "low-volatility" for row in result["waiting"])
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert store.get("low-volatility")["status"] == "watch"
+    row = next(item for item in result["decisions"] if item["strategy_id"] == "low-volatility")
+    assert row["reason_code"] == "watch_too_short"
 
-    # 把观察起点改到 60 天前：应自动晋级
-    from app.db import connection
-
+    # 观察满 4 周：按名额晋级（新批次才会重新裁决，同批次是幂等的）
     with connection() as conn:
-        conn.execute(
-            "UPDATE strategies SET watch_since = '2026-09-01T00:00:00+08:00' WHERE id = ?",
-            ("low-volatility",),
-        )
-    result = lifecycle.run()
-    promoted = {row["id"] for row in result["promoted"]}
-    assert "low-volatility" in promoted
+        conn.execute("UPDATE strategies SET watch_since = '2026-09-01T00:00:00+08:00' "
+                     "WHERE id = ?", ("low-volatility",))
+    save_phase_fixture({"low-volatility": 12.0}, gate=True, excess=20.0, end="2026-12-08")
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 9))
     assert store.get("low-volatility")["status"] == "champion"
-    assert store.list_events("low-volatility")[0]["actor"] == "auto:lifecycle"
+    row = next(item for item in result["decisions"] if item["strategy_id"] == "low-volatility")
+    assert row["reason_code"] == "gate_pass_slot_free"
+    assert store.list_events("low-volatility")[0]["actor"] == "auto:ladder"
 
 
 def test_long_gate_reads_the_two_year_hit_rate():
@@ -535,21 +533,44 @@ def test_long_gate_reads_the_two_year_hit_rate():
     assert fallback["window"] == "1y"
 
 
-def test_lifecycle_reverts_watch_that_fails_the_gate(app_db):
-    from app.strategy import lifecycle
+def test_ladder_demotes_only_after_two_failed_periods(app_db):
+    from datetime import date
+
+    from app.strategy import ladder
 
     store.set_status("low-volatility", "candidate", "先转候选")
     store.set_status("low-volatility", "watch", "进观察")
-    store.save_run("low-volatility", "1y", {
-        "periods": 12, "excess_cagr_pct": -5.0, "max_drawdown_pct": -40.0, "hit_rate_pct": 30.0,
-        "gate": {"passed": False, "checks": [], "failures": ["最大回撤 ≥-25%"]},
-    })
 
-    result = lifecycle.run()
-    assert [row["id"] for row in result["reverted"]] == ["low-volatility"]
-    item = store.get("low-volatility")
-    assert item["status"] == "candidate" and item["watch_since"] is None
-    assert store.list_events("low-volatility")[0]["actor"] == "auto:lifecycle"
+    # 只有一期不过：维持
+    save_phase_fixture({"low-volatility": 10.0}, gate=True, end="2026-11-25")
+    save_phase_fixture({"low-volatility": 10.0}, gate=False, end="2026-12-01")
+    ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert store.get("low-volatility")["status"] == "watch"
+
+    # 连续两期不过：回候选，观察计时清零
+    save_phase_fixture({"low-volatility": 10.0}, gate=False, end="2026-12-08")
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 9))
+    assert store.get("low-volatility")["status"] == "candidate"
+    assert store.get("low-volatility")["watch_since"] is None
+    row = next(item for item in result["decisions"] if item["strategy_id"] == "low-volatility")
+    assert row["reason_code"] == "gate_fail_streak"
+
+
+def test_ladder_promotes_candidate_on_a_single_period(app_db):
+    from datetime import date
+
+    from app.strategy import ladder
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    save_phase_fixture({"low-valuation": 10.0}, gate=True, excess=15.0)
+    ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert store.get("low-valuation")["status"] == "watch"
+
+    # 超额不够就不升
+    store.set_status("high-dividend", "candidate", "转候选")
+    save_phase_fixture({"high-dividend": 3.0}, gate=True, excess=4.0, end="2026-12-08")
+    ladder.run(apply_changes=True, today=date(2026, 12, 9))
+    assert store.get("high-dividend")["status"] == "candidate"
 
 
 def test_watch_clock_restarts_after_a_downgrade(app_db):
@@ -567,23 +588,92 @@ def test_watch_clock_restarts_after_a_downgrade(app_db):
     assert store.get("low-volatility")["watch_since"] != "2026-09-01T00:00:00+08:00"
 
 
-def test_lifecycle_demotes_champion_when_gate_fails(app_db):
-    from app.strategy import lifecycle
+def test_ladder_champion_demotes_after_two_failed_periods(app_db):
+    from datetime import date
+
+    from app.strategy import ladder
 
     store.set_status("low-volatility", "candidate", "先转候选")
     store.set_status("low-volatility", "watch", "进观察")
     store.set_status("low-volatility", "champion", "人工转正")
-    store.save_run("low-volatility", "1y", {
-        "periods": 12, "excess_cagr_pct": -5.0, "max_drawdown_pct": -40.0, "hit_rate_pct": 30.0,
-        "gate": {"passed": False, "checks": [], "failures": ["最大回撤 ≥-25%"]},
-    })
 
-    result = lifecycle.run()
-    assert {row["id"] for row in result["demoted"]} == {"low-volatility"}
+    save_phase_fixture({"low-volatility": 10.0}, gate=False, end="2026-11-25")
+    save_phase_fixture({"low-volatility": 10.0}, gate=False, end="2026-12-01")
+    ladder.run(apply_changes=True, today=date(2026, 12, 3))
     assert store.get("low-volatility")["status"] == "watch"
     event = store.list_events("low-volatility")[0]
-    assert event["to_status"] == "watch" and "自动降级" in (event["reason"] or "")
-    assert event["actor"] == "auto:lifecycle"
+    assert event["to_status"] == "watch" and event["actor"] == "auto:ladder"
+    assert (event["metrics"] or {}).get("rank") == 1
+
+
+def test_ladder_is_idempotent_for_the_same_batch(app_db):
+    from datetime import date
+
+    from app.db import connection
+    from app.strategy import ladder
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    save_phase_fixture({"low-valuation": 10.0}, gate=True, excess=15.0)
+    first = ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert first["applied"] == 1
+    second = ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert second["applied"] == 0
+    assert all(item["reason_code"] == "already_decided" for item in second["decisions"])
+    with connection() as conn:
+        rows = conn.execute("SELECT COUNT(*) FROM strategy_decisions WHERE batch_end = ?",
+                            ("2026-12-01",)).fetchone()[0]
+    assert rows == 1
+
+
+def test_ladder_challenger_must_beat_the_weakest_champion(app_db, monkeypatch):
+    from datetime import date
+
+    from app.db import connection
+    from app.strategy import ladder
+
+    monkeypatch.setattr(ladder, "SLOTS", {"short": 1, "mid": 1, "long": 1})
+    query = {"filters": [{"field": "pe_ttm", "op": "<=", "value": 20}]}
+    weak = store.create("弱正式", query, horizon="short", strategy_id="weak-1")
+    strong = store.create("强挑战", {**query, "sort": [{"field": "roe", "desc": True}]},
+                          horizon="short", strategy_id="strong-1")
+    for sid in ("weak-1", "strong-1"):
+        store.set_status(sid, "candidate", "进候选")
+    store.set_status("weak-1", "watch", "进观察")
+    store.set_status("weak-1", "champion", "转正")
+    store.set_status("strong-1", "watch", "进观察")
+    with connection() as conn:
+        conn.execute("UPDATE strategies SET watch_since = '2026-09-01T00:00:00+08:00' "
+                     "WHERE id IN ('weak-1', 'strong-1')")
+
+    # 名额满：挑战者只领先 1pp，不动
+    save_phase_fixture({"weak-1": 5.0, "strong-1": 9.0}, gate=True,
+                       excess={"weak-1": 5.0, "strong-1": 6.0})
+    ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert store.get("strong-1")["status"] == "watch"
+    assert store.get("weak-1")["status"] == "champion"
+
+    # 领先 ≥2pp：顶替
+    save_phase_fixture({"weak-1": 5.0, "strong-1": 12.0}, gate=True,
+                       excess={"weak-1": 5.0, "strong-1": 9.0}, end="2026-12-08")
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 9))
+    assert store.get("strong-1")["status"] == "champion"
+    assert store.get("weak-1")["status"] == "watch"
+    codes = {item["strategy_id"]: item["reason_code"] for item in result["decisions"]}
+    assert codes["strong-1"] == "challenger_beats_incumbent"
+
+
+def test_ladder_skips_stale_cohort(app_db):
+    from datetime import date
+
+    from app.strategy import ladder
+
+    store.set_status("low-valuation", "candidate", "转候选")
+    save_phase_fixture({"low-valuation": 10.0}, gate=True, excess=99.0, end="2026-01-01")
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 3))
+    assert result["stale"] is True and result["applied"] == 0
+    assert store.get("low-valuation")["status"] == "candidate"
+    assert all(item["action"] == "skip" for item in result["decisions"])
+
 
 # ------------------------------------------------------------------ 淘汰判定（只建议）
 def test_weekly_returns_and_losing_streak():
@@ -703,18 +793,27 @@ def test_profile_aggregates_multiple_periods(app_db, monkeypatch):
     assert {"total_mv", "pe_ttm", "turnover_rate"} <= fields
 
 # ------------------------------------------------------------------ 预设 = 同批相位中位收益前 10
-def save_phase_fixture(medians, gate=True):
+def save_phase_fixture(medians, gate=True, end="2026-12-01", excess=None):
     import json
     from app.backtest.budget import DEFAULT_MARKET_BUDGET
     from app.db import connection
     from app.strategy import stability
 
-    grades = {sid: dict(definition=stability.definition(store.get(sid)), median_return_pct=value,
-                        default_return_pct=6.0, default_excess_pct=2.0, default_gate_passed=gate,
-                        start="2025-12-01", end="2026-12-01") for sid, value in medians.items()}
+    def gate_of(sid):
+        return gate.get(sid, True) if isinstance(gate, dict) else gate
+
+    def excess_of(sid, value):
+        return excess.get(sid, value) if isinstance(excess, dict) else (excess if excess is not None else value)
+
+    grades = {sid: dict(definition=stability.definition(store.get(sid)),
+                        median_return_pct=value,
+                        median_excess_cagr_pct=excess_of(sid, value),
+                        default_return_pct=6.0, default_excess_pct=2.0,
+                        default_gate_passed=gate_of(sid),
+                        start="2025-12-01", end=end) for sid, value in medians.items()}
     with connection() as db:
         db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) "
-                   "VALUES('2026-12-01',?,'test',?)", (DEFAULT_MARKET_BUDGET, json.dumps(grades)))
+                   "VALUES(?,?,'test',?)", (end, DEFAULT_MARKET_BUDGET, json.dumps(grades)))
 
 
 def test_top_presets_orders_by_return_and_limits(app_db):
@@ -744,7 +843,7 @@ def test_stability_publishes_independent_windows_together(app_db, monkeypatch, t
     monkeypatch.setattr(stability, "population", lambda: [strategy])
     monkeypatch.setattr(stability.panel, "latest_trade_date", lambda: end)
 
-    def calculate(start, end, strategies):
+    def calculate(start, end, strategies, secondary=None):
         span = (end - start).days
         query, params = stability.definition(strategies[0])
         cfg = dict(query=query, **params, start=start.isoformat(), end=end.isoformat(), budget_mode="market_v4")
@@ -760,7 +859,8 @@ def test_stability_publishes_independent_windows_together(app_db, monkeypatch, t
     assert (g["median_return_pct"], g["median_excess_cagr_pct"]) == (3.65, -3.65)
     assert (g["year2"]["median_return_pct"], g["year2"]["median_excess_cagr_pct"]) == (7.3, two_year_excess)
     assert g["year2"]["window_digest"] == "730"
-    assert store.get(strategy["id"])["status"] == ("watch" if two_year_excess > 10 else "candidate")
+    # rebuild 只算成绩：状态由 ladder 裁决，这里不再顺带晋级
+    assert store.get(strategy["id"])["status"] == "candidate"
 
 
 def test_presets_skip_gate_failing_strategies(app_db):
@@ -786,7 +886,7 @@ def test_stability_never_promotes_a_candidate_that_fails_the_gate(app_db, monkey
     monkeypatch.setattr(stability, "population", lambda: [strategy])
     monkeypatch.setattr(stability.panel, "latest_trade_date", lambda: end)
 
-    def calculate(start, end, strategies):
+    def calculate(start, end, strategies, secondary=None):
         span = (end - start).days
         query, params = stability.definition(strategies[0])
         cfg = dict(query=query, **params, start=start.isoformat(), end=end.isoformat(),

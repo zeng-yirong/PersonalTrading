@@ -127,68 +127,26 @@ def record_event(
 
 
 def run(apply: bool = True, min_watch_days: int = MIN_WATCH_DAYS) -> dict[str, Any]:
-    """跑一轮自动更新；返回将要/已经发生的变更。
+    """兼容入口：真正的裁决在 :mod:`app.strategy.ladder`。
 
-    三条规则一起走：`观察 → 正式`（满 4 周且过门槛）、`正式 → 观察`（不过门槛）、
-    **`观察 → 候选`（不过门槛）**。最后一条是 2026-12-03 补的：观察的定义就是"过了
-    门槛"，一次不过还挂着 watch 会让预设与推荐长期带着未达标策略。
+    老调用方（脚本、测试）拿到的仍是 ``promoted/demoted/reverted/waiting/skipped`` 结构，
+    但规则已换成「降级要连续两期、晋级看名额、正式可被挑战者顶替」。
     """
-    promoted: list[dict[str, Any]] = []
-    demoted: list[dict[str, Any]] = []
-    reverted: list[dict[str, Any]] = []
-    waiting: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    from app.strategy import ladder
 
-    for strategy in store.list_strategies("watch"):
-        passed, metrics = latest_gate(strategy["id"])
-        weeks = watch_weeks(strategy)
-        if passed is None:
-            skipped.append({"id": strategy["id"], "why": "没有回测成绩"})
-            continue
-        if not passed:
-            failures = "；".join((metrics.get("gate") or {}).get("failures") or []) or "门槛未过"
-            reason = f"自动回候选：观察期内最近一次回测未过门槛（{failures}）"
-            if apply:
-                store.set_status(strategy["id"], "candidate", reason)
-                record_event(strategy["id"], "watch", "candidate", reason, metrics)
-            reverted.append({"id": strategy["id"], "name": strategy["name"], "why": failures})
-            continue
-        days = (weeks or 0) * 7
-        if days < min_watch_days:
-            waiting.append(
-                {
-                    "id": strategy["id"],
-                    "name": strategy["name"],
-                    "weeks": weeks,
-                    "need_days": round(min_watch_days - days, 1),
-                }
-            )
-            continue
-        reason = f"自动晋级：观察 {weeks} 周（≥{min_watch_days / 7:.0f} 周）且最近一次回测过门槛"
-        if apply:
-            store.set_status(strategy["id"], "champion", reason)
-            record_event(strategy["id"], "watch", "champion", reason, metrics)
-        promoted.append({"id": strategy["id"], "name": strategy["name"], "weeks": weeks})
-
-    for strategy in store.list_strategies("champion"):
-        passed, metrics = latest_gate(strategy["id"])
-        if passed is None:
-            skipped.append({"id": strategy["id"], "why": "没有回测成绩"})
-            continue
-        if passed:
-            continue
-        failures = "；".join((metrics.get("gate") or {}).get("failures") or []) or "门槛未过"
-        reason = f"自动降级：最近一次回测未过门槛（{failures}）"
-        if apply:
-            store.set_status(strategy["id"], "watch", reason)
-            record_event(strategy["id"], "champion", "watch", reason, metrics)
-        demoted.append({"id": strategy["id"], "name": strategy["name"], "why": failures})
-
-    return {
-        "promoted": promoted,
-        "demoted": demoted,
-        "reverted": reverted,
-        "waiting": waiting,
-        "skipped": skipped,
-        "applied": apply,
-    }
+    result = ladder.run(apply_changes=apply)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "promoted": [], "demoted": [], "reverted": [], "waiting": [], "skipped": []}
+    for item in result.get("decisions") or []:
+        if item["action"] == "promote":
+            buckets["promoted" if item["to_status"] == "champion" else "waiting"].append(
+                {"id": item["strategy_id"], "name": item["name"],
+                 "weeks": (item["evidence"] or {}).get("watch_weeks")})
+        elif item["action"] == "demote":
+            key = "demoted" if item["from_status"] == "champion" else "reverted"
+            buckets[key].append({"id": item["strategy_id"], "name": item["name"],
+                                 "why": item["reason_code"]})
+        elif item["action"] == "skip":
+            buckets["skipped"].append({"id": item["strategy_id"], "why": item["reason_code"]})
+    return {**buckets, "applied": apply, "batch_end": result.get("batch_end"),
+            "changed": result.get("changed") or []}

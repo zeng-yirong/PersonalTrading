@@ -127,7 +127,8 @@ def _next_index() -> int:
 
 
 def set_status(
-    strategy_id: str, status: str, reason: str = "", actor: str = "manual"
+    strategy_id: str, status: str, reason: str = "", actor: str = "manual",
+    metrics: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     current = get(strategy_id)
     if current is None:
@@ -168,8 +169,9 @@ def set_status(
         )
         conn.execute(
             "INSERT INTO strategy_events(strategy_id, from_status, to_status, reason, "
-            "metrics_json, actor, created_at) VALUES(?, ?, ?, ?, NULL, ?, ?)",
-            (strategy_id, current["status"], status, reason, actor, stamp),
+            "metrics_json, actor, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (strategy_id, current["status"], status, reason,
+             json.dumps(metrics, ensure_ascii=False) if metrics else None, actor, stamp),
         )
     return get(strategy_id) or {}
 
@@ -188,6 +190,7 @@ def list_events(strategy_id: str, limit: int = 20) -> list[dict[str, Any]]:
             "to_status": row["to_status"],
             "reason": row["reason"],
             "actor": row["actor"],
+            "metrics": json.loads(row["metrics_json"]) if row["metrics_json"] else None,
             "created_at": row["created_at"],
         }
         for row in rows

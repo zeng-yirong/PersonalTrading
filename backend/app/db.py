@@ -254,6 +254,24 @@ CREATE TABLE IF NOT EXISTS strategy_events (
 
 CREATE INDEX IF NOT EXISTS idx_strategy_events ON strategy_events(strategy_id, id);
 
+-- 自动升降级台账：每周每策略一行，回答"它为什么没升/没降"。
+CREATE TABLE IF NOT EXISTS strategy_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_id TEXT NOT NULL,
+    batch_end TEXT NOT NULL,
+    action TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT,
+    reason_code TEXT NOT NULL,
+    evidence_json TEXT,
+    rule_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(strategy_id, batch_end)
+);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_decisions_batch
+    ON strategy_decisions(batch_end, strategy_id);
+
 -- F（AI 自构建）的 token 记账。
 CREATE TABLE IF NOT EXISTS ai_generations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -105,12 +105,12 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
                                           secondary=secondary)
             if (saved == tested and await run_in_threadpool(
                 watch_if_excess, strategy_id, metrics.get("excess_cagr_pct"),
-                basis="本次回测", gate_passed=gate["passed"],
+                basis="本次回测（即时晋升例外）", gate_passed=gate["passed"],
                 evidence={
                     **{k: result["spec"].get(k) for k in ("start", "end", "benchmark", "budget_mode")},
                 },
             )):
-                result.setdefault("warnings", []).append("本次超额年化大于 10% 且过门槛，策略已从「候选」自动转为「观察」。")
+                result.setdefault("warnings", []).append("本次超额年化大于 10% 且过门槛，策略已从「候选」自动转为「观察」（即时晋升例外）。")
     return result
 
 

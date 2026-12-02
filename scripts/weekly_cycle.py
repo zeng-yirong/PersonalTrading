@@ -27,7 +27,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
 from app.db import init_db  # noqa: E402
-from app.strategy import dedupe, generator, lifecycle, retire_rules, store  # noqa: E402
+from app.strategy import dedupe, generator, ladder, lifecycle, retire_rules, store  # noqa: E402
 
 MAX_CANDIDATES = 80
 WEEKLY_LIMIT = 8
@@ -186,17 +186,22 @@ def main(argv: list[str] | None = None) -> int:
             passed += 1
     print(f"过门槛且超额 >10% 转观察：{passed} 条")
 
-    print("── 4/6 自动更新（晋级/降级）──")
-    update = lifecycle.run()
-    for row in update["promoted"]:
-        print(f"  晋级 {row['id']}（观察 {row['weeks']} 周）")
-    for row in update["demoted"]:
-        print(f"  降级 {row['id']}：{row['why']}")
-    for row in update.get("reverted", []):
-        print(f"  回候选 {row['id']}：{row['why']}")
-    if update["waiting"]:
-        print(f"  观察中未满 4 周：{len(update['waiting'])} 条")
-    print(f"晋级 {len(update['promoted'])} / 降级 {len(update['demoted'])} / 回候选 {len(update.get('reverted', []))}")
+    print("── 4/6 自动更新（晋级/降级/名额）──")
+    update = ladder.run(apply_changes=True)
+    if not update.get("batch_end"):
+        print(f"  跳过：{update.get('reason')}")
+    else:
+        for item in update.get("changed") or []:
+            print(f"  {item['from_status']}→{item['to_status']} {item['strategy_id']} "
+                  f"{item['name']}：{item['reason']}")
+        counts: dict[str, int] = {}
+        for item in update.get("decisions") or []:
+            counts[item["action"]] = counts.get(item["action"], 0) + 1
+        print(f"  批次 {update['batch_end']}：裁决 {len(update.get('decisions') or [])} 条"
+              f"（升 {counts.get('promote', 0)} / 降 {counts.get('demote', 0)} / "
+              f"维持 {counts.get('hold', 0)} / 跳过 {counts.get('skip', 0)}）")
+        if update.get("stale"):
+            print(f"  ⚠ {update.get('reason')}，本轮不做任何变更")
 
     print("── 5/6 相关性去重 ──")
     decisions = dedupe.plan()
