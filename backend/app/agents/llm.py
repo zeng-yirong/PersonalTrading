@@ -178,10 +178,12 @@ class ChatClient:
         *,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
+        retries: int = 3,
     ) -> dict[str, Any]:
         budget = max_tokens or settings.agent_max_tokens
         text = await self.complete(
-            system, user, json_mode=True, max_tokens=budget, temperature=temperature
+            system, user, json_mode=True, max_tokens=budget, temperature=temperature,
+            retries=retries,
         )
         if self.last_finish_reason == "length":
             # Reasoning models can spend the whole completion budget on
@@ -196,6 +198,7 @@ class ChatClient:
                 json_mode=True,
                 max_tokens=budget,
                 temperature=0.0,
+                retries=retries,
             )
         parsed = _extract_json(text)
         if parsed is None and "{" in text:
@@ -208,6 +211,7 @@ class ChatClient:
                 json_mode=True,
                 max_tokens=budget,
                 temperature=0.0,
+                retries=retries,
             )
             parsed = _extract_json(repair)
         if parsed is None:
@@ -222,6 +226,7 @@ class ChatClient:
                 json_mode=True,
                 max_tokens=budget,
                 temperature=0.0,
+                retries=retries,
             )
             parsed = _extract_json(retry)
         if parsed is None:

@@ -233,6 +233,127 @@ def test_intent_rejects_unsubstantiated_decisions(monkeypatch):
     assert [votes[s]['action'] for s in 'ABC'] == ['买入','未评估','未评估']
 
 
+def test_intent_accepts_nested_evidence_paths(monkeypatch):
+    """The model names nested fields with dots; the validator must resolve them.
+
+    The first real close after the truncation fix still recorded 未评估 for all
+    three stocks because every ``quote.close``-style reference was rejected.
+    """
+    import json
+    from app.paper import intent
+
+    position = dict(symbol='A', name='甲', price=10.1, market_value=10100, shares=1000,
+                    avg_cost=10.0, entry_day='2026-11-30', industry='银行')
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), exits={}, due=False,
+             candidates=[], positions=[position], total=100000, limit_pct=90,
+             max_weight=30, sector_cap=0, count=3, min_amount=0,
+             risk={'allow_add': True},
+             held_quotes={'A': dict(open=9.9, high=10.2, low=9.8, close=10.1,
+                                    pre_close=9.9, volume=1, amount=2)})
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+
+    async def respond(*args, **kwargs):
+        return json.dumps(dict(items=[dict(
+            symbol='A', action='持有', priority=1, reason='理由', invalid='条件',
+            evidence=['quote.close', 'position.avg_cost'])]))
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond)
+    assert intent.assess(f)['A']['action'] == '持有'
+
+    async def respond_missing(*args, **kwargs):
+        return json.dumps(dict(items=[dict(
+            symbol='A', action='持有', priority=1, reason='理由', invalid='条件',
+            evidence=['quote.close', 'quote.missing'])]))
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond_missing)
+    assert intent.assess(f)['A']['action'] == '未评估'
+
+
+def test_evidence_paths_resolve_nested_fields():
+    from app.paper import intent
+    row = dict(symbol='A', name='甲', rank=1, held=False, close=10,
+               quote=dict(open=9.9, close=10, missing=None))
+    assert intent._has_evidence(row, 'close')
+    assert intent._has_evidence(row, 'quote.close')
+    assert intent._has_evidence(row, 'quote')            # 整块引用，里面有值即可
+    assert not intent._has_evidence(row, 'quote.missing')
+    assert not intent._has_evidence(row, 'quote..close')
+    assert not intent._has_evidence(row, 'symbol')       # 元数据不算证据
+    assert not intent._has_evidence(row, 'a.b.c.d.e')    # 路径过深
+    assert not intent._has_evidence(row, '')
+
+
+def test_intent_retries_a_truncated_reply_with_a_bigger_budget(monkeypatch):
+    """A reply clipped at ``max_tokens`` is retried, not recorded as 未评估.
+
+    The real 2026-12-02 close failed exactly here: 3 incumbents needed ~2 900
+    completion tokens (reasoning included), the old 3 000 cap clipped the JSON,
+    and ``complete()`` parsed the fragment with ``json.loads``.
+    """
+    import json
+    from app.paper import intent
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), positions=[],
+             candidates=[dict(symbol=s, close=10) for s in 'ABC'])
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+    budgets = []
+
+    async def respond(self, *args, **kwargs):
+        budgets.append(kwargs['max_tokens'])
+        if len(budgets) == 1:
+            self.last_finish_reason = 'length'
+            return '{"items":[{"symbol":"A","action":"买'
+        self.last_finish_reason = 'stop'
+        return json.dumps(dict(items=[
+            dict(symbol=s, action='买入', priority=1, evidence=['close'], reason='理由', invalid='条件')
+            for s in 'ABC']))
+
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond)
+    votes = intent.assess(f)
+    assert [votes[s]['action'] for s in 'ABC'] == ['买入'] * 3
+    assert budgets[0] == intent.batch_tokens(3) >= intent.MIN_BATCH_TOKENS
+    assert budgets[1] > budgets[0]
+
+
+def test_intent_parses_a_fenced_reply_with_prose(monkeypatch):
+    import json
+    from app.paper import intent
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), positions=[],
+             candidates=[dict(symbol=s, close=10) for s in 'AB'])
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+
+    async def respond(*args, **kwargs):
+        body = json.dumps(dict(items=[
+            dict(symbol=s, action='观察', priority=2, evidence=['close'], reason='理由', invalid='条件')
+            for s in 'AB']))
+        return '好的，评估如下：\n```json\n' + body + '\n```'
+
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond)
+    votes = intent.assess(f)
+    assert [votes[s]['action'] for s in 'AB'] == ['观察', '观察']
+
+
+def test_intent_one_failed_batch_does_not_block_the_next(monkeypatch):
+    import json
+    from app.agents.llm import LLMError
+    from app.paper import intent
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), positions=[],
+             candidates=[dict(symbol=s, close=10) for s in 'ABCDEFGHI'])
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+    calls = []
+
+    async def respond(self, *args, **kwargs):
+        calls.append(len(json.loads(args[1])['evidence']))
+        if len(calls) == 1:
+            raise LLMError('模型没有返回合法 JSON')
+        return json.dumps(dict(items=[
+            dict(symbol='I', action='买入', priority=1, evidence=['close'], reason='理由', invalid='条件')]))
+
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond)
+    votes = intent.assess(f)
+    assert calls == [8, 1]
+    assert [votes[s]['action'] for s in 'ABCDEFGH'] == ['未评估'] * 8
+    assert votes['A']['reason'].startswith('模型调用或输出失败')
+    assert votes['I']['action'] == '买入'
+
+
 def test_four_arm_trial_is_paired_independent_and_idempotent(panel, monkeypatch):
     import json
     from app.paper import intent, intent_trial
