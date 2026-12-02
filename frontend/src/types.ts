@@ -643,12 +643,14 @@ export interface ScreenQueryPayload {
 
 /** 预设策略：text 给人看，后端另有一份等价 query。 */
 export interface PresetItem {
-  id?: string
+  id: string
   label: string
   text: string
   horizon?: StrategyHorizon
   status?: string
   total_return_pct?: number | null
+  median_return_pct?: number | null
+  stability?: StrategyStability | null
   excess_cagr_pct?: number | null
   gate_passed?: boolean | null
 }
@@ -701,7 +703,23 @@ export type StrategyStatus = 'template' | 'candidate' | 'watch' | 'champion' | '
 
 export type StrategyHorizon = 'short' | 'mid' | 'long'
 
+export interface StrategyStability {
+  median_excess_cagr_pct?: number
+  year2?: { start: string; end: string; median_return_pct: number; median_excess_cagr_pct: number }
+  start: string
+  end: string
+  budget_mode: string
+  median_return_pct: number
+  default_return_pct: number
+  worst_return_pct: number
+  best_return_pct: number
+  spread_pp: number
+  profitable: number
+  phases: number
+}
+
 export interface StrategyRow {
+  stability?: StrategyStability | null
   id: string
   name: string
   status: StrategyStatus
@@ -780,13 +798,14 @@ export interface BacktestFees {
   settlement: string
 }
 
-export type MarketBudgetVersion = 'market_v1' | 'market_v2' | 'market_v3' | 'market_v4' | 'market_v5'
+export type MarketBudgetVersion = 'market_v1' | 'market_v2' | 'market_v3' | 'market_v4' | 'market_v5' | 'market_v5_2d'
 export type BudgetMode = 'fixed' | MarketBudgetVersion
 export interface BudgetProfile {
   version: MarketBudgetVersion
   label: string
   active: boolean
   weights: Record<'trend' | 'breadth' | 'liquidity' | 'sentiment' | 'risk', number>
+  raise_confirmation_days?: number
 }
 
 export interface BacktestMeta {
@@ -1512,6 +1531,16 @@ export interface DailyYesterdayReview {
   }
 }
 
+export interface DailyMarketBudget {
+  as_of: string | null
+  version: MarketBudgetVersion
+  label: string
+  state: 'closed' | 'selective' | 'open' | 'unavailable'
+  cap_pct: number | null
+  raw_caps?: [number, number] | null
+  reasons: string[]
+}
+
 export interface DailyReport {
   id: number
   as_of: string
@@ -1535,12 +1564,14 @@ export interface DailyReport {
   cached?: boolean
   created_at?: string
   snapshot?: { sentiment?: DailySentiment }
+  market_budget?: DailyMarketBudget
   usage?: { total_tokens: number }
 }
 
 export interface DailyToday {
   as_of: string | null
   report: DailyReport | null
+  market_budget?: DailyMarketBudget
   sentiment?: DailySentiment | null
   history: TopicReportSummary[]
   yesterday_review: DailyYesterdayReview

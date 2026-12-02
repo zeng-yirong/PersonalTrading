@@ -26,18 +26,18 @@ const showQuery = ref(false)
 const savedNote = ref('')
 
 const PRESETS_FALLBACK: PresetItem[] = [
-  { label: '低估值蓝筹', text: '市盈率低于15、ROE大于15%、市值超过500亿' },
-  { label: '高成长', text: '营收增速大于25%、净利润增速大于25%、市盈率低于60' },
-  { label: '高股息防御', text: '股息率超过4%、市盈率低于20、资产负债率低于60' },
-  { label: '超跌反弹', text: '股价回撤超过40%、ROE大于8%、换手率大于2' },
-  { label: '量价齐升', text: '量比大于1.5、近20日涨幅大于10%、成交额大于5亿' },
-  { label: '放量突破', text: '近5日涨幅大于8%、量能波动20日大于0.3、成交额大于3亿' },
-  { label: '低波动', text: '量能波动20日小于0.3、市盈率低于30、成交额大于1亿' },
-  { label: '业绩预增', text: '净利润增速大于50%、营收增速大于20%、市盈率低于50' },
-  { label: '破净修复', text: '市净率低于1、ROE大于5、资产负债率低于70' },
-  { label: '主力流入', text: '近20日主力净流入超过3亿、换手率大于2、市盈率低于40' },
-  { label: '公告后强势', text: '公告后漂移大于5、市盈率低于40、成交额大于1亿' },
-  { label: '涨停回踩', text: '近5日涨停、换手率大于5、市盈率低于60' },
+  { id: 'low-valuation', label: '低估值蓝筹', text: '市盈率低于15、ROE大于15%、市值超过500亿' },
+  { id: 'growth', label: '高成长', text: '营收增速大于25%、净利润增速大于25%、市盈率低于60' },
+  { id: 'high-dividend', label: '高股息防御', text: '股息率超过4%、市盈率低于20、资产负债率低于60' },
+  { id: 'oversold', label: '超跌反弹', text: '股价回撤超过40%、ROE大于8%、换手率大于2' },
+  { id: 'price-volume', label: '量价齐升', text: '量比大于1.5、近20日涨幅大于10%、成交额大于5亿' },
+  { id: 'volume-breakout', label: '放量突破', text: '近5日涨幅大于8%、量能波动20日大于0.3、成交额大于3亿' },
+  { id: 'low-volatility', label: '低波动', text: '量能波动20日小于0.3、市盈率低于30、成交额大于1亿' },
+  { id: 'earnings-surprise', label: '业绩预增', text: '净利润增速大于50%、营收增速大于20%、市盈率低于50' },
+  { id: 'below-book', label: '破净修复', text: '市净率低于1、ROE大于5、资产负债率低于70' },
+  { id: 'main-inflow', label: '主力流入', text: '近20日主力净流入超过3亿、换手率大于2、市盈率低于40' },
+  { id: 'post-announcement', label: '公告后强势', text: '公告后漂移大于5、市盈率低于40、成交额大于1亿' },
+  { id: 'limit-up-pullback', label: '涨停回踩', text: '近5日涨停、换手率大于5、市盈率低于60' },
 ]
 
 const presets = ref<PresetItem[]>(PRESETS_FALLBACK)
@@ -50,6 +50,7 @@ async function loadPresets() {
     /* 接口挂了也要能筛股：退回内置预设 */
   }
 }
+defineExpose({ loadPresets })
 
 const visibleFields = computed(() => {
   if (!result.value) return []
@@ -80,14 +81,22 @@ function label(field: string): string {
   return fields.value[field]?.label || field
 }
 
-async function run(preset?: string) {
-  if (preset) text.value = preset
+const selectedPreset = ref<PresetItem | null>(null)
+
+async function run(preset?: PresetItem) {
+  if (loading.value) return
+  if (preset) {
+    selectedPreset.value = preset
+    text.value = preset.text || preset.label
+  }
   const query = text.value.trim()
-  if (!query || loading.value) return
+  if (!query) return
   loading.value = true
   error.value = ''
   try {
-    result.value = await api.screenerAsk(query, 50)
+    result.value = selectedPreset.value?.id
+      ? await api.screenerPresetRun(selectedPreset.value.id)
+      : await api.screenerAsk(query, 50)
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
     result.value = null
@@ -159,16 +168,15 @@ onMounted(async () => {
 const HORIZON_TEXT: Record<string, string> = { short: '短线', mid: '中线', long: '长线' }
 const HORIZON_ORDER: Record<string, number> = { short: 0, mid: 1, long: 2 }
 
-function presetTitle(preset: {
-  text?: string
-  status?: string
-  total_return_pct?: number | null
-  excess_cagr_pct?: number | null
-  gate_passed?: boolean | null
-}): string {
+function presetTitle(preset: PresetItem): string {
   const parts = [preset.text || ""]
   if (preset.total_return_pct != null) {
-    parts.push(`近一年收益 ${preset.total_return_pct.toFixed(2)}%`)
+    parts.push(`默认起点收益 ${pct(preset.total_return_pct)}`)
+  }
+  if (preset.stability) {
+    const s = preset.stability
+    parts.push(`近一年起点中位收益 ${pct(s.median_return_pct)} · 截至 ${s.end}`,
+      `最差 ${pct(s.worst_return_pct)} · 最好 ${pct(s.best_return_pct)} · 盈利 ${s.profitable}/${s.phases} 个起点`)
   }
   if (preset.excess_cagr_pct != null) {
     parts.push(`超额 ${preset.excess_cagr_pct.toFixed(2)}%`)
@@ -195,7 +203,7 @@ function pct(value: number | null | undefined, digits = 2): string {
       <div>
         <h3 style="margin: 0">选股器</h3>
         <div class="sub-meta" style="margin-top: 4px">
-          用自然语言描述条件，直接查全市场横截面
+          点预设直接筛选，无需模型；手动输入或修改条件使用自然语言解析
           <span v-if="asOf">（数据截至 {{ asOf }}，{{ symbolCount }} 只）</span>
         </div>
       </div>
@@ -206,6 +214,7 @@ function pct(value: number | null | undefined, digits = 2): string {
 
     <textarea
       v-model="text"
+      @input="selectedPreset = null"
       class="screen-input"
       rows="2"
       placeholder="例如：市盈率低于30、ROE大于15%、近20日主力净流入为正、近5日没有涨停"
@@ -214,16 +223,21 @@ function pct(value: number | null | undefined, digits = 2): string {
 
     <div class="screen-presets">
       <button
-        v-for="preset in presets"
-        :key="preset.label"
+        v-for="(preset, index) in presets"
+        :key="preset.id"
         class="chip"
         :disabled="loading"
         :title="presetTitle(preset)"
-        @click="run(preset.text)"
+        @click="run(preset)"
       >
+        <span
+          v-if="index < 10 && preset.median_return_pct != null && preset.status !== 'fallback'"
+          class="preset-rank-badge"
+          :title="`近一年起点中位收益排名第 ${index + 1} 名`"
+        >TOP {{ index + 1 }}</span>
         {{ preset.label }}
-        <span v-if="preset.total_return_pct != null" class="preset-return">
-          {{ preset.total_return_pct > 0 ? '+' : '' }}{{ preset.total_return_pct.toFixed(1) }}%
+        <span v-if="preset.median_return_pct != null" class="preset-return">
+          中位 {{ pct(preset.median_return_pct, 1) }}
         </span>
         <span v-if="preset.gate_passed === false" class="preset-warn" title="未过门槛">⚠</span>
       </button>
@@ -246,16 +260,6 @@ function pct(value: number | null | undefined, digits = 2): string {
             存为候选策略
           </button>
         </div>
-      </div>
-
-      <div v-if="result.gate" class="screen-gate" :class="`screen-gate-${result.gate.status}`">
-        主题闸门：<strong>{{ result.gate.status }}</strong>
-        （{{ result.gate.score }} 分）
-        <span v-if="result.gate.status === 'closed'">
-          ——结果只供研究，不允许新开多头；卖出/止损不受影响
-        </span>
-        <span v-else-if="result.gate.stale">——闸门已过期，按关闭处理</span>
-        <span v-else>——仍需按主题白名单逐项检查</span>
       </div>
 
       <div class="screen-table-wrap">
@@ -292,18 +296,3 @@ function pct(value: number | null | undefined, digits = 2): string {
     </div>
   </section>
 </template>
-
-<style scoped>
-.screen-gate {
-  margin-top: 8px;
-  padding: 7px 10px;
-  border: 1px solid var(--border-soft);
-  border-left: 3px solid var(--muted);
-  border-radius: 6px;
-  background: var(--bg-soft);
-  font-size: 12px;
-}
-.screen-gate-closed { border-left-color: var(--down, #dc2626); }
-.screen-gate-selective { border-left-color: #d97706; }
-.screen-gate-open { border-left-color: var(--up, #16a34a); }
-</style>

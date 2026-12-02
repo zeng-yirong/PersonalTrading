@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from app import skills
 from app.agents import memory
+from app.backtest.budget import CONFIRMED_V5
 from app.data import store
 from app.db import connection
 from app.fees import fees, shares_for
@@ -44,10 +45,11 @@ def dashboard():
         result = []
         for slot in range(6):
             s = books.get(slot) or {}
-            report = latest(c, slot) or blank()
+            report = (latest(c, slot) if slot else None) or blank()
             if not slot:
                 report.update(cash=manual['cash'], total=manual['total'], positions=manual['positions'], pnl=manual['pnl_pct'])
             row = dict(report)
+            row.pop('decision_input', None)  # full evidence is audit data, not dashboard payload
             row.update(
                 slot=slot,
                 name=s.get('name', '未绑定策略') if slot else '我的手动组合',
@@ -62,11 +64,23 @@ def dashboard():
 
 
 def history(slot):
+    if slot == 0:
+        return []  # manual accounts have trade history, not daily strategy reports
     with connection() as c:
-        return [json.loads(r[0]) for r in c.execute('SELECT report FROM paper_book_days WHERE slot=? ORDER BY day DESC', (slot,))]
+        reports = []
+        for row in c.execute("SELECT report FROM paper_book_days WHERE slot=? ORDER BY day DESC", (slot,)):
+            report = json.loads(row[0])
+            report.pop('decision_input', None)
+            reports.append(report)
+        return reports
 
 
 def candidates(policy, day, count):
+    """Let the shared screener rank the full snapshot before limiting candidates.
+
+    Policy sort first, then total market cap descending, then symbol. Preserve
+    that order when applying book constraints in _select_targets.
+    """
     query = ScreenQuery.from_dict(policy['spec']['query'])
     query.limit = min(count, query.limit)
     data = run(query)
@@ -136,11 +150,12 @@ def _exit_reasons(positions, day, days, profile):
     return reasons
 
 
-def risk_snapshot(day):
+def risk_snapshot(day, *, version=None):
     """Same dated budget as the backtest. A research veto is not a liquidation order."""
     from app.backtest.budget import historical
     with store.session(read_only=True) as market:
-        snap = historical(market, [day])[day]
+        budgets = historical(market, [day]) if version is None else historical(market, [day], version)
+        snap = budgets[day]
     with connection() as c:
         gate = c.execute('SELECT id,status FROM gate_states WHERE as_of=? ORDER BY id DESC LIMIT 1',
                          (str(day),)).fetchone()
@@ -149,7 +164,13 @@ def risk_snapshot(day):
                 allow_add=available and snap['cap_pct'] > 0 and not (gate and gate['status']=='closed'),
                 gate_status=gate['status'] if gate else None, gate_id=gate['id'] if gate else None)
 
-def simulate(prev, policy, day, days, risk=None):
+def policy_cap(policy):
+    spec = policy.get('spec') or {}
+    return min(float(spec.get('limit_pct', 95.0)),
+               max(0.0, 100.0 - float(policy.get('cash_floor_pct') or 0.0)))
+
+
+def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=False):
     """One trading day for one policy. ``policy`` is versioned, not a strategy row."""
     prior = prev or blank()
     # A new policy never inherits the previous policy's pending plan: those orders
@@ -165,10 +186,7 @@ def simulate(prev, policy, day, days, risk=None):
     spec = policy.get('spec') or {}
     profile = policy.get('profile') or {}
     params = params_for(str(policy['horizon']), spec.get('params'))
-    cash_floor = float(policy.get('cash_floor_pct') or 0.0)
-    limit_pct = min(float(spec.get('limit_pct', 95.0)), max(0.0, 100.0 - cash_floor))
-    if risk and risk.get('cap_pct') is not None:
-        limit_pct = min(limit_pct, risk['cap_pct'])
+    limit_pct = policy_cap(policy)
     allow_add = not risk or risk['allow_add']
     max_weight = float(profile.get('max_weight_pct') or 100.0)
     offset = int(profile.get('rebalance_offset') or 0)
@@ -258,17 +276,26 @@ def simulate(prev, policy, day, days, risk=None):
         due = offset == 0 or (position + offset) % max(1, params['rebalance']) == 0
     else:
         due = sum(str(d) > last and d <= day for d in days) >= params['rebalance']
+    if risk:
+        # Market timing follows the backtested schedule. Daily exit rules and
+        # portfolio constraints still act independently between rebalances.
+        use_market_cap = due or risk.get('version') != CONFIRMED_V5
+        if use_market_cap and risk.get('cap_pct') is not None:
+            limit_pct = min(limit_pct, risk['cap_pct'])
+        risk = dict(risk, applied=use_market_cap and risk.get('cap_pct') is not None)
     orders = []
     selection = None
     selected = {}
     sector_cap = float(profile.get('sector_cap_pct') or 0.0)
     min_amount = float(profile.get('min_amount') or 0.0)
+    raw_rows = []
     if policy['status'] not in ('active', 'shadow'):
         note = '策略已退役，不生成新委托'
     elif due:
         count = max(1, params['top_n'])
+        raw_rows = (candidates(policy, day, count * 3) if frozen_rows is None else frozen_rows)
         rows = [
-            row for row in candidates(policy, day, count * 3)
+            row for row in raw_rows
             if row.get('close') and row['close'] > 0
         ]
         if min_amount:
@@ -336,7 +363,20 @@ def simulate(prev, policy, day, days, risk=None):
         note += ' · 目标清仓'
     for fill in fills:
         fill['actual_pct'] = round(100*positions.get(fill['symbol'], {}).get('market_value', 0)/total, 2)
+    snapshot = {}
+    if capture:
+        snapshot['decision_input'] = dict(
+            day=str(day), policy=policy, risk=risk, candidates=[
+                {k: (None if isinstance(v,float) and not math.isfinite(v) else v)
+                 for k,v in row.items()} for row in raw_rows],
+            positions=list(positions.values()), cash=cash, total=total, exits=exits,
+            held_quotes={sym:{k:bar(sym).get(k) for k in ('open','high','low','close','pre_close','volume','amount')}
+                         for sym in positions},
+            due=due and policy['status'] in ('active', 'shadow'), count=params['top_n'],
+            limit_pct=limit_pct, sector_cap=sector_cap, max_weight=max_weight, min_amount=min_amount,
+        )
     return dict(
+        **snapshot,
         cash=cash,
         positions=list(positions.values()),
         total=total,
@@ -518,41 +558,33 @@ def _review_once():
     books = bindings()
     risk = risk_snapshot(day)
     memory.sync()
-    service.ensure_account()
-    for slot in range(6):
+    for slot in range(1, 6):
         try:
             with connection() as c:
                 c.execute('BEGIN IMMEDIATE')
                 prev = latest(c, slot)
                 if prev and prev['day'] >= str(day):
                     continue
-                if slot:
-                    s = books[slot]
-                    if not s:
-                        raise service.PaperError('策略库没有足够的可用策略')
-                    r = simulate(prev, s, day, days, risk)
-                    title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
-                    r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
-                else:
-                    # Manual orders remain exclusively in the original account.
-                    m = service.summary()
-                    fills = [dict(symbol=t['symbol'], delta=t['shares']*(1 if t['side']=='buy' else -1), price=t['price'], fee=t['fee'], status='已成交') for t in c.execute('SELECT * FROM paper_trades WHERE trade_date=? ORDER BY id', (str(day),))]
-                    r = dict(total=m['total'], cash=m['cash'], positions=m['positions'], pnl=m['pnl_pct'], daily=round((m['total']/prev['total']-1)*100, 2) if prev and previous and prev['day']==str(previous) else None, fills=fills, orders=[], note='由用户决定，不自动下单')
-                    title = '我的手动组合'
+                s = books[slot]
+                if not s:
+                    raise service.PaperError('策略库没有足够的可用策略')
+                r = simulate(prev, s, day, days, risk, capture=True)
+                title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
+                r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
                 if prev and prev['day'] != str(previous):
                     r['daily'] = None
                 base = (prev.get('benchmark_base') if prev else None) or index
-                excess = round(r['pnl']-(index/base-1)*100, 2) if slot and base and index else None
+                excess = round(r['pnl']-(index/base-1)*100, 2) if base and index else None
                 attribution = _attribution(
                     prev, r, previous, day, day_bench,
-                    slot=slot, policy=s if slot else None,
+                    slot=slot, policy=s,
                 )
                 lesson = _lesson_text(title, r, attribution)
                 # Each agent reads only its own lessons; the board is not shared.
                 references = memory.search(
                     '组合复盘', as_of=str(day - timedelta(days=1)), limit=3, book_slot=slot
                 )
-                r['execution'] = execution_flags(c, day, r['fills']) if slot else None
+                r['execution'] = execution_flags(c, day, r['fills'])
                 r['attribution'] = attribution
                 r.update(day=str(day), next_day=str(future), title=title, lesson=lesson, memories=references, benchmark_base=base, excess=excess)
                 c.execute(
@@ -567,6 +599,17 @@ def _review_once():
             with connection() as c:
                 c.execute('UPDATE paper_books SET last_error=? WHERE slot=?',(f'{day}：{exc}',slot))
     # 影子账、风控熔断与回滚：每天都要推进，才能回答“换策略有没有用”。
+    try:
+        from app.paper import intent
+        intent.advance(day, days)
+    except Exception as exc:
+        errors.append(f'Agent 01 意向影子账：{exc}')
+    try:
+        from app.paper import intent_trial
+
+        intent_trial.advance(day, days)
+    except Exception as exc:
+        errors.append(f'Agent 01 四组对照：{exc}')
     try:
         from app.paper import adapt
 

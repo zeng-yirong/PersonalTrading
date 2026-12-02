@@ -46,7 +46,7 @@ def is_closed(day: date) -> bool:
 def _recorded() -> dict[int, Optional[str]]:
     with connection() as conn:
         rows = conn.execute(
-            "SELECT slot, MAX(day) AS day FROM paper_book_days GROUP BY slot"
+            "SELECT slot, MAX(day) AS day FROM paper_book_days WHERE slot BETWEEN 1 AND 5 GROUP BY slot"
         ).fetchall()
     return {int(row["slot"]): (str(row["day"]) if row["day"] else None) for row in rows}
 

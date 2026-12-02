@@ -226,6 +226,7 @@ def detail(report_id: int) -> Optional[dict[str, Any]]:
         return None
     report = item.get("report") or {}
     report["id"] = item.get("id")
+    report["as_of"] = item.get("as_of")
     report["created_at"] = item.get("created_at")
     report["snapshot"] = item.get("snapshot")
     report["number_audit"] = item.get("number_audit")

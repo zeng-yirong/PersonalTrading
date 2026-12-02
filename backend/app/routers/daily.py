@@ -52,6 +52,7 @@ async def daily_today() -> dict[str, Any]:
         return {
             "as_of": as_of,
             "report": report,
+            "market_budget": await run_in_threadpool(context.market_budget, as_of),
             "sentiment": _chart_sentiment(ctx.get("sentiment")),
             "history": await run_in_threadpool(service.history, 12),
             "yesterday_review": await run_in_threadpool(
@@ -97,7 +98,10 @@ async def daily_report(report_id: int) -> dict[str, Any]:
     item = await run_in_threadpool(service.detail, report_id)
     if item is None:
         raise HTTPException(status_code=404, detail=f"日报 {report_id} 不存在")
-    return item
+    return {
+        **item,
+        "market_budget": await run_in_threadpool(context.market_budget, item.get("as_of")),
+    }
 
 
 def _chart_sentiment(value: Any) -> dict[str, Any]:

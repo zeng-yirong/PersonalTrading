@@ -3,7 +3,6 @@
     python scripts/paper.py summary
     python scripts/paper.py buy 600519 --amount 100000
     python scripts/paper.py sell 600519 --shares 400
-    python scripts/paper.py from-run 8
     python scripts/paper.py nav
     python scripts/paper.py review
 """
@@ -11,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -51,15 +51,6 @@ def cmd_trade(args: argparse.Namespace) -> int:
         f"{result['trade_date']} {result['side']} {result['name']}（{result['symbol']}）"
         f" {result['shares']:,.0f} 股 @ {result['price']:.2f}，"
         f"金额 {result['gross']:,.2f}，费用 {result['fee']:,.2f}"
-    )
-    return cmd_summary(args)
-
-
-def cmd_from_run(args: argparse.Namespace) -> int:
-    result = service.trade_from_run(args.run_id, args.fraction)
-    print(
-        f"按推演 #{args.run_id} 建仓：{result['name']}（{result['symbol']}）"
-        f" {result['shares']:,.0f} 股 @ {result['price']:.2f}，费用 {result['fee']:,.2f}"
     )
     return cmd_summary(args)
 
@@ -121,6 +112,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("summary", help="账户概览")
+    sub.add_parser("intent-trial", help="只读查看 Agent 01 四组对照的样本和指标")
 
     buy = sub.add_parser("buy", help="买入")
     buy.add_argument("symbol")
@@ -136,15 +128,16 @@ def main() -> int:
     sell.add_argument("--note", default="")
     sell.set_defaults(side="sell")
 
-    from_run = sub.add_parser("from-run", help="按推演裁定建仓")
-    from_run.add_argument("run_id", type=int)
-    from_run.add_argument("--fraction", type=float, default=1.0, help="只建建议仓位的一部分")
-
     nav = sub.add_parser("nav", help="净值曲线")
     nav.add_argument("--limit", type=int, default=20)
 
     rev = sub.add_parser("review", help="复盘与命中率")
     rev.add_argument("--limit", type=int, default=20)
+
+    pilot = sub.add_parser("budget-pilot", help="查询独立的短线仓位对照账")
+    pilot.add_argument("--advance", action="store_true", help="用最新已收盘行情尝试推进一次")
+    pilot.add_argument("--limit", type=int, default=10)
+    pilot.add_argument("--details", action="store_true", help="包括策略快照、下单计划及模拟成交明细")
 
     reset = sub.add_parser("reset", help="重置账户")
     reset.add_argument("--cash", type=float, default=service.DEFAULT_CASH)
@@ -153,14 +146,24 @@ def main() -> int:
     try:
         if args.command == "summary":
             return cmd_summary(args)
+        if args.command == "intent-trial":
+            from app.paper.intent_trial import status
+            print(json.dumps(status(), ensure_ascii=False, indent=2))
+            return 0
         if args.command in {"buy", "sell"}:
             return cmd_trade(args)
-        if args.command == "from-run":
-            return cmd_from_run(args)
         if args.command == "nav":
             return cmd_nav(args)
         if args.command == "review":
             return cmd_review(args)
+        if args.command == "budget-pilot":
+            from app.paper import budget_pilot
+
+            advance = budget_pilot.advance() if args.advance else None
+            rows = budget_pilot.recent(max(1, args.limit))
+            print(json.dumps({"advance": advance, "history": rows if args.details else budget_pilot.summaries(rows)},
+                             ensure_ascii=False, indent=2))
+            return 0
         if args.command == "reset":
             service.reset(args.cash)
             print(f"账户已重置，初始资金 {args.cash:,.0f} 元")

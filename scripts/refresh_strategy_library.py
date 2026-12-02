@@ -10,9 +10,9 @@ from datetime import timedelta
 from pathlib import Path
 
 from calibrate_market_budget import budget, panel, run_window, store
-from app.db import connection, now_iso
+from app.db import connection, init_db, now_iso
 from app.screener import ranking
-from app.strategy import horizon
+from app.strategy import horizon, stability
 
 
 def main():
@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    if args.publish:
+        init_db()
     lib = store.list_strategies()
     lookup = {s["id"]: s for s in lib}
     if not lookup:
@@ -69,6 +71,7 @@ def main():
         with connection() as db:
             batch["id"] = ranking.save(batch, conn=db)
             ranking._persist_runs({**batch, "rows": rows}, conn=db)
+        print(f"Published phase grades: {stability.rebuild()}", flush=True)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(dict(batch=batch, library=rows),

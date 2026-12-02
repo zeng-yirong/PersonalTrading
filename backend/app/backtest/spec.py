@@ -182,7 +182,7 @@ def from_dict(
     mode = payload.get("budget_mode", "fixed" if "fixed_cap_pct" in payload else DEFAULT_MARKET_BUDGET)
     cap = _number(payload.get("fixed_cap_pct"), 100, "固定仓位")
     if mode not in ("fixed", *VERSION_WEIGHTS) or not 0 <= cap <= 100:
-        raise BacktestError("仓位模式须为 fixed 或 market_v1–market_v5，固定仓位须在 0–100% 之间")
+        raise BacktestError("仓位模式须为 fixed、market_v1–market_v5 或 market_v5_2d，固定仓位须在 0–100% 之间")
     policy = payload.get("empty_signal_policy") or "rebalance"
     if policy not in ("rebalance", "legacy_skip") or (
         policy == "legacy_skip" and (mode != "fixed" or cap != 100)

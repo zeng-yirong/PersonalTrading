@@ -3,7 +3,7 @@
     python scripts/refresh_presets.py            # 回测前 10 并打印新预设
     python scripts/refresh_presets.py --top 20   # 多跑几条再来排
 
-预设 = 活跃策略中「近一年区间收益」最高的 10 条（`total_return_pct` 降序，同分看超额）。
+预设 = 同一批活跃策略中「近一年调仓起点中位收益」最高的 10 条。
 回测只跑 1 年窗口，够回答"现在谁收益最高"；2 年窗口由周六任务负责。
 """
 
@@ -30,11 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     current = top_presets.top(limit=args.top)
     print(f"当前收益前 {len(current)} 条：")
     for row in current:
-        print(f"  {row['label'][:26]:<28} 收益 {row['total_return_pct']:+.2f}%")
+        print(f"  {row['label'][:26]:<28} 中位收益 {row['median_return_pct']:+.2f}%")
     if args.dry_run:
         return 0
 
-    print("\n逐条重跑 1 年窗口…")
+    print("\n刷新全库起点成绩，再重跑前 N 条的单起点窗口…")
     outcome = refresh.refresh(limit=args.top)
     for row in outcome["refreshed"]:
         print(
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     for index, item in enumerate(final["presets"], start=1):
         print(
             f"  {index:>2}. {item['label'][:30]:<32} {item.get('status')} "
-            f"收益 {item.get('total_return_pct', 0):+.2f}%"
+            + (f"中位收益 {item['median_return_pct']:+.2f}%" if 'median_return_pct' in item else "未排名")
         )
     return 0
 

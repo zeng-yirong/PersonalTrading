@@ -455,7 +455,7 @@ def test_dated_market_cap_independent_from_research_veto(panel, monkeypatch):
     from app.backtest import budget
     day = panel[0]
     missing = books.risk_snapshot(day)
-    assert missing['version'] == 'market_v4'
+    assert missing['version'] == 'market_v5_2d'
     assert not missing['allow_add'] and missing['cap_pct'] is None
     monkeypatch.setattr(budget, 'historical', lambda c, ds: {d:dict(as_of=str(d), state='open', cap_pct=100) for d in ds})
     with connection() as c:
@@ -464,3 +464,17 @@ def test_dated_market_cap_independent_from_research_veto(panel, monkeypatch):
     frozen=books.risk_snapshot(day)
     assert frozen['gate_status']=='closed' and not frozen['allow_add'] and frozen['cap_pct']==100
     assert books.risk_snapshot(panel[1])['allow_add']
+
+
+def test_confirmed_budget_only_sizes_auto_book_on_rebalance(panel, monkeypatch):
+    policy = agents.ensure_policies(panel[0])[1]
+    monkeypatch.setattr(books, 'candidates', lambda *args: [])
+    prev = _prior(panel, policy, [_position(entry_day=str(panel[0]))])
+    prev['cash'] -= 1000
+    zero = dict(version="market_v5_2d", allow_add=False, cap_pct=0)
+    hold = books.simulate(prev, policy, panel[1], panel, zero)
+    assert hold['risk']['applied'] is False
+    assert not any(o['delta'] for o in hold['orders'])
+    cut = books.simulate(prev, policy, panel[3], panel, zero)
+    assert cut['risk']['applied'] is True
+    assert cut['orders'][0]['delta'] == -100

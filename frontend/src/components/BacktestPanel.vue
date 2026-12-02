@@ -278,7 +278,7 @@ async function loadMeta() {
 
 async function loadRuns() {
   try {
-    const data = await api.backtestRuns(20)
+    const data = await api.backtestRuns(5)
     runs.value = data.runs
   } catch {
     /* history is optional: the form still works without it */
@@ -500,12 +500,6 @@ onActivated(() => {
     <div class="research-head">
       <div>
         <h3 style="margin: 0">策略回测</h3>
-        <div class="sub-meta" style="margin-top: 4px">
-          信号日收盘筛选 → 次日开盘成交，含费用与涨跌停约束
-          <span v-if="meta?.panel.end">
-            （数据区间 {{ meta.panel.start }} 至 {{ meta.panel.end }}，{{ meta.panel.symbols }} 只）
-          </span>
-        </div>
       </div>
       <div style="display: flex; align-items: center; gap: 8px">
         <button class="btn ghost" :disabled="loading" @click="loadRuns">刷新历史</button>
@@ -515,7 +509,7 @@ onActivated(() => {
       </div>
     </div>
 
-    <div class="backtest-controls">
+    <div class="backtest-controls" :class="{ 'with-fixed-cap': budgetMode === 'fixed' }">
       <div class="backtest-strategy">
         <div class="backtest-field">
           <label for="backtest-strategy">策略</label>
@@ -555,15 +549,16 @@ onActivated(() => {
         <small v-if="selectedBudget" class="sub-meta">
           趋势/宽度/流动性/情绪/风险：
           {{ [selectedBudget.weights.trend, selectedBudget.weights.breadth, selectedBudget.weights.liquidity, selectedBudget.weights.sentiment, selectedBudget.weights.risk].map(x => Math.round(x * 100)).join('/') }}%
+          <template v-if="selectedBudget.raise_confirmation_days === 2"> · 取当日与上一交易日的较低预算</template>
         </small>
       </div>
       <div v-if="budgetMode === 'fixed'" class="backtest-field">
         <label for="fixed-cap">固定仓位上限（%）</label>
         <input id="fixed-cap" v-model.number="fixedCap" type="number" min="0" max="100" step="1" />
-      </div>
-      <label v-if="budgetMode === 'fixed' && fixedCap === 100" class="sub-meta">
+        <label v-if="fixedCap === 100" class="sub-meta legacy-schedule">
         <input type="checkbox" v-model="legacySchedule" /> 复现旧版（跳过空名单调仓日）
-      </label>
+        </label>
+      </div>
       <div class="backtest-field">
         <label for="backtest-start">开始日期</label>
         <input id="backtest-start" v-model="startDate" type="date" />
@@ -605,12 +600,9 @@ onActivated(() => {
       </div>
     </div>
 
-    <div class="sub-meta" style="margin-top: 8px">
-      <template v-if="pendingQuery">
-        当前条件：{{ querySummary }}｜初始资金 {{ money(initialCash, 0) }} 元｜基准
-        {{ benchmark || '000300.SH' }}
-      </template>
-      <template v-else>先在「选股器」里筛一次，再点「用这些条件回测」。</template>
+    <div v-if="pendingQuery" class="sub-meta" style="margin-top: 8px">
+      当前条件：{{ querySummary }}｜初始资金 {{ money(initialCash, 0) }} 元｜基准
+      {{ benchmark || '000300.SH' }}
     </div>
 
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
@@ -700,7 +692,7 @@ onActivated(() => {
         <p class="sub-meta">同一份候选，仅在调仓日调整预算。事后参照用固定上限匹配平均实际仓位；受整手等限制不一定完全相等，并非可交易信号。</p>
         <table class="screen-table">
           <thead><tr><th>仓位策略</th><th>总收益</th><th>最大回撤</th><th>平均仓位</th><th>年化换手</th><th>费用（元）</th></tr></thead>
-          <tbody><tr v-for="c in [{label: `市场动态 ${result.spec.budget_mode?.split('_')[1] ?? 'v1'}`, metrics: result.metrics}, ...result.comparisons]" :key="c.label">
+          <tbody><tr v-for="c in [{label: meta?.budget_profiles?.find(p => p.version === result?.spec.budget_mode)?.label ?? result.spec.budget_mode ?? '市场动态', metrics: result.metrics}, ...result.comparisons]" :key="c.label">
             <td>{{ c.label }}</td><td>{{ pct(c.metrics.total_return_pct) }}</td><td>{{ pct(c.metrics.max_drawdown_pct) }}</td>
             <td>{{ num(c.metrics.exposure_pct) }}%</td><td>{{ num(c.metrics.turnover_pct) }}%</td><td>{{ money(c.metrics.fees, 2) }}</td>
           </tr></tbody>

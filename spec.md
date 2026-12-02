@@ -16,7 +16,7 @@
 
 ## 交易决策链
 
-**前两层的已实现接口**：`POST /api/backtest/run` 接受 固定 `fixed` 或动态 `market_v1` 至 `market_v5`（v1 为 0/50/80%，其余均为 0/50/100%）。新请求未指定模式或固定上限时，和模拟持仓等市场预算调用方一样，默认使用 `market_v4`；显式配置和历史复现不受影响。`GET /api/backtest/meta` 通过 `defaults.budget_mode` 返回共享默认值，`budget_profiles` 提供五版权重和两组常用标记：v5 为 25/15/40/10/10，v4 为 40/15/30/5/10。固定模式另用 `fixed_cap_pct=0..100`。逐期保存 `budget/candidates/unfilled/entry_exposure_pct`；动态模式的 `comparisons` 含固定 100% 和近似等平均仓位参照的指标与净值。旧记录不补造仓位快照。
+**前两层的已实现接口**：`POST /api/backtest/run` 接受固定 `fixed`、动态 `market_v1` 至 `market_v5`，以及共享默认 `market_v5_2d`（v5 + 升仓两日确认）。新请求未指定模式或固定上限时使用共享默认值；`GET /api/backtest/meta` 的 `defaults.budget_mode` 和 `budget_profiles` 返回默认值、可选版本及确认天数。`market_v5_2d` 继承 v5 的权重（趋势/宽度/流动性/情绪/风险 25/15/40/10/10）、45/65 分界和硬性否决，取当日与上一实际交易日通过数据和行业检查后的预算较低值（0/50/100%）；缺数据时不新增风险，当日硬关闭不等待确认。回测和自动模拟组合均在调仓信号日用此上限，不增加选股频率；非调仓日保留模拟持仓的个股退出与组合独立约束。手动模拟买入校验成交后的总仓位，卖出不受市场层限制。固定对照另用 `fixed_cap_pct=0..100`。逐期保存 `budget/candidates/unfilled/entry_exposure_pct`，动态模式的 `comparisons` 保留固定 100% 和近似等实际仓位参照。历史记录按原版本复现，不补造快照。
 
 以下是跨模块的**目标契约**，不是新增五个服务，也不表示五步已联通。箭头表示决策权限的传递，不要求研究任务串行运行。
 
@@ -584,7 +584,7 @@ GET  /api/research/overall/reports/{id}
 **验收**
 
 - `python scripts/backtest.py "ROE大于15%、市盈率低于30"` 默认近一年、20 日调仓；5 年 61 期约 7 s。
-- 同一条件连跑三次，收益完全一致（`ORDER BY` 末尾固定 `symbol ASC`）。
+- 每个信号日先按策略指定的字段排序，并列或未指定排序时按当日总市值从大到小（缺失排最后），仍并列则按股票代码升序，最后截取前 N 只。显式指定市值升序的小盘策略保留原方向。
 - 构造"次日一字涨停"样本 → 买入被跳过；"次日跌停" → 卖出顺延；停牌 → 跳过 / 顺延。
 - look-ahead、日期边界、复权口径的既有用例全绿。
 
@@ -600,7 +600,6 @@ GET  /api/research/overall/reports/{id}
 
 - `python scripts/paper.py buy 600519 --amount 200000` 取整到 100 股，现金与手续费可手算复现。
 - `python scripts/paper.py nav` 与逐笔重放结果一致；连跑两次同一条曲线。
-- `python scripts/paper.py from-run 3` 按风控**最终裁定**建仓；否决 / 0% 不建仓。
 - `python scripts/paper.py review` 输出 T+5 / T+20 判定与命中率；|T+20| < 1% 不计入正误。
 
 ### 2.4 统一决策账本

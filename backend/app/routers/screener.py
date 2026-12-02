@@ -100,6 +100,25 @@ async def run_query(payload: QueryModel) -> dict:
         parsed = screen_query.ScreenQuery.from_dict(payload.model_dump())
     except QueryError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _execute(parsed)
+
+
+@router.post("/presets/{strategy_id}/run")
+async def run_preset(strategy_id: str) -> dict:
+    """Run the saved rule verbatim; notes are not an executable specification."""
+    from app.strategy import store
+
+    item = await run_in_threadpool(store.get, strategy_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="预设策略不存在，请刷新预设列表")
+    try:
+        parsed = screen_query.ScreenQuery.from_dict(item["query"])
+    except QueryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await _execute(parsed)
+
+
+async def _execute(parsed: screen_query.ScreenQuery) -> dict:
     try:
         result = await run_in_threadpool(screen_query.run, parsed)
     except QueryError as exc:
@@ -124,16 +143,4 @@ async def ask(payload: AskModel) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LLMError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    # The DuckDB query is blocking; keep it off the event loop so SSE streams
-    # and other requests are not stalled behind a full-market scan.
-    try:
-        result = await run_in_threadpool(screen_query.run, parsed)
-    except QueryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # 回测交接需要这份条件；少了它，前端按钮永远是灰的（2026-11-27 的 bug）。
-    result["query"] = parsed.to_dict()
-    result["gate"] = _gate_context()
-    result["executable"] = bool(
-        result["gate"] and result["gate"].get("status") != "closed"
-    )
-    return result
+    return await _execute(parsed)

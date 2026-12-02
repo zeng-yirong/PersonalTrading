@@ -924,11 +924,15 @@ details.note summary {
 
 .backtest-controls {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, 1.2fr)) repeat(3, minmax(0, .8fr));
   gap: 10px;
   margin-top: 12px;
 }
 
+.backtest-controls.with-fixed-cap {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, .9fr) repeat(2, minmax(0, 1.2fr)) repeat(3, minmax(0, .7fr));
+}
+.backtest-controls .legacy-schedule input { width: auto; }
 .backtest-field {
   display: flex;
   flex-direction: column;
@@ -1129,8 +1133,12 @@ details.note summary {
 }
 
 @media (max-width: 900px) {
-  .backtest-controls {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .backtest-controls, .backtest-controls.with-fixed-cap {
+    overflow-x: auto;
+    grid-template-columns: minmax(155px, 1.6fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(72px, .7fr));
+  }
+  .backtest-controls.with-fixed-cap {
+    grid-template-columns: minmax(135px, 1.4fr) minmax(90px, 1fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(72px, .7fr));
   }
 
   .backtest-metrics {
@@ -3967,6 +3975,17 @@ details.note summary {
   color: var(--warn);
 }
 /* ---------- 选股：预设收益与未过门槛标记 ---------- */
+.preset-rank-badge {
+  margin-right: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .preset-return {
   margin-left: 4px;
   font-size: 11px;

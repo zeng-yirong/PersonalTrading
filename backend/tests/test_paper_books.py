@@ -1,18 +1,22 @@
 """End-to-end checkpoints against isolated SQLite and DuckDB files."""
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
 from app.agents import memory
+from app.backtest import budget
 from app.config import settings
 from app.data import store
-from app.db import init_db
+from app.db import connection, init_db
 from app.paper import books, service
 
 
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'deepseek_api_key', '')
     monkeypatch.setattr(books, 'risk_snapshot', lambda d: dict(as_of=str(d), allow_add=True, cap_pct=100))
+    monkeypatch.setattr(budget, 'historical', lambda _market, days: {
+        d: dict(state='open', cap_pct=100) for d in days})
     monkeypatch.setattr(settings, 'market_db_path', str(tmp_path / 'panel.duckdb'))
     monkeypatch.setattr(settings, 'database_path', str(tmp_path / 'test.sqlite'))
     init_db()
@@ -22,6 +26,7 @@ def panel(tmp_path, monkeypatch):
     store.upsert_calendar([(d, True) for d in days], 'test')
     store.upsert_symbols([{'symbol':'600000', 'name':'测试标的'}])
     def close(i, volume=10000):
+        monkeypatch.setattr(service, 'market_now', lambda: datetime.combine(days[i], time(16)))
         store.upsert_daily([dict(symbol='600000', trade_date=days[i], close=10, volume=volume)], 'test')
     close(0)
     return close, days
@@ -42,7 +47,7 @@ def test_books_daily_cycle(panel, monkeypatch):
     assert d1['skill'] == 'portfolio-decision@v0.1'
     assert '归因' in d1['lesson'] and d1['attribution']['drivers']
     assert len(books.history(1)) == 1
-    assert len(memory.search('组合复盘')) == 6
+    assert len(memory.search('组合复盘')) == 5
     assert all(item['book_slot'] == 1 for item in memory.search('组合复盘', book_slot=1))
     close(1)
     assert not books.review_all()['errors']
@@ -55,7 +60,7 @@ def test_books_daily_cycle(panel, monkeypatch):
     assert not books.review_all()['errors'] and len(books.history(1)) == 2
     assert service.positions()[0]['shares'] == 100
     memory.rebuild()
-    assert len(memory.search('组合复盘', as_of=str(days[0]))) == 6
+    assert len(memory.search('组合复盘', as_of=str(days[0]))) == 5
 
 
 def test_missing_run_expires_orders(panel, monkeypatch):
@@ -81,7 +86,7 @@ def test_failed_strategy_is_retryable(panel, monkeypatch):
     assert books.dashboard()['books'][3]['error'] and not books.history(3)
     monkeypatch.setattr(books, 'candidates', lambda *args: [])
     assert not books.review_all()['errors']
-    assert all(len(books.history(i)) == 1 for i in range(6))
+    assert all(len(books.history(i)) == 1 for i in range(1, 6))
     assert not books.dashboard()['books'][3]['error']
 
 
@@ -89,8 +94,10 @@ def test_reset_clears_only_the_manual_book(panel, monkeypatch):
     monkeypatch.setattr(books, 'candidates', lambda *args: [])
     service.trade('600000', 'buy', shares=100)
     assert not books.review_all()['errors']
-    assert len(books.history(0)) == 1
-    assert len(memory.search('组合复盘')) == 6
+    with connection() as conn:
+        assert conn.execute('SELECT count(*) FROM paper_book_days WHERE slot=0').fetchone()[0] == 0
+    assert not books.history(0)
+    assert len(memory.search('组合复盘')) == 5
 
     service.reset()
 
@@ -114,3 +121,187 @@ def test_real_strategy_snapshot(panel):
         conn.execute("CREATE TABLE screen_meta AS SELECT ?::DATE trade_date, now() built_at, '{}' sources_json", [day])
     assert books.review_all()['errors'] == []
     assert all(books.history(i)[0]['skill'] for i in range(1, 6))
+
+
+def test_shadow_intents_independent_idempotent_trace(panel, monkeypatch):
+    from app.paper import intent
+    close,days=panel
+    monkeypatch.setattr(books,'candidates',lambda *args:[dict(symbol='600000',name='测试',close=10,industry='银行')])
+    calls=[]
+    def judge(f):
+        # A competing writer can obtain a transaction during assessment.
+        with connection() as c: c.execute('BEGIN IMMEDIATE')
+        calls.append(f['day'])
+        return {s:dict(action='买入' if not x['held'] else '持有',priority=1,reason='测试依据',invalid='测试条件',evidence=['close']) for s,x in intent.universe(f).items()}
+    monkeypatch.setattr(intent,'assess',judge)
+    assert not books.review_all()['errors']
+    t=intent.trace(days[0]); assert t['replay_ok'] and t['rows'][0]['execution']=='待执行'
+    assert t['rows'][0]['rank']==1 and t['rows'][0]['delta']>0
+    assert not books.review_all()['errors'] and calls==[str(days[0])]
+    close(1,volume=0); assert not books.review_all()['errors']
+    assert intent.trace(days[0])['rows'][0]['fill']['status']=='缺行情或停牌'
+    assert intent.trace(days[0])['rows'][0]['fill']['actual_pct']==0
+    assert 'decision_input' not in books.history(1)[0]
+
+
+def test_intent_allocator_contracts():
+    from app.paper.intent import allocate
+    rows=[dict(symbol=s,name=s,close=10,industry='银行') for s in ('A','B','C')]
+    old=dict(symbol='D',name='D',price=10,market_value=1000,shares=100,industry='公用')
+    f=dict(candidates=rows,positions=[old],total=10000,limit_pct=90,max_weight=40,sector_cap=35,count=4,
+           min_amount=0,risk={'allow_add':True},due=True,exits={})
+    votes={s:dict(action='买入',priority=i) for i,s in enumerate('ABC',1)}; votes['D']=dict(action='持有',priority=1)
+    result=allocate(f,votes)
+    assert result==allocate(f,votes)==allocate(f,votes)
+    assert sum(r['target'] for r in result if r['symbol']!='D')==35
+    assert result[-1]['delta']==0 and result[-1]['target']==10
+    f['risk']['allow_add']=False
+    assert all(r['delta']==0 for r in allocate(f,votes))
+    f['limit_pct']=0
+    assert allocate(f,votes)[-1]['delta']==-100
+    f['limit_pct']=90; f['exits']={'D':'止损'}; votes['D']['action']='未评估'
+    assert allocate(f,votes)[-1]['reason']=='止损'
+
+
+def test_intent_missing_model_does_not_copy_primary_orders(panel, monkeypatch):
+    from app.paper import intent
+    close, days = panel
+    monkeypatch.setattr(books, 'candidates', lambda *a: [dict(symbol='600000', name='测试', close=10)])
+    assert not books.review_all()['errors']
+    trace = intent.trace(days[0])
+    assert trace['evaluated'] == 0 and trace['rows'][0]['intent']['action'] == '未评估'
+    assert trace['rows'][0]['delta'] == 0 and trace['rows'][0]['execution'] == '无委托'
+    assert books.history(1)[0]['orders'][0]['delta'] > 0
+    close(1)
+    assert not books.review_all()['errors']
+    assert books.history(1)[0]['fills'][0]['status'] == '已成交'
+    assert intent.trace(days[0])['rows'][0]['fill'] is None
+
+
+def test_intent_delayed_close_never_queries_model(panel, monkeypatch):
+    from app.paper import intent, intent_trial
+    close, days = panel
+    monkeypatch.setattr(books, 'candidates', lambda *a: [dict(symbol='600000', close=10)])
+    monkeypatch.setattr(service, 'market_now', lambda: datetime.combine(days[1], time(9, 15)))
+    monkeypatch.setattr(intent, 'assess', lambda *a: pytest.fail('late model call'))
+    assert not books.review_all()['errors']
+    assert '截止时间' in intent.trace(days[0])['rows'][0]['intent']['reason']
+    close(1)
+    monkeypatch.setattr(intent, 'assess', lambda f: {s: intent.unassessed('测试') for s in intent.universe(f)})
+    assert not books.review_all()['errors']
+    report = intent_trial.status()
+    assert report['incomplete_transitions'] == 1
+    assert all(x['fills'] == 0 for x in report['metrics'].values())
+    assert report['fill_reconciliation_mismatches'] == 0
+
+
+def test_shadow_exit_target_and_actual_are_distinct(panel, monkeypatch):
+    from app.paper import intent
+    close, days = panel
+    monkeypatch.setattr(books, 'candidates', lambda *a: [dict(symbol='600000', name='测试', close=10)])
+    monkeypatch.setattr(intent, 'assess', lambda f: {
+        s: dict(action='持有' if x['held'] else '买入', priority=1, evidence=['close'],
+                reason='测试', invalid='测试') for s, x in intent.universe(f).items()})
+    assert not books.review_all()['errors']
+    close(1)
+    monkeypatch.setattr(books, 'risk_snapshot', lambda d: dict(allow_add=False, cap_pct=0))
+    assert not books.review_all()['errors']
+    assert intent.trace(days[1])['rows'][0]['delta'] < 0
+    close(2, volume=0)
+    assert not books.review_all()['errors']
+    r = intent.trace(days[1])['rows'][0]
+    assert r['target'] == 0 and r['fill']['actual_pct'] > 0 and r['execution'] == '缺行情或停牌'
+
+
+def test_intent_rejects_unsubstantiated_decisions(monkeypatch):
+    import json
+    from app.paper import intent
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), positions=[],
+             candidates=[dict(symbol=s, close=10) for s in 'ABC'])
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+    async def respond(*args, **kwargs):
+        return json.dumps(dict(items=[
+            dict(symbol=s, action='买入', priority=1, evidence=[ref], reason='理由', invalid='条件')
+            for s, ref in [('A','close'), ('B','symbol'), ('C','missing')]
+        ]))
+    monkeypatch.setattr(intent.ChatClient, 'complete', respond)
+    votes = intent.assess(f)
+    assert [votes[s]['action'] for s in 'ABC'] == ['买入','未评估','未评估']
+
+
+def test_four_arm_trial_is_paired_independent_and_idempotent(panel, monkeypatch):
+    import json
+    from app.paper import intent, intent_trial
+
+    close, days = panel
+    monkeypatch.setattr(books, 'risk_snapshot', lambda d: dict(cap_pct=0, allow_add=False))
+    monkeypatch.setattr(books, 'candidates', lambda *a: [dict(symbol='600000', name='测试', close=10)])
+    calls = []
+
+    def assess(f):
+        calls.append(f['day'])
+        with connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+        return {s: dict(action='观察', priority=1, reason='测试', invalid='测试', evidence=['close'])
+                for s in intent.universe(f)}
+
+    monkeypatch.setattr(intent, 'assess', assess)
+    assert not books.review_all()['errors']
+    assert not books.review_all()['errors']
+    assert calls == [str(days[0])]  # evidence-identical arms reuse the pilot judgment
+    close(1)
+    assert not books.review_all()['errors']
+    assert not books.history(1)[0]['positions']
+    with connection() as c:
+        reports = [json.loads(r[0]) for r in c.execute('SELECT report FROM paper_intent_trial_days ORDER BY day')]
+    first, second = reports
+    assert len({s['total'] for s in first['arms'].values()}) == 1
+    assert {arm for arm, s in first['arms'].items() if any(o['delta'] for o in s['orders'])} == {'fixed_rank'}
+    assert {arm for arm, s in second['arms'].items() if s['positions']} == {'fixed_rank'}
+    result = intent_trial.status()
+    assert result['status'] == 'collecting' and result['sessions'] == 2
+    assert result['fill_reconciliation_mismatches'] == result['plan_replay_mismatches'] == 0
+    assert result['fully_assessed_paired_sessions'] == 1
+    assert result['metrics']['fixed_rank']['fills'] == 1
+    assert result['contrasts']['agent_at_fixed']['mean_exposure_pct_difference_pp'] < 0
+
+
+def test_trial_fixed_budget_preserves_non_budget_veto():
+    from app.paper.intent_trial import _fixed_input
+
+    f = dict(policy=dict(cash_floor_pct=10, spec={'limit_pct': 95}), limit_pct=0)
+    for risk, expected in [
+        (dict(cap_pct=0, allow_add=False), True),
+        (dict(cap_pct=0, allow_add=False, gate_status='closed'), False),
+        (dict(cap_pct=None, allow_add=False), False),
+    ]:
+        fixed = _fixed_input(dict(f, risk=risk))
+        assert fixed['risk']['allow_add'] is expected
+        assert fixed['limit_pct'] == 90
+
+
+def test_trial_agent_votes_follow_each_arms_own_positions(monkeypatch):
+    from app.paper import intent, intent_trial
+
+    base = dict(day='2024-06-03', policy=dict(profile={}, spec={}),
+                candidates=[dict(symbol='A', close=10)], positions=[], exits={},
+                risk=dict(allow_add=True), total=10_000, min_amount=0, due=True,
+                count=1, sector_cap=0, max_weight=100, limit_pct=80)
+    holding = dict(symbol='A', name='A', price=10, market_value=1000, shares=100)
+    report = dict(next_day='2024-06-04', arms={
+        arm: dict(decision_input=dict(base, positions=[holding] if arm == 'fixed_agent' else []))
+        for arm in intent_trial.ARMS
+    })
+    monkeypatch.setattr(intent, '_before_open', lambda _: True)
+    calls = []
+
+    def assess(f):
+        held = bool(f['positions'])
+        calls.append(held)
+        return {'A': dict(action='退出' if held else '买入', priority=1)}
+
+    monkeypatch.setattr(intent, 'assess', assess)
+    arms = intent_trial._decide(report)['arms']
+    assert calls == [False, True]
+    assert arms['dynamic_agent']['orders'][0]['delta'] > 0
+    assert arms['fixed_agent']['orders'][0]['delta'] == -100

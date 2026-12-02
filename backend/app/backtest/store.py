@@ -12,9 +12,6 @@ from typing import Any, Optional
 
 from app.db import connection, now_iso
 
-MAX_RUNS = 200
-
-
 def save(result: dict[str, Any]) -> int:
     with connection() as conn:
         cursor = conn.execute(
@@ -36,11 +33,6 @@ def save(result: dict[str, Any]) -> int:
             ),
         )
         run_id = int(cursor.lastrowid)
-        conn.execute(
-            "DELETE FROM backtest_runs WHERE id NOT IN "
-            "(SELECT id FROM backtest_runs ORDER BY id DESC LIMIT ?)",
-            (MAX_RUNS,),
-        )
     return run_id
 
 

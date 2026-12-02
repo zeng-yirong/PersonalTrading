@@ -70,6 +70,42 @@ def _picks(day: date, symbol: str) -> dict[date, list[dict]]:
     }
 
 
+def test_daily_trim_uses_yesterdays_cap_retries_and_does_not_refill():
+    from app.backtest import budget
+    days = [date(2026, 1, 5) + timedelta(days=i) for i in range(8)]
+    picks = _picks(days[0], "600001") | _picks(days[5], "600001")
+    bars = _bars({"600001": [10.0]*len(days)}, days)
+    limits = {("600001.SH", days[2]): (11, 10)}
+    daily = dict.fromkeys(days, 100.0)
+    daily[days[1]] = 50.0  # signal close; following open is limit-down
+    result = engine.simulate(_spec(), days, picks, bars, limits, {}, [],
+                             budget.fixed(picks,100), daily_trim_caps=daily)
+    trim = [t for t in result["trades"] if t.get("reason") == "daily_risk_trim"]
+    assert len(trim) == 1
+    assert trim[0]["date"] == days[3].isoformat()
+    assert 0 < trim[0]["shares"] < result["trades"][0]["shares"]
+    assert trim[0]["shares"] % engine.LOT == 0 and trim[0]["fee"] > 0
+    assert result["nav"][2]["invested_ratio"] > .9
+    assert result["nav"][4]["invested_ratio"] < .51
+    assert [t["date"] for t in result["trades"] if t["side"]=="buy"] == [
+        days[1].isoformat(), days[6].isoformat()]
+
+
+def test_daily_trim_closed_cap_liquidates_next_open_and_keeps_cash():
+    from app.backtest import budget
+    days = [date(2026, 1, 5) + timedelta(days=i) for i in range(6)]
+    picks = _picks(days[0], "600001")
+    bars = _bars({"600001": [10.0]*len(days)}, days)
+    fixed = budget.fixed(picks, 100)
+    daily = dict.fromkeys(days, 100.0)
+    assert engine.simulate(_spec(), days, picks, bars, {}, {}, [], fixed) == engine.simulate(
+        _spec(), days, picks, bars, {}, {}, [], fixed, daily_trim_caps=daily)
+    daily[days[1]] = 0.0
+    result = engine.simulate(_spec(), days, picks, bars, {}, {}, [], fixed, daily_trim_caps=daily)
+    assert result["nav"][1]["invested_ratio"] > .9
+    assert result["nav"][2]["invested_ratio"] == result["nav"][-1]["invested_ratio"] == 0
+
+
 @pytest.fixture()
 def panel(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "market_db_path", str(tmp_path / "market.duckdb"))
@@ -447,7 +483,8 @@ def test_old_and_new_empty_signal_contracts():
     from app.backtest.spec import from_dict
     base = {"start": "2025-01-01", "end": "2026-01-01"}
     new = from_dict(base)[0]
-    assert (new.budget_mode, new.empty_signal_policy) == ("market_v4", "rebalance")
+    assert (new.budget_mode, new.empty_signal_policy) == ("market_v5_2d", "rebalance")
+    assert from_dict({**base, "budget_mode": "market_v4"})[0].budget_mode == "market_v4"
     assert from_dict({**base, "budget_mode": "market_v5"})[0].budget_mode == "market_v5"
     assert from_dict({**base, "fixed_cap_pct": 50})[0].budget_mode == "fixed"
     legacy = from_dict({**base, "budget_mode": "fixed", "empty_signal_policy": "legacy_skip"})[0]
@@ -554,11 +591,11 @@ def test_http_contract(panel):
     meta = client.get("/api/backtest/meta").json()
     assert {"defaults", "limits", "panel", "fees", "rebalance_choices"} <= set(meta)
     assert meta["defaults"]["rebalance"] == 20
-    assert meta["defaults"]["budget_mode"] == "market_v4"
+    assert meta["defaults"]["budget_mode"] == "market_v5_2d"
     profiles = meta["budget_profiles"]
-    assert {p["version"] for p in profiles} == {f"market_v{i}" for i in range(1, 6)}
-    assert sum(p["active"] for p in profiles) == 2
-    assert [p["version"] for p in profiles if p["active"]] == ["market_v4", "market_v5"]
+    assert {p["version"] for p in profiles} == {f"market_v{i}" for i in range(1, 6)} | {"market_v5_2d"}
+    assert [p["version"] for p in profiles if p["active"]] == ["market_v5_2d", "market_v4", "market_v5"]
+    assert profiles[0]["raise_confirmation_days"] == 2
     assert all(p["caps"]["open"] == 100 for p in profiles if p["active"])
 
     response = client.post(
@@ -573,8 +610,8 @@ def test_http_contract(panel):
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["spec"]["budget_mode"] == "market_v4"
-    assert all(p["budget"]["version"] == "market_v4" for p in data["periods"])
+    assert data["spec"]["budget_mode"] == "market_v5_2d"
+    assert all(p["budget"]["version"] == "market_v5_2d" for p in data["periods"])
     assert {"id", "spec", "metrics", "nav", "periods", "trades", "warnings"} <= set(data)
     assert set(data["nav"][0]) == {"trade_date", "nav", "benchmark", "invested_ratio"}
     assert set(data["periods"][0]) >= {

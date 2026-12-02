@@ -141,6 +141,20 @@ def snapshot(tmp_path, monkeypatch):
     return store
 
 
+@pytest.mark.parametrize(("sort", "expected"), [
+    ([], ["600519", "300750"]),                # biggest market caps first
+    (["limit_up_5d"], ["000001", "600519"]),   # factor first, larger cap wins tie for last slot
+    ([{"field": "total_mv", "desc": False}], ["000001", "300750"]),
+])
+def test_paper_book_uses_screener_rank_for_target_slots(snapshot, sort, expected):
+    from app.paper import books
+
+    policy = {"spec": {"query": {"sort": sort, "universe": {"exclude_st": False}}}}
+    rows = books.candidates(policy, "2024-01-02", 2)
+    targets, _ = books._select_targets(rows, 2, 100, 50, 0)
+    assert list(targets) == expected
+
+
 def test_run_filters_and_excludes_st(snapshot):
     base = {
         "filters": [
@@ -227,12 +241,19 @@ def test_run_response_also_carries_the_query(snapshot):
 
     assert result["query"]["filters"] == payload["filters"]
 
-def test_order_by_breaks_ties_with_symbol():
-    """并列值必须按代码兜底，否则同一面板重跑会选出不同组合（结果不可复现）。"""
-    query = screen_query.ScreenQuery.from_dict(
-        {"sort": [{"field": "limit_up_5d", "desc": True}], "filters": []}
-    )
-    assert query.order_columns().endswith("symbol ASC")
+@pytest.mark.parametrize(("sort", "expected"), [
+    ([], ["D", "B", "C", "A", "E"]),
+    (["limit_up_5d"], ["B", "C", "A", "E", "D"]),
+    ([{"field": "total_mv", "desc": False}], ["A", "B", "C", "D", "E"]),
+])
+def test_rank_by_market_cap_then_code(sort, expected):
+    import duckdb
 
-    plain = screen_query.ScreenQuery.from_dict({"filters": []})
-    assert "symbol ASC" in plain.order_columns()
+    query = screen_query.ScreenQuery.from_dict({"sort": sort})
+    with duckdb.connect(":memory:") as conn:
+        rows = conn.execute("""
+            SELECT symbol FROM (VALUES ('A', 2, 10), ('C', 2, 20), ('B', 2, 20),
+                                       ('D', 1, 90), ('E', 2, NULL))
+            AS stocks(symbol, limit_up_5d, total_mv)
+            """ + query.order_by()).fetchall()
+    assert [symbol for (symbol,) in rows] == expected

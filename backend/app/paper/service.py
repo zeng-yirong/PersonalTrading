@@ -151,6 +151,21 @@ def _forget_book_memories(conn, ref_ids: list[int]) -> None:
 
 
 # ------------------------------------------------------------------ trading
+def _buy_budget(day: date) -> float:
+    from app.backtest import budget
+
+    with store.session(read_only=True) as market:
+        latest = market.execute("SELECT max(trade_date) FROM daily").fetchone()[0]
+        if latest != day:
+            raise PaperError("该标的没有最新市场交易日收盘价，不能新增仓位")
+        snap = budget.historical(market, [day])[day]
+    if snap["state"] == "unavailable":
+        raise PaperError("市场仓位预算数据不足，暂不能买入；卖出不受限制")
+    if not snap["cap_pct"]:
+        raise PaperError("市场仓位上限为 0%，暂不能买入；卖出不受限制")
+    return float(snap["cap_pct"])
+
+
 def trade(
     symbol: str,
     side: str,
@@ -182,6 +197,7 @@ def trade(
     gross = round(shares * price, 2)
     fee = _fees(side, gross)
     name = (store.get_symbol(symbol) or {}).get("name") or symbol
+    buy_cap = _buy_budget(day) if side == "buy" else None
 
     post_buy_adj = None
     with connection() as conn:
@@ -192,6 +208,15 @@ def trade(
                 raise PaperError(
                     f"现金不足：需要 {gross + fee:,.2f} 元，可用 {account['cash']:,.2f} 元"
                 )
+            if buy_cap < 100:
+                marked = _mark_positions(conn.execute(
+                    "SELECT * FROM paper_positions WHERE status = 'open'"
+                ).fetchall(), day)
+                if any(p["market_value"] is None for p in marked):
+                    raise PaperError("现有持仓估值不完整，无法校验市场仓位上限")
+                held = sum(p["market_value"] for p in marked)
+                if held + gross > (account["cash"] + held - fee) * buy_cap / 100 + 1e-6:
+                    raise PaperError(f"买入后总仓位将超过市场上限 {buy_cap:g}%，请减小买入数量")
             position = conn.execute(
                 "SELECT * FROM paper_positions WHERE symbol = ? AND status = 'open'",
                 (symbol,),
@@ -283,41 +308,6 @@ def trade(
     }
 
 
-def trade_from_run(run_id: int, fraction: float = 1.0) -> dict[str, Any]:
-    """Open a position sized by the risk manager's final position percentage."""
-    from app.agents import store as agent_store
-
-    run = agent_store.get_run(run_id)
-    if not run:
-        raise PaperError(f"推演 {run_id} 不存在")
-    verdict = run.get("verdict") or {}
-    decision = verdict.get("decision")
-    pct = verdict.get("final_position_pct")
-    if decision in {"否决", "无法评估"}:
-        raise PaperError(f"推演 {run_id} 的裁定是「{decision}」，不能建仓")
-    if decision not in {"批准", "调整后批准"}:
-        raise PaperError(f"推演 {run_id} 的裁定是「{decision or '无'}」，不支持建仓")
-    if pct in (None, 0):
-        raise PaperError(
-            f"推演 {run_id} 的最终仓位是 {pct or 0}%（观望），按裁定不应建仓"
-        )
-
-    account = ensure_account()
-    equity = account["cash"] + _positions_value()
-    budget = equity * float(pct) / 100.0 * fraction
-    if budget <= 0:
-        raise PaperError("按这个仓位算出来的可买金额为 0")
-
-    day, price = _latest_close(run["symbol"])
-    shares = _shares_from_amount(budget, price)
-    if shares <= 0:
-        raise PaperError(
-            f"仓位 {pct}% 约 {budget:,.0f} 元，按 {price:.2f} 元买不到一手（100 股）"
-        )
-    note = f"来自推演 #{run_id}：{decision}，仓位 {pct}%"
-    return trade(run["symbol"], "buy", shares=shares, run_id=run_id, note=note)
-
-
 # ------------------------------------------------------------------ valuation
 def _adj_factor(symbol: str, day: Optional[date] = None) -> Optional[float]:
     """累计复权因子（as of ``day``，不传则取最新）。"""
@@ -337,27 +327,26 @@ def _adj_factor(symbol: str, day: Optional[date] = None) -> Optional[float]:
     return float(row[0]) if row and row[0] else None
 
 
-def _positions_value() -> float:
-    return sum(item["market_value"] or 0 for item in positions())
-
-
 def positions() -> list[dict[str, Any]]:
     ensure_account()
     with connection() as conn:
         rows = conn.execute(
             "SELECT * FROM paper_positions WHERE status = 'open' ORDER BY opened_at"
         ).fetchall()
+    return _mark_positions(rows)
 
+
+def _mark_positions(rows, day: Optional[date] = None) -> list[dict[str, Any]]:
     output = []
     for row in rows:
-        bars = store.get_daily(row["symbol"], limit=1)
+        bars = store.get_daily(row["symbol"], end=day, limit=1)
         close = float(bars[-1]["close"]) if bars else None
         # 拆股/分红后用复权因子把"今天的价"折回入场时的口径，否则除权日会凭空
         # 亏掉一个跌停（茅台 2026-11-26 建仓，下次除权就会踩到）。
         entry_adj = row["entry_adj"] if "entry_adj" in row.keys() else None
         if not entry_adj and row["opened_at"]:
             entry_adj = _adj_factor(row["symbol"], date.fromisoformat(str(row["opened_at"])[:10]))
-        current_adj = _adj_factor(row["symbol"])
+        current_adj = _adj_factor(row["symbol"], day)
         ratio = (
             current_adj / float(entry_adj)
             if current_adj and entry_adj

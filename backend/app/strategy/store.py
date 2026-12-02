@@ -350,12 +350,15 @@ def _run_to_dict(row: Any) -> dict[str, Any]:
     }
 
 
-def with_metrics(strategy: dict[str, Any]) -> dict[str, Any]:
+def with_metrics(strategy: dict[str, Any], cohort=None) -> dict[str, Any]:
     """表格一行需要的全部数据：1 年 / 2 年成绩、4 周趋势、最后复核日。"""
+    from app.strategy import stability
+
     one = latest_run(strategy["id"], "1y")
     two = latest_run(strategy["id"], "2y")
     return {
         **strategy,
+        "stability": stability.grade(strategy, stability.latest() if cohort is None else cohort),
         "year1": (one or {}).get("metrics"),
         "year2": (two or {}).get("metrics"),
         "trend": trend(strategy["id"]),

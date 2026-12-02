@@ -199,6 +199,7 @@ export const api = {
         batch_id?: number
         rows: number
         refreshed: number
+        graded: number
         failed: Array<{ id: string; error: string }>
         presets: Array<{ id: string; label: string; total_return_pct?: number | null }>
         source: string
@@ -235,6 +236,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, limit }),
     }),
+  screenerPresetRun: (id: string) =>
+    request<ScreenResult>(`/screener/presets/${encodeURIComponent(id)}/run`, { method: 'POST' }),
   screenerRun: (query: ScreenQueryPayload) =>
     request<ScreenResult>('/screener/run', {
       method: 'POST',
@@ -331,17 +334,13 @@ export const api = {
   paperAdapt: (dryRun = true) =>
     request<any>('/paper/adapt', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }),
   paperHistory: (slot: number) => request<PaperReport[]>(`/paper/books/${slot}/history`),
+  paperIntent: (day:string) => request<import('./paper').IntentTrace>(`/paper/intent-pilot/${encodeURIComponent(day)}`),
   paperClose: () => request<{ day: string; errors: string[] }>('/paper/books/review', {method:'POST'}),
   paperTrade: (symbol: string, side: string, shares: number) =>
     request<{trade_date:string;price:number;fee:number}>('/paper/trade', {method:'POST', body:JSON.stringify({symbol,side,shares})}),
   paperPositions: () => request<{ count: number; positions: any[] }>('/paper/positions'),
   paperNav: () => request<{ count: number; series: any[] }>('/paper/nav'),
   paperTrades: (limit = 50) => request<{ count: number; trades: any[] }>(`/paper/trades?limit=${limit}`),
-  paperFromRun: (runId: number, fraction = 1) =>
-    request<any>(`/paper/from-run/${runId}`, {
-      method: 'POST',
-      body: JSON.stringify({ fraction }),
-    }),
   paperReviews: (limit = 20) =>
     request<{ count: number; reviews: any[] }>(`/paper/reviews?limit=${limit}`),
   paperReviewStats: () => request<any>('/paper/review/stats'),

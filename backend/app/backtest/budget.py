@@ -1,5 +1,5 @@
 """Signal-close stock exposure budgets; no account, model, or live gate reads."""
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from datetime import timedelta
 
 from app.market import sentiment
@@ -32,16 +32,20 @@ PROFILE_LABELS = {
     "market_v3": "v3 · 市场参与度", "market_v4": "v4 · 趋势优先、量能确认",
     "market_v5": "v5 · 量能优先、趋势确认",
 }
-# Selected on the three pre-validation years, not the last-year leaderboard.
-# See reports/five-budgets-2026-11-30/report.md.
-DEFAULT_MARKET_BUDGET = "market_v4"
-ACTIVE_VERSIONS = (DEFAULT_MARKET_BUDGET, "market_v5")
+CONFIRMED_V5 = "market_v5_2d"
+CAPS[CONFIRMED_V5] = CAPS["market_v5"]
+VERSION_WEIGHTS[CONFIRMED_V5] = VERSION_WEIGHTS["market_v5"]
+PROFILE_LABELS[CONFIRMED_V5] = "v5 · 升仓两日确认"
+# Default for new runs and paper-book decisions; old version IDs remain stable.
+DEFAULT_MARKET_BUDGET = CONFIRMED_V5
+ACTIVE_VERSIONS = (DEFAULT_MARKET_BUDGET, "market_v4", "market_v5")
 
 
 def profile_catalog():
     order = dict.fromkeys((*ACTIVE_VERSIONS, *VERSION_WEIGHTS))
     return [{"version": v, "label": PROFILE_LABELS[v], "active": v in ACTIVE_VERSIONS,
-             "weights": VERSION_WEIGHTS[v], "caps": CAPS[v]} for v in order]
+             "weights": VERSION_WEIGHTS[v], "caps": CAPS[v],
+             "raise_confirmation_days": 2 if v == CONFIRMED_V5 else 1} for v in order]
 
 
 def historical(conn, days, version=DEFAULT_MARKET_BUDGET):
@@ -49,7 +53,49 @@ def historical(conn, days, version=DEFAULT_MARKET_BUDGET):
     return historical_many(conn, days, {version: weights}, CAPS[version])[version]
 
 
+def confirm_v5(today, prior):
+    """Compare final valid budgets, including hard veto and industry checks."""
+    if today["state"] == "unavailable":
+        return dict(today)
+    if prior is None or prior["state"] == "unavailable":
+        why = "上一交易日预算数据不足，无法确认"
+        if prior is not None:
+            why += "：" + "、".join(prior["reasons"])
+        if today["cap_pct"] == 0:
+            return dict(today, reasons=[*today["reasons"], why + "；当日关闭立即生效"])
+        return dict(today, state="unavailable", cap_pct=0, reasons=[why])
+    cap = min(today["cap_pct"], prior["cap_pct"])
+    return dict(today, state={0: "closed", 50: "selective", 100: "open"}[cap],
+                cap_pct=cap, raw_caps=[prior["cap_pct"], today["cap_pct"]],
+                reasons=[*today["reasons"],
+                         f'升仓两日确认：上一交易日 {prior["cap_pct"]}% / 当日 {today["cap_pct"]}%'])
+
+
 def historical_many(conn, days, profiles, caps):
+    days = sorted(set(days))
+    if not days:
+        return {version: {} for version in profiles}
+    if CONFIRMED_V5 not in profiles:
+        return _raw_historical(conn, days, profiles, caps)
+    # Use the actual previous open session, including one before the start of a
+    # run. Never use the previous scheduled signal or skip over a missing day.
+    calendar = [d for d, in conn.execute(
+        "SELECT cal_date FROM calendar WHERE is_open AND cal_date BETWEEN ? AND ? ORDER BY cal_date",
+        [days[0], days[-1]]).fetchall()]
+    anchor = conn.execute("SELECT max(cal_date) FROM calendar WHERE is_open AND cal_date < ?",
+                          [days[0]]).fetchone()[0]
+    if anchor is not None:
+        calendar.insert(0, anchor)
+    prior = {}
+    for d in days:
+        i = bisect_left(calendar, d)
+        prior[d] = calendar[i-1] if i and i < len(calendar) and calendar[i] == d else None
+    raw = _raw_historical(conn, sorted(set(days) | {p for p in prior.values() if p}), profiles, caps)
+    return {k: {d: confirm_v5(bs[d], bs.get(prior[d])) if k == CONFIRMED_V5 else bs[d]
+                for d in days} for k, bs in raw.items()}
+
+
+def _raw_historical(conn, days, profiles, caps):
     """Research variants share inputs, not tier decisions or industry vetoes."""
     tables = {r[0] for r in conn.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     required = {"daily", "symbols", "sw_daily", "index_daily", "margin_detail", "limit_list_d"}

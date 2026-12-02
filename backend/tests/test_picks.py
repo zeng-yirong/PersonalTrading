@@ -81,7 +81,7 @@ def scenario(tmp_path, monkeypatch):
         conn.execute("CREATE TABLE screen_meta(trade_date DATE)")
         conn.execute("INSERT INTO screen_meta VALUES (?)", [signal])
         conn.execute("""CREATE TABLE screen_snapshot(trade_date DATE, symbol VARCHAR, name VARCHAR,
-            industry VARCHAR, close DOUBLE, ts_code VARCHAR, asset_type VARCHAR, amount DOUBLE)""")
+            industry VARCHAR, close DOUBLE, ts_code VARCHAR, asset_type VARCHAR, amount DOUBLE, total_mv DOUBLE)""")
         for symbol, name, listing in [("000001", "标的 A", days[0]), ("000002", "标的 B", days[0]),
                                        ("000003", "ST 风险", days[0]), ("000004", "新股", signal)]:
             conn.execute("""INSERT INTO symbols(symbol, ts_code, name, list_date)
@@ -89,7 +89,7 @@ def scenario(tmp_path, monkeypatch):
             conn.executemany("""INSERT INTO daily(symbol, trade_date, open, close, amount, volume, adj_factor)
                                 VALUES (?, ?, 10, 10, 60000000, 100, 1)""",
                              [(symbol, day) for day in days if day <= signal])
-            conn.execute("INSERT INTO screen_snapshot VALUES (?, ?, ?, '测试行业', 10, ?, 'stock', 60000000)",
+            conn.execute("INSERT INTO screen_snapshot VALUES (?, ?, ?, '测试行业', 10, ?, 'stock', 60000000, 1000000)",
                          [signal, symbol, name, symbol + ".SZ"])
     monkeypatch.setattr(service, "clock", lambda: datetime.combine(signal, service.time(18), service.CN))
     monkeypatch.setattr(snapshot, "build", lambda day: {})

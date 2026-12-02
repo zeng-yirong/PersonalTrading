@@ -254,11 +254,7 @@ def latest(as_of: Optional[date] = None) -> Optional[dict[str, Any]]:
 
 
 def describe() -> dict[str, Any]:
-    """给选股页：**近一年收益最高的 10 条**活跃策略 + 最近一批排名。
-
-    2026-12-02 起预设不再是"模板 + 观察 + 正式"的合集，而是按成绩取前 10——
-    用户要的是"收益最高"，不是"示例最全"。
-    """
+    """选股预设按相位中位收益；附带的历史周榜仍按原口径。"""
     from app.strategy import top_presets
 
     picks = top_presets.describe()
@@ -271,12 +267,15 @@ def describe() -> dict[str, Any]:
                 "horizon": item.get("horizon") or "long",
                 "status": item.get("status"),
                 "total_return_pct": item.get("total_return_pct"),
+                "median_return_pct": item.get("median_return_pct"),
+                "stability": item.get("stability"),
                 "excess_cagr_pct": item.get("excess_cagr_pct"),
                 "gate_passed": item.get("gate_passed"),
             }
             for item in picks["presets"]
         ],
         "preset_source": picks["source"],
+        "preset_rank_field": "median_return_pct",
         "batch": latest(),
         "rank_field": RANK_FIELD,
     }

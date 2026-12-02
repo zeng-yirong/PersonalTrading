@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
-from app.strategy import horizon, recommend, store
+from app.strategy import horizon, recommend, stability, store
 
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
@@ -36,19 +36,9 @@ async def list_all(
     status: str = Query("", description="candidate / watch / champion / retired / paused"),
 ) -> dict[str, Any]:
     items = await run_in_threadpool(store.list_strategies, status)
-    current_fp = await run_in_threadpool(recommend.current_fingerprint)
-    enriched = await run_in_threadpool(lambda: [store.with_metrics(item) for item in items])
-    # 同状态内先按周期分组（短线 → 中线 → 长线），再按近一年超额排。
-    order = {"champion": 0, "watch": 1, "candidate": 2, "template": 3, "paused": 4, "retired": 5}
-    horizon_order = {"short": 0, "mid": 1, "long": 2}
-    enriched.sort(
-        key=lambda item: (
-            order.get(item["status"], 9),
-            horizon_order.get(item.get("horizon") or "long", 2),
-            -float((item.get("year1") or {}).get("excess_cagr_pct") or -999.0),
-            item["name"],
-        )
-    )
+    cohort = await run_in_threadpool(stability.latest)
+    enriched = await run_in_threadpool(lambda: [store.with_metrics(item, cohort) for item in items])
+    enriched.sort(key=stability.sort_key)
     return {
         "count": len(enriched),
         "strategies": enriched,

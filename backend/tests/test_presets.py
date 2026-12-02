@@ -27,6 +27,31 @@ def test_presets_are_loaded_and_valid():
         assert item.query.get("filters"), item.id
 
 
+def test_preset_run_uses_stored_rule_without_language_model(app_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.routers import screener
+    from app.strategy import store
+
+    rule = {"filters": [{"field": "macd", "op": ">", "value": 0}],
+            "sort": [{"field": "ret5", "desc": True}], "limit": 7}
+    item = store.create("MACD 金叉", rule, notes="说明不是可执行规则", invalidation="测试")
+    monkeypatch.setattr(screener.nl, "parse", lambda *a, **kw: pytest.fail("预设不应调用模型"))
+    monkeypatch.setattr(screener, "_gate_context", lambda: None)
+    captured = []
+    def run(parsed):
+        captured.append(parsed.to_dict())
+        return {"rows": [], "returned": 0}
+    monkeypatch.setattr(screener.screen_query, "run", run)
+    client = TestClient(app)
+    response = client.post(f"/api/screener/presets/{item['id']}/run")
+    assert response.status_code == 200
+    parsed = response.json()["query"]
+    assert captured == [parsed]
+    assert all(parsed[k] == v for k, v in rule.items())
+    assert client.post("/api/screener/presets/missing-id/run").status_code == 404
+
+
 def test_bad_preset_file_is_rejected(tmp_path):
     path = tmp_path / "presets.json"
     path.write_text(

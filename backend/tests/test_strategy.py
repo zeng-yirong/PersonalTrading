@@ -578,7 +578,21 @@ def test_profile_aggregates_multiple_periods(app_db, monkeypatch):
     fields = {f["field"] for f in item["query"]["filters"]}
     assert {"total_mv", "pe_ttm", "turnover_rate"} <= fields
 
-# ------------------------------------------------------------------ 预设 = 收益前 10
+# ------------------------------------------------------------------ 预设 = 同批相位中位收益前 10
+def save_phase_fixture(medians):
+    import json
+    from app.backtest.budget import DEFAULT_MARKET_BUDGET
+    from app.db import connection
+    from app.strategy import stability
+
+    grades = {sid: dict(definition=stability.definition(store.get(sid)), median_return_pct=value,
+                        default_return_pct=6.0, default_excess_pct=2.0, default_gate_passed=True,
+                        start="2025-12-01", end="2026-12-01") for sid, value in medians.items()}
+    with connection() as db:
+        db.execute("INSERT INTO strategy_phase_batches(end,budget_mode,created_at,results_json) "
+                   "VALUES('2026-12-01',?,'test',?)", (DEFAULT_MARKET_BUDGET, json.dumps(grades)))
+
+
 def test_top_presets_orders_by_return_and_limits(app_db):
     from app.strategy import top_presets
 
@@ -587,11 +601,39 @@ def test_top_presets_orders_by_return_and_limits(app_db):
     store.save_run("low-valuation", "1y", {"total_return_pct": 8.0, "excess_cagr_pct": 1.0})
     store.save_run("high-dividend", "1y", {"total_return_pct": 15.0, "excess_cagr_pct": 2.0})
 
+    assert top_presets.top() == []  # 只有单起点回测，不能用它冒充中位数
+    save_phase_fixture({"low-valuation": 0, "high-dividend": -2})
     picks = top_presets.top(limit=10)
     assert picks
-    assert picks[0]["id"] == "high-dividend"          # 收益高的在前
+    assert picks[0]["id"] == "low-valuation" and picks[0]["median_return_pct"] == 0
     assert all("total_return_pct" in row for row in picks)
     assert len(top_presets.top(limit=1)) == 1
+
+
+def test_stability_publishes_independent_windows_together(app_db, monkeypatch):
+    from datetime import date
+    from app.strategy import stability
+
+    strategy = store.get("low-valuation")
+    end = date(2026, 12, 1)
+    monkeypatch.setattr(stability, "population", lambda: [strategy])
+    monkeypatch.setattr(stability.panel, "latest_trade_date", lambda: end)
+
+    def calculate(start, end, strategies):
+        span = (end - start).days
+        query, params = stability.definition(strategies[0])
+        cfg = dict(query=query, **params, start=start.isoformat(), end=end.isoformat(), budget_mode="market_v4")
+        return dict(window={"digest": str(span)}, strategies=[dict(
+            id=strategy["id"], spec=cfg, median=span/100, median_excess=-span/100, default=99,
+            low=-5, high=99, spread=104, profitable=12, phases=list(range(20)), excess=88, gate=True,
+        )])
+
+    monkeypatch.setattr(stability, "calculate", calculate)
+    assert stability.rebuild() == 1
+    g = stability.grade(strategy, stability.latest())
+    assert (g["median_return_pct"], g["median_excess_cagr_pct"]) == (3.65, -3.65)
+    assert (g["year2"]["median_return_pct"], g["year2"]["median_excess_cagr_pct"]) == (7.3, -7.3)
+    assert g["year2"]["window_digest"] == "730"
 
 
 def test_top_presets_ignores_retired_and_paused(app_db):
@@ -600,6 +642,7 @@ def test_top_presets_ignores_retired_and_paused(app_db):
     store.set_status("low-valuation", "candidate", "转候选")
     store.save_run("low-valuation", "1y", {"total_return_pct": 99.0, "excess_cagr_pct": 9.0})
     store.set_status("low-valuation", "paused", "暂停")
+    save_phase_fixture({"low-valuation": 99.0})
 
     assert all(row["id"] != "low-valuation" for row in top_presets.top(limit=10))
 
@@ -610,8 +653,10 @@ def test_presets_describe_has_source_and_scores(app_db):
     store.set_status("low-valuation", "candidate", "转候选")
     store.save_run("low-valuation", "1y", {"total_return_pct": 6.0, "excess_cagr_pct": 2.0})
 
+    save_phase_fixture({"low-valuation": -3.0})
     payload = ranking.describe()
-    assert payload["preset_source"] in {"top_return", "top_return+fallback"}
+    assert payload["preset_source"] == "median_return+fallback"
+    assert payload["presets"][0]["median_return_pct"] == -3.0
     assert payload["presets"]
     assert payload["presets"][0]["total_return_pct"] == 6.0
 
@@ -628,6 +673,10 @@ def test_refresh_refreshes_top_presets(app_db, monkeypatch):
         calls.append(strategy["id"])
         return {"total_return_pct": 7.0, "excess_cagr_pct": 2.0, "max_drawdown_pct": -10.0}
 
+    def rebuild():
+        save_phase_fixture({"low-valuation": 1})
+        return 1
+    monkeypatch.setattr(refresh.stability, "rebuild", rebuild)
     monkeypatch.setattr(refresh, "backtest_one", fake_backtest)
 
     outcome = refresh.refresh(limit=10)
@@ -643,7 +692,7 @@ def test_full_backtest_runs_batch_then_refresh(app_db, monkeypatch):
         refresh.ranking, "run_all", lambda persist=True: {"id": 42, "rows": [{}]}
     )
     monkeypatch.setattr(
-        refresh, "refresh", lambda limit=10: {"refreshed": [], "failed": [], "presets": [], "source": "top_return"}
+        refresh, "refresh", lambda limit=10: {"graded": 1, "refreshed": [], "failed": [], "presets": [], "source": "median_return"}
     )
 
     result = refresh.full(limit=5)

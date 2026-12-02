@@ -1,6 +1,6 @@
 """预设刷新与全量回测的服务层（脚本与 API 共用）。
 
-* ``refresh(limit)``：重跑「近一年收益前 N」的策略，让预设排序基于最新数据；
+* ``refresh(limit)``：全库更新同批次稳定性成绩，再重跑中位收益前 N 的单起点成绩；
 * ``full(limit)``：先跑一遍策略库周度批次（champion/watch/template，1 年 + 2 年），
   再刷新前 N——「全量回测」按钮用这个，耗时约 12–15 分钟。
 """
@@ -12,7 +12,7 @@ from typing import Any
 from app.backtest import service
 from app.screener import ranking
 from app.strategy import horizon as horizon_mod
-from app.strategy import store, top_presets
+from app.strategy import stability, store, top_presets
 
 
 def _params(strategy: dict[str, Any]) -> dict[str, int]:
@@ -46,6 +46,7 @@ def backtest_one(strategy: dict[str, Any]) -> dict[str, Any]:
 
 def refresh(limit: int = 10) -> dict[str, Any]:
     """重跑收益前 N 条（预设备选），返回刷新结果与新预设。"""
+    graded = stability.rebuild()
     picked = top_presets.top(limit=limit)
     refreshed: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
@@ -62,6 +63,7 @@ def refresh(limit: int = 10) -> dict[str, Any]:
             {
                 "id": row["id"],
                 "name": strategy["name"],
+                "median_return_pct": row["median_return_pct"],
                 "total_return_pct": metrics.get("total_return_pct"),
                 "excess_cagr_pct": metrics.get("excess_cagr_pct"),
             }
@@ -69,6 +71,7 @@ def refresh(limit: int = 10) -> dict[str, Any]:
     presets = top_presets.describe(limit=limit)
     return {
         "picked": [row["id"] for row in picked],
+        "graded": graded,
         "refreshed": refreshed,
         "failed": failed,
         "presets": presets["presets"],
@@ -83,6 +86,7 @@ def full(limit: int = 10) -> dict[str, Any]:
     return {
         "batch_id": batch.get("id"),
         "rows": len(batch.get("rows") or []),
+        "graded": summary["graded"],
         "refreshed": len(summary["refreshed"]),
         "failed": summary["failed"],
         "presets": summary["presets"],

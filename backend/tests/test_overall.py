@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.agents.llm import Usage
+from app.backtest import budget
 from app.config import settings
 from app.daily import service as daily_service
 from app.data import store
@@ -247,7 +248,7 @@ def test_historical_budget_uses_signal_clock_and_trailing_inputs(panel):
         conn.execute("INSERT INTO index_daily(ts_code, trade_date, close) VALUES (?,?,?)",
                      ["000300.SH", panel[-1] + timedelta(days=1), 1])
         assert current == historical(conn, [panel[-1]], "market_v2")[panel[-1]]
-        assert historical(conn, [panel[-1]]) == historical(conn, [panel[-1]], "market_v4")
+        assert historical(conn, [panel[-1]]) == historical(conn, [panel[-1]], "market_v5_2d")
 
 
 def test_gate_check_blocks_outside_whitelist_and_allows_sell(panel):
@@ -408,6 +409,61 @@ def test_daily_today_returns_chart_sentiment(panel):
     point = data["sentiment"]["points"][-1]
     assert {"date", "score", "up_ratio"} <= set(point)
 
+
+def test_daily_budget_uses_default_for_each_report_date(panel, monkeypatch):
+    today, previous = panel[-1], panel[-2]
+    report_id = daily_service.topic_store.save(
+        {
+            "topic": daily_service.DAILY_TOPIC,
+            "title": "昨日复盘",
+            "as_of": previous.isoformat(),
+            "report": {"schema_version": daily_service.SCHEMA_VERSION},
+            "markdown": "",
+        }
+    )
+    calls = []
+
+    def raw(_conn, days, profiles, _caps):
+        calls.append((days, list(profiles)))
+        return {version: {
+            day: {"state": "open" if day == today else (
+                "closed" if day == previous else "unavailable"
+            ), "cap_pct": 100 if day == today else 0, "reasons": []}
+            for day in days
+        } for version in profiles}
+
+    monkeypatch.setattr(budget, "_raw_historical", raw)
+    client = TestClient(app)
+    latest = client.get("/api/daily/today")
+    assert latest.status_code == 200
+    assert latest.json()["report"] is None
+    current_budget = latest.json()["market_budget"]
+    assert current_budget["as_of"] == today.isoformat()
+    assert current_budget["version"] == "market_v5_2d"
+    assert current_budget["state"] == "closed"
+    assert current_budget["cap_pct"] == 0
+    assert current_budget["raw_caps"] == [0, 100]
+    assert calls[-1] == ([previous, today], [budget.DEFAULT_MARKET_BUDGET])
+
+    historical = client.get(f"/api/daily/reports/{report_id}")
+    assert historical.status_code == 200
+    historical_budget = historical.json()["market_budget"]
+    assert historical_budget["as_of"] == previous.isoformat()
+    assert historical_budget["state"] == "closed"
+    assert historical_budget["cap_pct"] == 0
+    assert calls[-1] == ([panel[-3], previous], [budget.DEFAULT_MARKET_BUDGET])
+
+    def unavailable(_conn, days, profiles, _caps):
+        return {version: {
+            day: {"state": "unavailable", "cap_pct": 0, "reasons": ["数据不足"]}
+            for day in days
+        } for version in profiles}
+
+    monkeypatch.setattr(budget, "_raw_historical", unavailable)
+    historical_budget = client.get(f"/api/daily/reports/{report_id}").json()["market_budget"]
+    assert historical_budget["state"] == "unavailable"
+    assert historical_budget["cap_pct"] is None
+    assert historical_budget["reasons"] == ["数据不足"]
 
 
 def test_daily_yesterday_review_only_uses_previous_day(panel):

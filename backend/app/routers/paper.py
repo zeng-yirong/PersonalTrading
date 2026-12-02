@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -81,6 +82,18 @@ async def book_history(slot: int):
     return await run_in_threadpool(books.history, slot)
 
 
+@router.get("/intent-pilot/{day}")
+async def intent_pilot(day: date):
+    from app.paper.intent import trace
+    return await run_in_threadpool(trace, day)
+
+
+@router.get("/intent-trial")
+async def intent_trial_status():
+    from app.paper.intent_trial import status
+    return await run_in_threadpool(status)
+
+
 @router.post("/books/review")
 async def book_review():
     try:
@@ -99,10 +112,6 @@ class TradeModel(BaseModel):
 
 class ResetModel(BaseModel):
     initial_cash: float = service.DEFAULT_CASH
-
-
-class FromRunModel(BaseModel):
-    fraction: float = 1.0
 
 
 @router.get("/summary")
@@ -132,14 +141,6 @@ async def trade(payload: TradeModel) -> dict:
             None,
             payload.note,
         )
-    except service.PaperError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.post("/from-run/{run_id}")
-async def trade_from_run(run_id: int, payload: FromRunModel) -> dict:
-    try:
-        return await run_in_threadpool(service.trade_from_run, run_id, payload.fraction)
     except service.PaperError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

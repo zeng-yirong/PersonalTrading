@@ -1,10 +1,13 @@
+// Account identity follows the permanent slot, never the active policy.
+export const tradingAgentName = (slot:number) => '交易 Agent ' + String(slot).padStart(2, '0')
+
 export interface PaperReport {
   day?:string; next_day?:string; skill?:string; lesson?:string; note?:string;
   cash:number; total:number; daily:number|null; pnl:number; excess:number|null;
   positions:{symbol:string;name:string;shares:number;market_value:number|null}[];
   orders:{symbol:string;name:string;current:number;target:number;delta:number;reason?:string|null}[];
   fills:{symbol:string;delta:number;price:number|null;fee:number;status:string;target?:number;actual_pct?:number}[];
-  risk?:{cap_pct:number|null;allow_add:boolean;state:string;gate_status?:string;reasons?:string[]};
+  risk?:{cap_pct:number|null;allow_add:boolean;state:string;version?:string;applied?:boolean;gate_status?:string;reasons?:string[]};
   adjustments?:{symbol:string;ratio:number;units:number}[];
   memories?:{title:string;as_of:string;decision:string}[];
   execution?:{cash_shortage_days:number;note:string}|null;
@@ -49,4 +52,12 @@ export interface EvolutionProposal {
 export interface PaperJournalEntry {
   id:number; slot:number; day:string; trigger:string; decision:string; reason:string;
   from_policy:number|null; to_policy:number|null; decided_by:string;
+}
+export interface IntentTrace {
+  status:'absent'|'pending'|'complete'; next_day?:string; version?:string; model?:string; replay_ok?:boolean;
+  policy_name?:string; policy_version?:number; limit_pct?:number; evaluated?:number;
+  risk?:{cap_pct:number|null;allow_add:boolean;version?:string;gate_status?:string|null;reasons?:string[]};
+  rows?:{symbol:string;name:string;rank:number|null;target:number;current:number;delta:number;
+    reason:string;intent:{action:string;priority:number;reason:string;invalid:string;evidence:string[]};
+    evidence:Record<string,unknown>;execution:string;fill?:{actual_pct:number;fee:number;price:number|null}|null}[];
 }

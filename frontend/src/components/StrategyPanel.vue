@@ -17,6 +17,7 @@ import PortfolioPanel from './PortfolioPanel.vue'
  */
 const tab = ref<'screen' | 'backtest' | 'library' | 'portfolio'>('screen')
 const backtest = ref<InstanceType<typeof BacktestSection> | null>(null)
+const screener = ref<InstanceType<typeof ScreenPanel> | null>(null)
 const json = ref('')
 const jsonNote = ref('')
 
@@ -101,9 +102,6 @@ async function switchTab(next: 'screen' | 'backtest' | 'library' | 'portfolio') 
       >
         组合（占位）
       </button>
-      <span class="sub-meta" style="margin-left: 8px">
-        同一份条件：上面筛出来的东西，下面原样跑一遍历史
-      </span>
     </div>
 
     <div v-show="tab === 'portfolio'">
@@ -111,11 +109,12 @@ async function switchTab(next: 'screen' | 'backtest' | 'library' | 'portfolio') 
     </div>
 
     <div v-show="tab === 'library'">
-      <StrategyLibrary @backtest="onLibraryBacktest" />
+      <StrategyLibrary @backtest="onLibraryBacktest" @grades-updated="screener?.loadPresets()" />
     </div>
 
     <div v-show="tab === 'screen'">
       <ScreenPanel
+        ref="screener"
         @select="emit('select', $event)"
         @backtest="onBacktest"
         @context="emit('context', $event)"

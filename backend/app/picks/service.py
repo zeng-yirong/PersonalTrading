@@ -94,7 +94,7 @@ def candidates(conn, day, days, strategy, grade):
     where, params = query.where()
     fields = sorted({f.field for f in query.filters} | {item["field"] for item in query.sort})
     select = ", ".join(f'"{field}"' for field in fields)
-    sort = query.order_columns() if query.sort else "amount DESC NULLS LAST, symbol ASC"
+    sort = query.order_columns()
     rows = conn.execute(
         f"""SELECT symbol, name, industry, close, ts_code{', ' + select if fields else ''}
             FROM screen_snapshot

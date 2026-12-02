@@ -26,20 +26,6 @@ interface NavPoint {
   total: number
 }
 
-interface ReviewRow {
-  run_id: number
-  symbol: string
-  name: string | null
-  action: string | null
-  position_pct: number | null
-  entry_date: string
-  entry_price: number
-  d5_return: number | null
-  d20_return: number | null
-  d20_excess: number | null
-  outcome: string | null
-}
-
 const emit = defineEmits<{
   (e: 'select', symbol: string): void
   (e: 'context', payload: StockContextPayload): void
@@ -48,11 +34,7 @@ const emit = defineEmits<{
 const summary = ref<any>(null)
 const positions = ref<Position[]>([])
 const nav = ref<NavPoint[]>([])
-const reviews = ref<ReviewRow[]>([])
-const stats = ref<any>(null)
-const loading = ref(false)
 const error = ref('')
-const busy = ref(false)
 
 const container = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
@@ -101,51 +83,20 @@ function renderNav() {
 }
 
 async function load() {
-  loading.value = true
   error.value = ''
   try {
-    const [s, p, n, r, st] = await Promise.all([
+    const [s, p, n] = await Promise.all([
       api.paperSummary(),
       api.paperPositions(),
       api.paperNav(),
-      api.paperReviews(20),
-      api.paperReviewStats(),
     ])
     summary.value = s
     positions.value = p.positions
     nav.value = n.series
-    reviews.value = r.reviews
-    stats.value = st
     await nextTick()
     renderNav()
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
-  } finally {
-    loading.value = false
-  }
-}
-
-async function fromRun() {
-  // 从账本里找最近一条「批准且仓位>0」的推演，而不是写死某只股票。
-  const ledger = await api.opsLedger(50, '推演')
-  const candidate = ledger.entries.find(
-    (entry) =>
-      ['批准', '调整后批准'].includes(entry.stance) &&
-      typeof entry.score === 'number' &&
-      entry.score > 0,
-  )
-  if (!candidate) {
-    error.value = '没有可建仓的推演（需要裁定为批准且仓位大于 0）'
-    return
-  }
-  busy.value = true
-  try {
-    await api.paperFromRun(candidate.id)
-    await load()
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
-  } finally {
-    busy.value = false
   }
 }
 
@@ -192,6 +143,7 @@ onDeactivated(() => {
 onActivated(() => {
   void nextTick(renderNav)
 })
+defineExpose({load})
 </script>
 
 <template>
@@ -202,10 +154,6 @@ onActivated(() => {
         <div class="sub-meta" style="margin-top: 4px">
           按面板收盘价成交，含佣金/印花税/过户费；净值与沪深300 对比
         </div>
-      </div>
-      <div style="display: flex; gap: 8px">
-        <button class="btn ghost" :disabled="loading || busy" @click="load">刷新</button>
-        <button class="btn" :disabled="loading || busy" @click="fromRun">按推演建仓</button>
       </div>
     </div>
 
@@ -272,39 +220,5 @@ onActivated(() => {
       还没有足够的历史交易日画出净值曲线。
     </div>
 
-    <div v-if="reviews.length" style="margin-top: 14px">
-      <div class="sub-meta" style="margin: 0 0 8px">
-        复盘：T+5 / T+20 表现<span v-if="stats?.total">
-          ｜已判定 {{ stats.total }} 条，命中率 {{ stats.hit_rate }}%，平均超额
-          {{ pct(stats.avg_excess_20d) }}</span><span v-else-if="stats?.neutral">
-          ｜{{ stats.neutral }} 条落在中性区间（|T+20| &lt; 1%，不计对错）</span>
-      </div>
-      <div class="screen-table-wrap">
-        <table class="screen-table">
-          <thead>
-            <tr>
-              <th>推演</th>
-              <th>标的</th>
-              <th>入场</th>
-              <th>T+5</th>
-              <th>T+20</th>
-              <th>超额</th>
-              <th>结论</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in reviews" :key="row.run_id">
-              <td class="mono">#{{ row.run_id }}</td>
-              <td>{{ row.symbol }}</td>
-              <td>{{ row.entry_date }}</td>
-              <td>{{ pct(row.d5_return) }}</td>
-              <td>{{ pct(row.d20_return) }}</td>
-              <td>{{ pct(row.d20_excess) }}</td>
-              <td>{{ row.outcome }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
   </section>
 </template>

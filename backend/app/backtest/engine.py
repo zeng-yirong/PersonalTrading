@@ -72,7 +72,14 @@ def simulate(
     bench: dict[date, float],
     warnings: list[str],
     budgets: Optional[dict[date, dict[str, Any]]] = None,
+    *,
+    daily_trim_caps: Optional[dict[date, float]] = None,
 ) -> dict[str, Any]:
+    """Optional research overlay: lower the cap between rebalances, never refill.
+
+    Daily caps are dated at signal close. A lower cap applies at the next
+    session's fill, and does not relax until the next scheduled rebalance.
+    """
     if not days:
         raise ValueError("回测区间内没有交易日")
 
@@ -102,15 +109,35 @@ def simulate(
     def period_of(index: int) -> dict[str, Any]:
         return periods[index]
 
-    for day in days:
+    trim_cap = rebalance_cap = 100.0
+    for i, day in enumerate(days):
         # 1. every rebalance day liquidates whatever is held
         if day in plan:
             for position in positions:
                 position.sell_due = True
+            if daily_trim_caps is not None:
+                signal = plan[day][0]
+                trim_cap = rebalance_cap = budgets[signal]["cap_pct"] if budgets else 100.0
+        elif daily_trim_caps is not None and i:
+            trim_cap = min(trim_cap, daily_trim_caps[days[i - 1]])
+
+        trim_fraction = 0.0
+        if trim_cap < rebalance_cap and positions:
+            marked = sum(
+                pos.basis * (
+                    float(bar[fill_key]) * (bar.get("adj") or 1)
+                    if (bar := bars.get(pos.symbol, {}).get(day)) and bar.get(fill_key) is not None
+                    else pos.last_adj or pos.entry_adj
+                ) / pos.entry_adj
+                for pos in positions
+            )
+            # Include locked positions in exposure; no redistribution into buys.
+            if marked > 0:
+                trim_fraction = max(0.0, 1.0 - (cash + marked) * (trim_cap / 100) / marked)
 
         # 2. sells first, so the cash is available for the buys below
         for position in list(positions):
-            if not position.sell_due:
+            if not position.sell_due and trim_fraction <= 1e-9:
                 continue
             bar = bars.get(position.symbol, {}).get(day)
             if bar is None or bar.get(fill_key) is None:
@@ -121,24 +148,36 @@ def simulate(
                 blocked_sells += 1
                 continue  # limit-down: nobody is buying
             exit_adj = float(bar[fill_key]) * float(bar.get("adj") or 1.0)
-            proceeds = position.basis * (exit_adj / position.entry_adj)
+            fraction = 1.0
+            if not position.sell_due:
+                units = position.shares * (bar.get("adj") or 1.0) / (position.entry_adj / position.fill_price)
+                fraction = min(1.0, LOT * math.ceil(units * trim_fraction / LOT) / units)
+            sold = position.shares * fraction
+            cost = position.cost * fraction
+            sold_basis = position.basis * fraction
+            proceeds = sold_basis * (exit_adj / position.entry_adj)
             fee = fees("sell", proceeds)
             cash += proceeds - fee
-            positions.remove(position)
+            if fraction == 1.0:
+                positions.remove(position)
+            else:
+                position.shares -= sold
+                position.basis -= sold_basis
+                position.cost -= cost
             record = period_of(position.period)
             record["holdings"].append(
                 {
                     "symbol": position.symbol,
                     "name": position.name,
-                    "weight": _weight(position.cost, record["equity"]),
+                    "weight": _weight(cost, record["equity"]),
                     "entry_price": round(position.fill_price, 3),
                     "exit_price": round(float(bar[fill_key]), 3),
-                    "return": round((proceeds - fee) / position.cost - 1, 6),
+                    "return": round((proceeds - fee) / cost - 1, 6),
                     "exit_date": day.isoformat(),
                 }
             )
             record["fees"] += fee
-            record["invested"] += position.cost
+            record["invested"] += cost
             if record["exit_date"] is None or day > record["exit_date"]:
                 record["exit_date"] = day
             trades.append(
@@ -147,12 +186,14 @@ def simulate(
                     "symbol": position.symbol,
                     "name": position.name,
                     "side": "sell",
-                    "shares": position.shares,
+                    "shares": sold,
                     "price": round(float(bar[fill_key]), 3),
                     "fee": fee,
                     "period": position.period + 1,
                 }
             )
+            if not position.sell_due:
+                trades[-1]["reason"] = "daily_risk_trim"
 
         # 3. buys at the fill price of the day after the signal
         if day in plan:

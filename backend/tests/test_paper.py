@@ -18,6 +18,10 @@ from app.paper import service
 def paper(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "market_db_path", str(tmp_path / "market.duckdb"))
     monkeypatch.setattr(settings, "database_path", str(tmp_path / "personal.db"))
+    # Exercise unrelated order/valuation tests without a full market factor panel.
+    from app.backtest import budget
+    monkeypatch.setattr(budget, "historical", lambda _market, days: {
+        d: dict(state="open", cap_pct=100) for d in days})
     store.init_schema()
     init_db()
 
@@ -63,6 +67,20 @@ def paper(tmp_path, monkeypatch):
          for index, day in enumerate(days)],
     )
     return store
+
+
+def test_manual_buy_obeys_total_cap_and_sell_is_unrestricted(paper, monkeypatch):
+    from app.backtest import budget
+    monkeypatch.setattr(budget, "historical", lambda _market, days: {
+        d: dict(state="selective", cap_pct=50) for d in days})
+    service.trade("600519", "buy", shares=2400)
+    with pytest.raises(service.PaperError, match="市场上限 50%"):
+        service.trade("600519", "buy", shares=100)
+    monkeypatch.setattr(budget, "historical", lambda _market, days: {
+        d: dict(state="unavailable", cap_pct=0) for d in days})
+    with pytest.raises(service.PaperError, match="预算数据不足"):
+        service.trade("600519", "buy", shares=100)
+    assert service.trade("600519", "sell", shares=100)["shares"] == 100
 
 
 def test_split_does_not_fake_a_loss(paper):
@@ -298,7 +316,7 @@ def test_neutral_does_not_dilute_hit_rate(paper):
 
 
 def test_split_add_then_exit_reconciles_with_replay(paper):
-    a, b = date(2024, 5, 6), date(2024, 5, 7)
+    a, b = date(2026, 11, 27), date(2026, 11, 28)
     store.upsert_calendar([(a, True), (b, True)], 'test')
     symbol = '000099'
     def quote(day, price, factor):

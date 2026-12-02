@@ -242,7 +242,7 @@ def sync(limit: Optional[int] = None) -> int:
             "WHERE kind = '组合复盘' AND book_slot IS NULL"
         )
         for row in conn.execute(
-            "SELECT d.* FROM paper_book_days d WHERE NOT EXISTS "
+            "SELECT d.* FROM paper_book_days d WHERE d.slot > 0 AND NOT EXISTS "
             "(SELECT 1 FROM memory_index m WHERE m.kind='组合复盘' AND m.ref_id=d.id)"
         ):
             cursor = conn.execute(

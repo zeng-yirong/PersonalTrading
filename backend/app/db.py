@@ -16,6 +16,13 @@ from typing import Any, Iterable, Optional
 from app.config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS paper_intent_days (
+    slot INTEGER NOT NULL, day TEXT NOT NULL, frozen TEXT NOT NULL,
+    report TEXT, created_at TEXT NOT NULL, PRIMARY KEY(slot, day)
+);
+CREATE TABLE IF NOT EXISTS paper_intent_trial_days (
+    day TEXT PRIMARY KEY, frozen TEXT NOT NULL, report TEXT, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -192,6 +199,16 @@ CREATE TABLE IF NOT EXISTS strategies (
 CREATE INDEX IF NOT EXISTS idx_strategies_status ON strategies(status);
 
 -- 某条策略在某一批里的成绩（1 年 / 2 年两个窗口分别一行）。
+-- An entire comparable one-year cohort is published in one insert. Single-start
+-- replays and historical weekly rankings remain independent.
+CREATE TABLE IF NOT EXISTS strategy_phase_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    end TEXT NOT NULL,
+    budget_mode TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    results_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS strategy_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     strategy_id TEXT NOT NULL,
@@ -623,10 +640,20 @@ def connection():
         conn.close()
 
 
+def enforce_backtest_history_limit(conn) -> None:
+    """Keep the five latest manual backtests, including on existing installations."""
+    prune = ("DELETE FROM backtest_runs WHERE id < "
+             "(SELECT id FROM backtest_runs ORDER BY id DESC LIMIT 1 OFFSET 4)")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS keep_five_backtests AFTER INSERT ON backtest_runs "
+                 f"BEGIN {prune}; END")
+    conn.execute(prune)
+
+
 def init_db() -> None:
     with connection() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        enforce_backtest_history_limit(conn)
     # 首次启动把 presets.json 导入为模板（幂等）；旧库把误标成 champion 的示例行改回
     # template。两者失败都不该挡住启动。
     try:
