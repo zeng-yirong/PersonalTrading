@@ -175,15 +175,16 @@ def main(argv: list[str] | None = None) -> int:
             f"  {row['id']} 超额 {metrics['excess_cagr_pct']:+.1f}% "
             f"回撤 {metrics['max_drawdown_pct']:.1f}% {'PASS' if ok else 'FAIL'}"
         )
-        if ok:
+        # 与「全量回测 / 手动回测」同一条规则：门槛 + 超额 > 10% 才进观察
+        if lifecycle.watch_if_excess(
+            row["id"], metrics.get("excess_cagr_pct"),
+            basis="周度生成回测", gate_passed=row["gate"]["passed"],
+            evidence={"start": metrics.get("start"), "end": metrics.get("end"),
+                      "gate": row["gate"].get("failures")},
+            actor="auto:cycle",
+        ):
             passed += 1
-            try:
-                store.set_status(row["id"], "watch", "周度生成过门槛：" + "；".join(
-                    check["label"] for check in row["gate"]["checks"]
-                ))
-            except store.StrategyError as exc:
-                print(f"    晋级失败：{exc}")
-    print(f"过门槛转观察：{passed} 条")
+    print(f"过门槛且超额 >10% 转观察：{passed} 条")
 
     print("── 4/6 自动更新（晋级/降级）──")
     update = lifecycle.run()
@@ -191,9 +192,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  晋级 {row['id']}（观察 {row['weeks']} 周）")
     for row in update["demoted"]:
         print(f"  降级 {row['id']}：{row['why']}")
+    for row in update.get("reverted", []):
+        print(f"  回候选 {row['id']}：{row['why']}")
     if update["waiting"]:
         print(f"  观察中未满 4 周：{len(update['waiting'])} 条")
-    print(f"晋级 {len(update['promoted'])} / 降级 {len(update['demoted'])}")
+    print(f"晋级 {len(update['promoted'])} / 降级 {len(update['demoted'])} / 回候选 {len(update.get('reverted', []))}")
 
     print("── 5/6 相关性去重 ──")
     decisions = dedupe.plan()

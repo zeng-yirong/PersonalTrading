@@ -518,6 +518,55 @@ def test_lifecycle_promotes_only_after_four_weeks(app_db):
     assert store.list_events("low-volatility")[0]["actor"] == "auto:lifecycle"
 
 
+def test_long_gate_reads_the_two_year_hit_rate():
+    """1 年只有 12 期：胜率只能是 5/12、6/12、7/12，长线改看 2 年的 24 期。"""
+    from app.strategy import horizon
+
+    metrics = dict(periods=12, excess_cagr_pct=5.0, max_drawdown_pct=-10.0, hit_rate_pct=41.67)
+    assert horizon.gate_check("long", metrics)["passed"] is False
+
+    gate = horizon.gate_check("long", metrics, secondary=dict(periods=24, hit_rate_pct=54.2))
+    assert gate["passed"] is True
+    check = next(item for item in gate["checks"] if item["key"] == "hit_rate_pct")
+    assert (check["window"], check["value"]) == ("2y", 54.2)
+
+    fallback = next(item for item in horizon.gate_check("long", metrics)["checks"]
+                    if item["key"] == "hit_rate_pct")
+    assert fallback["window"] == "1y"
+
+
+def test_lifecycle_reverts_watch_that_fails_the_gate(app_db):
+    from app.strategy import lifecycle
+
+    store.set_status("low-volatility", "candidate", "先转候选")
+    store.set_status("low-volatility", "watch", "进观察")
+    store.save_run("low-volatility", "1y", {
+        "periods": 12, "excess_cagr_pct": -5.0, "max_drawdown_pct": -40.0, "hit_rate_pct": 30.0,
+        "gate": {"passed": False, "checks": [], "failures": ["最大回撤 ≥-25%"]},
+    })
+
+    result = lifecycle.run()
+    assert [row["id"] for row in result["reverted"]] == ["low-volatility"]
+    item = store.get("low-volatility")
+    assert item["status"] == "candidate" and item["watch_since"] is None
+    assert store.list_events("low-volatility")[0]["actor"] == "auto:lifecycle"
+
+
+def test_watch_clock_restarts_after_a_downgrade(app_db):
+    from app.db import connection
+
+    store.set_status("low-volatility", "candidate", "先转候选")
+    store.set_status("low-volatility", "watch", "进观察")
+    with connection() as conn:
+        conn.execute("UPDATE strategies SET watch_since = '2026-09-01T00:00:00+08:00' "
+                     "WHERE id = 'low-volatility'")
+
+    store.set_status("low-volatility", "candidate", "回候选")
+    assert store.get("low-volatility")["watch_since"] is None
+    store.set_status("low-volatility", "watch", "再进观察")
+    assert store.get("low-volatility")["watch_since"] != "2026-09-01T00:00:00+08:00"
+
+
 def test_lifecycle_demotes_champion_when_gate_fails(app_db):
     from app.strategy import lifecycle
 

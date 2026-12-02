@@ -32,7 +32,7 @@ WATCH_EXCESS_THRESHOLD = 10.0  # percentage points; strictly greater
 
 def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,
                     evidence: dict[str, Any], gate_passed: Optional[bool] = None,
-                    conn=None) -> bool:
+                    actor: str = "auto:backtest", conn=None) -> bool:
     """Promote a candidate once and audit the backtest that triggered it.
 
     ``gate_passed`` is a precondition, not a tie-breaker: a candidate whose
@@ -40,6 +40,9 @@ def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,
     strong the median excess looks. On 2026-12-02 the median-only rule put a
     strategy with 盈亏比 1.28 into 观察 and the preset list; omissions now refuse
     instead of promoting, so a missing gate cannot silently pass.
+
+    All three entry points (weekly batch, manual backtest, generator) go through
+    here so "候选 → 观察" has exactly one rule.
     """
     if gate_passed is not True:
         return False
@@ -59,7 +62,7 @@ def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,
             "INSERT INTO strategy_events(strategy_id, from_status, to_status, reason, "
             "metrics_json, actor, created_at) VALUES(?, 'candidate', 'watch', ?, ?, ?, ?)",
             (strategy_id, reason, json.dumps({**evidence, "excess_cagr_pct": excess},
-                                             ensure_ascii=False), "auto:backtest", stamp),
+                                             ensure_ascii=False), actor, stamp),
         )
     return True
 
@@ -124,9 +127,15 @@ def record_event(
 
 
 def run(apply: bool = True, min_watch_days: int = MIN_WATCH_DAYS) -> dict[str, Any]:
-    """跑一轮自动更新；返回将要/已经发生的变更。"""
+    """跑一轮自动更新；返回将要/已经发生的变更。
+
+    三条规则一起走：`观察 → 正式`（满 4 周且过门槛）、`正式 → 观察`（不过门槛）、
+    **`观察 → 候选`（不过门槛）**。最后一条是 2026-12-03 补的：观察的定义就是"过了
+    门槛"，一次不过还挂着 watch 会让预设与推荐长期带着未达标策略。
+    """
     promoted: list[dict[str, Any]] = []
     demoted: list[dict[str, Any]] = []
+    reverted: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
 
@@ -137,7 +146,12 @@ def run(apply: bool = True, min_watch_days: int = MIN_WATCH_DAYS) -> dict[str, A
             skipped.append({"id": strategy["id"], "why": "没有回测成绩"})
             continue
         if not passed:
-            skipped.append({"id": strategy["id"], "why": "最近一次没过门槛"})
+            failures = "；".join((metrics.get("gate") or {}).get("failures") or []) or "门槛未过"
+            reason = f"自动回候选：观察期内最近一次回测未过门槛（{failures}）"
+            if apply:
+                store.set_status(strategy["id"], "candidate", reason)
+                record_event(strategy["id"], "watch", "candidate", reason, metrics)
+            reverted.append({"id": strategy["id"], "name": strategy["name"], "why": failures})
             continue
         days = (weeks or 0) * 7
         if days < min_watch_days:
@@ -173,6 +187,7 @@ def run(apply: bool = True, min_watch_days: int = MIN_WATCH_DAYS) -> dict[str, A
     return {
         "promoted": promoted,
         "demoted": demoted,
+        "reverted": reverted,
         "waiting": waiting,
         "skipped": skipped,
         "applied": apply,

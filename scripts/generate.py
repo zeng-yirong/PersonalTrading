@@ -21,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 from app.db import init_db  # noqa: E402
-from app.strategy import generator, store  # noqa: E402
+from app.strategy import generator, lifecycle, store  # noqa: E402
 
 SOURCES = ("factor_combo", "neighbourhood", "profile", "ai")
 
@@ -136,14 +136,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"回撤 {metrics['max_drawdown_pct']:.1f}% "
                 f"{'PASS' if row['gate']['passed'] else 'FAIL'}"
             )
-            if args.promote and row["gate"]["passed"]:
-                try:
-                    store.set_status(row["id"], "watch", "首轮回测过门槛：" + "；".join(
-                        check["label"] for check in row["gate"]["checks"]
-                    ))
-                    print(f"    → 转观察 {row['id']}")
-                except store.StrategyError as exc:
-                    print(f"    → 晋级失败：{exc}")
+            if args.promote and lifecycle.watch_if_excess(
+                row["id"], metrics.get("excess_cagr_pct"),
+                basis="首轮回测", gate_passed=row["gate"]["passed"],
+                evidence={"start": metrics.get("start"), "end": metrics.get("end")},
+            ):
+                print(f"    → 转观察 {row['id']}（门槛通过且超额 >10%）")
     return 0
 
 

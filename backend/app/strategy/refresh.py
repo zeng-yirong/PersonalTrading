@@ -31,7 +31,11 @@ def backtest_one(strategy: dict[str, Any]) -> dict[str, Any]:
         persist=False,
     )
     metrics = ranking._metrics_of(result)
-    metrics["gate"] = horizon_mod.gate_check(strategy.get("horizon") or "long", metrics)
+    # 长线胜率看 2 年窗口（1 年只有 12 期）。这里不重跑 2 年，用最近一次已有成绩，
+    # 周度批次每周都会刷新它；缺失时 gate_check 自动退回 1 年。
+    two = store.latest_run(strategy["id"], "2y") or {}
+    metrics["gate"] = horizon_mod.gate_check(
+        strategy.get("horizon") or "long", metrics, secondary=two.get("metrics") or None)
     store.save_run(
         strategy["id"],
         "1y",

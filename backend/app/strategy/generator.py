@@ -498,7 +498,9 @@ def backtest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             results.append({"id": item["id"], "error": str(exc)})
             continue
         metrics = ranking._metrics_of(result)
-        gate = horizon_mod.gate_check(item["horizon"], metrics)
+        two = store.latest_run(item["id"], "2y") or {}
+        gate = horizon_mod.gate_check(item["horizon"], metrics,
+                                      secondary=two.get("metrics") or None)
         store.save_run(
             item["id"],
             "1y",

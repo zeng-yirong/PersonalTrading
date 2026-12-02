@@ -4,10 +4,16 @@
 
 ## 未发布（v0.10.1）
 
+- 长线门槛改看 2 年窗口：1 年 20 日调仓只有 12 期，胜率只能是 5/12、6/12、7/12 三个值（实测 8 条策略全卡在 5/12），`gate_check` 增加 `secondary`（2 年指标）并在长线胜率上优先采用，`checks[].window` 标明用的哪个窗口；全量回测用同批 2 年成绩，其余入口用最近一次已有 2 年成绩，缺失时退回 1 年。按新口径 5 条长线策略可过门槛
+- 候选→观察只剩一条规则：`lifecycle.watch_if_excess` 统一「门槛 + 超额 >10%」，周度生成、`generate.py --promote`、`seed_manual_batch` 不再直接 `set_status('watch')`；`actor` 可区分 auto:cycle / auto:backtest
+- 观察不过门槛自动回候选：`lifecycle.run()` 新增 watch→candidate（最近一次 1 年门槛不过即降，写 `strategy_events`，actor=auto:lifecycle），首次运行清理 10 条带病观察；`watch_since` 改为离开观察即清零，避免"降级再升级"继承旧日期跳过 4 周观察期
+
 - 模块更名：「策略回测」→「策略研究」（导航、页内标题、提示语与文档同步；内部 `SectionKey` 仍为 `strategy`，接口路径不变）。回测 tab 的页内标题改为「回测」，避免与模块名重复
+- 回测不留历史：去掉 `backtest_runs` 写入与「保留最近 5 条」触发器，删除历史数据与 `/api/backtest/runs` 接口，前端「历史回测」列表与「刷新历史」按钮一并移除；每次回测按当前面板与参数重算
 - F 的账终于能对上了：`log_ai_usage` 一直抛 `NameError`（`now_iso` 没导入）又被 `except: pass` 吞掉，所以 `ai_generations` 永远是空的、`provenance.model` 永远是 `injected`——现在导入补齐、失败记 ERROR 日志并返回 `False`（CLI 打印警告），composer 把真实模型名写回 payload，未报模型的存 `unspecified`
 - 升级观察必须先过门槛：`watch_if_excess` 增加 `gate_passed` 前置条件（缺失即拒绝），`stability.rebuild()` 与「手动回测候选策略」两条路径都传 1 年门槛结果；选股页预设只保留过门槛的策略（`top_presets.top(gate_required=True)`），重跑候选仍不过滤，失败过的还能再回来。据此把中位 49.0% 但盈亏比 1.28 未过门槛的 `盈余惊喜动量` 降回候选并移出预设
 - ③④ 接入全部五本账：`review_all` 改为三阶段（冻结输入 → 五本账并发评估且不持事务 → `allocate()` 分配落库），每本账保存 `decision_input` / `intents` / `orders` / `intent{version,model,late,assessed,error}`，`trace(day, slot)` 用 `allocate` 重放核对（`replay_ok`）；`simulate(intents=...)` 让目标权重走确定性分配，原排名路径只留给回测基线、四组对照的 `*_rank` 臂与建账时的永久静态对照。模型不可用 / 超时 / 已过次日 09:15 记「未评估」＝维持现仓、不开新仓，写进 `review_all()['warnings']`，不退排名兜底（兜底会污染对照）。`/api/paper/intent-pilot/{day}` 增加 `slot`，前端每本账的每日复盘都能看“意向 → 目标 → 次日成交”
+- 今日推荐接入 Agent 逐股甄别（决策链 ③→④）：榜首策略取前 12 只候选，模型按批判「买入／观察／放弃」，每条附优先级、理由、**实际引用的字段名**与可验证失效条件；引用字段不在材料里、同一只出现两次以上的整条作废，未评估不当同意。买入按优先级重排后仍套原配额（每策略 4 只／每行业 3 只／≤10 只／参考仓位），被配额挡下的买入进「观察」并注明原因。观察／放弃／未评估分桶存 `pick_batches.agent_json`，`daily_picks` 每条带 `intent`，重放不再调模型。无 key、开关关闭或调用失败时退回按名次出清单并逐只标「未评估」，降级批次可再生成重问。实测 2026-12-02：12 只候选 → 买入 4 · 观察 6 · 放弃 2 · 未评估 0（3 次调用 / 19 009 tokens）
 - 修 Agent 01 逐股意向「全部未评估」：一是 3 000 token 预算装不下推理内容，`finish_reason=length` 的截断回复被 `json.loads` 当解析失败（改用 `complete_json`：围栏/前言提取、截断翻倍重试、一轮修复；预算按批内股数给到 4 000–12 000）；二是模型按嵌套字段名给证据（`quote.close`、`position.avg_cost`），校验只认顶层键，把每条合法答复都判成伪造——`_has_evidence` 改为按点号逐层解析（仍拒绝 `symbol`/`name`/`held`/`rank` 与过深路径）。实盘复核：2026-12-02 冻结输入 3 只旧仓由 0/3 评估变为 3/3（持有 2、退出 1），目标随之出现 `600346` 清仓
 - 进化层 P0–P2：paper 归因改为类型化 `codes` 并记录退出后 T+5/T+10 反事实；经验卡按 scope 抽取（3 本账或 3 个不重叠周才算独立）；`evolution_proposals` 只支持 paper_param（仓位上限），注入现有自适应候选池，生效/回滚随策略版本走，面板可见提案状态
 - 退出与组合约束：每本账按收盘价执行止损 / 止盈 / 最长持有退出（次日收盘成交，非调仓日也生效）；调仓时执行单票上限、行业上限（按目标权重）与成交额下限，被上限挡住的标的不超配、留现金；profile 新增退出与约束五项参数

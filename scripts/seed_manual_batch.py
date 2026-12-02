@@ -743,18 +743,20 @@ def backtest(items: list[dict[str, Any]], two_years: int = 0) -> list[dict[str, 
 
 
 def promote(results: list[dict[str, Any]]) -> int:
-    """过了分组门槛的 → watch（观察 8 周），理由写清楚。"""
+    """门槛 + 超额 >10% 的 → watch；与全量回测、生成器同一条规则。"""
+    from app.strategy import lifecycle
+
     promoted = 0
     for row in results:
-        if row.get("status") == "failed" or not row["gate"].get("passed"):
+        if row.get("status") == "failed":
             continue
-        try:
-            store.set_status(row["id"], "watch", "首轮回测过门槛：" + "；".join(
-                check["label"] for check in row["gate"]["checks"]
-            ))
+        if lifecycle.watch_if_excess(
+            row["id"], (row.get("metrics") or {}).get("excess_cagr_pct"),
+            basis="首轮回测", gate_passed=row["gate"].get("passed"),
+            evidence={"start": (row.get("metrics") or {}).get("start"),
+                      "end": (row.get("metrics") or {}).get("end")},
+        ):
             promoted += 1
-        except store.StrategyError as exc:
-            print(f"  晋级失败 {row['id']}：{exc}")
     return promoted
 
 
@@ -785,10 +787,14 @@ def recheck() -> int:
                 (json.dumps(metrics, ensure_ascii=False), row["run_id"]),
             )
         if gate["passed"] and row["status"] == "candidate":
-            store.set_status(row["id"], "watch", "门槛复核通过：" + "；".join(
-                check["label"] for check in gate["checks"]
-            ))
-            changed += 1
+            from app.strategy import lifecycle
+
+            if lifecycle.watch_if_excess(
+                row["id"], metrics.get("excess_cagr_pct"), basis="门槛复核",
+                gate_passed=True, evidence={"start": metrics.get("start"),
+                                            "end": metrics.get("end")},
+            ):
+                changed += 1
     return changed
 
 

@@ -94,7 +94,15 @@ async def run_backtest(payload: RunModel) -> dict[str, Any]:
                 saved.pop(key, None)
                 tested.pop(key, None)
             metrics = result.get("metrics") or {}
-            gate = horizon_mod.gate_check(strategy.get("horizon") or "long", metrics)
+            # Long-horizon 胜率 uses the 2-year window when we have one on file.
+            secondary = None
+            if strategy:
+                from app.strategy import store as strategy_store
+
+                two = await run_in_threadpool(strategy_store.latest_run, strategy_id, "2y")
+                secondary = (two or {}).get("metrics") or None
+            gate = horizon_mod.gate_check(strategy.get("horizon") or "long", metrics,
+                                          secondary=secondary)
             if (saved == tested and await run_in_threadpool(
                 watch_if_excess, strategy_id, metrics.get("excess_cagr_pct"),
                 basis="本次回测", gate_passed=gate["passed"],

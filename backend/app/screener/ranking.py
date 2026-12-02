@@ -95,7 +95,6 @@ def run_all(
             error = f"{type(exc).__name__}: {exc}"
 
         metrics = _metrics_of(result)
-        gate = horizon_mod.gate_check(horizon, metrics)
         spec = (result or {}).get("spec") or {}
         row = {
             "id": strategy["id"],
@@ -109,7 +108,6 @@ def run_all(
             "start": spec.get("start"),
             "end": spec.get("end"),
             **metrics,
-            "gate": gate,
         }
 
         long_metrics: dict[str, Any] = {}
@@ -129,6 +127,8 @@ def run_all(
                 long_metrics = {"error": f"{type(exc).__name__}: {exc}"}
 
         row["year2"] = long_metrics
+        # 长线胜率用同批次的 2 年窗口（24 期），不是 1 年的 12 期
+        row["gate"] = horizon_mod.gate_check(horizon, metrics, secondary=long_metrics or None)
         row["_periods"] = (result or {}).get("periods")
         row["_nav"] = [(item["trade_date"], item["nav"]) for item in (result or {}).get("nav") or []]
         rows.append(row)

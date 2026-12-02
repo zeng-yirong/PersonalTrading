@@ -95,17 +95,31 @@ def _check(metrics: dict[str, Any], gate: dict[str, Any]) -> bool:
     return number >= float(gate["value"]) if gate["op"] in {">=", ">"} else number <= float(gate["value"])
 
 
-def gate_check(horizon: str, metrics: dict[str, Any]) -> dict[str, Any]:
-    """返回 ``{"passed": bool, "checks": [...], "failures": [...]}``。"""
-    gates = GATES.get(normalise(horizon), GATES["long"])
-    checks = [
-        {
-            "label": gate["label"],
-            "key": gate["key"],
-            "value": metrics.get(gate["key"]),
-            "ok": _check(metrics, gate),
-        }
-        for gate in gates
-    ]
+def gate_check(horizon: str, metrics: dict[str, Any],
+               secondary: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """返回 ``{"passed": bool, "checks": [...], "failures": [...]}``。
+
+    ``secondary`` 是同一策略的 2 年窗口指标。**长线的胜率只看它**：1 年窗口只有
+    12 期，胜率只可能是 5/12=41.7、6/12=50、7/12=58.3 三个值，过不过线等于赌某一个
+    月；2 年窗口 24 期的颗粒度是 4.17pp。没有 2 年成绩时退回 1 年（并在 check 里标
+    ``window``），不会因为缺数据就判通过。
+    """
+    label = normalise(horizon)
+    gates = GATES.get(label, GATES["long"])
+    checks = []
+    for gate in gates:
+        source, window, text = metrics, "1y", gate["label"]
+        if (label == "long" and gate["key"] == "hit_rate_pct"
+                and isinstance(secondary, dict) and secondary.get("hit_rate_pct") is not None):
+            source, window, text = secondary, "2y", gate["label"] + "（2 年窗口）"
+        checks.append(
+            {
+                "label": text,
+                "key": gate["key"],
+                "value": source.get(gate["key"]),
+                "ok": _check(source, gate),
+                "window": window,
+            }
+        )
     failures = [item["label"] for item in checks if not item["ok"]]
     return {"passed": not failures, "checks": checks, "failures": failures}

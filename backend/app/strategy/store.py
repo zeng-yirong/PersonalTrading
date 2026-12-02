@@ -149,8 +149,11 @@ def set_status(
             "promoted_at = CASE WHEN ? = 'champion' THEN ? ELSE promoted_at END, "
             "retired_at = CASE WHEN ? = 'retired' THEN ? ELSE retired_at END, "
             "retire_reason = CASE WHEN ? IN ('retired', 'paused') THEN ? ELSE retire_reason END, "
-            # 进入观察时记起点，自动晋级靠它算「观察满 8 周」。
-            "watch_since = CASE WHEN ? = 'watch' AND watch_since IS NULL THEN ? "
+            # 进入观察时记起点，自动晋级靠它算「观察满 4 周」；降出观察就清零，
+            # 否则「降回候选再升回观察」会直接继承旧日期，等于免掉观察期。
+            "watch_since = CASE "
+            "WHEN ? = 'watch' AND watch_since IS NULL THEN ? "
+            "WHEN ? IN ('candidate', 'paused', 'retired') THEN NULL "
             "ELSE watch_since END "
             "WHERE id = ?",
             (
@@ -159,6 +162,7 @@ def set_status(
                 status, stamp,
                 status, reason or "人工淘汰",
                 status, stamp,
+                status,
                 strategy_id,
             ),
         )
