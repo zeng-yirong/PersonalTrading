@@ -334,7 +334,7 @@ export const api = {
   paperAdapt: (dryRun = true) =>
     request<any>('/paper/adapt', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }),
   paperHistory: (slot: number) => request<PaperReport[]>(`/paper/books/${slot}/history`),
-  paperIntent: (day:string) => request<import('./paper').IntentTrace>(`/paper/intent-pilot/${encodeURIComponent(day)}`),
+  paperIntent: (day:string, slot=1) => request<import('./paper').IntentTrace>(`/paper/intent-pilot/${encodeURIComponent(day)}?slot=${slot}`),
   paperClose: () => request<{ day: string; errors: string[] }>('/paper/books/review', {method:'POST'}),
   paperTrade: (symbol: string, side: string, shares: number) =>
     request<{trade_date:string;price:number;fee:number}>('/paper/trade', {method:'POST', body:JSON.stringify({symbol,side,shares})}),

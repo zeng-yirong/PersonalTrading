@@ -7,6 +7,7 @@ import json
 import math
 import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 from app import skills
@@ -50,6 +51,7 @@ def dashboard():
                 report.update(cash=manual['cash'], total=manual['total'], positions=manual['positions'], pnl=manual['pnl_pct'])
             row = dict(report)
             row.pop('decision_input', None)  # full evidence is audit data, not dashboard payload
+            row.pop('intents', None)         # per-stock reasons live in the day's trace
             row.update(
                 slot=slot,
                 name=s.get('name', '未绑定策略') if slot else '我的手动组合',
@@ -71,6 +73,12 @@ def history(slot):
         for row in c.execute("SELECT report FROM paper_book_days WHERE slot=? ORDER BY day DESC", (slot,)):
             report = json.loads(row[0])
             report.pop('decision_input', None)
+            # One action per symbol keeps the timeline small; the full verdict
+            # (reason, evidence, invalidation) is served by ``intent.trace``.
+            intents = report.pop('intents', None)
+            if intents:
+                report['intent_actions'] = {sym: item.get('action')
+                                            for sym, item in intents.items()}
             reports.append(report)
         return reports
 
@@ -170,8 +178,15 @@ def policy_cap(policy):
                max(0.0, 100.0 - float(policy.get('cash_floor_pct') or 0.0)))
 
 
-def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=False):
-    """One trading day for one policy. ``policy`` is versioned, not a strategy row."""
+def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=False,
+             intents=None):
+    """One trading day for one policy. ``policy`` is versioned, not a strategy row.
+
+    ``intents`` is the frozen per-stock Agent verdict (③). When it is given, the
+    targets come from :func:`app.paper.intent.allocate` — a pure function of the
+    same frozen input — instead of the ranked screener baseline (④). The ranked
+    path stays for the backtest, the four-arm control and the permanent twins.
+    """
     prior = prev or blank()
     # A new policy never inherits the previous policy's pending plan: those orders
     # were sized for another strategy, and the new version starts with a clean
@@ -289,11 +304,14 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
     sector_cap = float(profile.get('sector_cap_pct') or 0.0)
     min_amount = float(profile.get('min_amount') or 0.0)
     raw_rows = []
+    count = max(1, params['top_n'])
+    # A retired policy never plans, with or without intents.
+    by_intent = intents is not None and policy['status'] in ('active', 'shadow')
     if policy['status'] not in ('active', 'shadow'):
         note = '策略已退役，不生成新委托'
-    elif due:
-        count = max(1, params['top_n'])
-        raw_rows = (candidates(policy, day, count * 3) if frozen_rows is None else frozen_rows)
+    elif due or by_intent:
+        if due:
+            raw_rows = (candidates(policy, day, count * 3) if frozen_rows is None else frozen_rows)
         rows = [
             row for row in raw_rows
             if row.get('close') and row['close'] > 0
@@ -306,21 +324,47 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
                 if not (row.get('avg_amount_20d') or row.get('amount'))
                 or float(row.get('avg_amount_20d') or row.get('amount')) >= min_amount
             ]
-        selected, sector_blocked = _select_targets(rows, count, limit_pct, max_weight, sector_cap)
-        selection = dict(candidates=len(rows), selected=len(selected), sector_blocked=sector_blocked,
-                         eligible_pct=round(limit_pct, 2))
-        last = str(day)
-        note = '调仓日'
+        if by_intent:
+            note = ('调仓日' if due else '非调仓日') + '·按 Agent 意向分配'
+            selection = dict(
+                candidates=len(rows), selected=len(intents),
+                evaluated=sum(1 for item in intents.values()
+                              if item.get('action') != '未评估'),
+                sector_blocked=0, eligible_pct=round(limit_pct, 2),
+            )
+            if due:
+                last = str(day)
+        else:
+            selected, sector_blocked = _select_targets(rows, count, limit_pct, max_weight, sector_cap)
+            selection = dict(candidates=len(rows), selected=len(selected), sector_blocked=sector_blocked,
+                             eligible_pct=round(limit_pct, 2))
+            last = str(day)
+            note = '调仓日'
     else:
         note = '非调仓日，维持现仓'
 
+    # The frozen input of ③/④ is the same object the Agent judged; build it once.
+    frozen = None
+    if capture or by_intent:
+        frozen = dict(
+            day=str(day), policy=policy, risk=risk, candidates=[
+                {k: (None if isinstance(v,float) and not math.isfinite(v) else v)
+                 for k,v in row.items()} for row in raw_rows],
+            positions=list(positions.values()), cash=cash, total=total, exits=exits,
+            held_quotes={sym:{k:bar(sym).get(k) for k in ('open','high','low','close','pre_close','volume','amount')}
+                         for sym in positions},
+            due=due and policy['status'] in ('active', 'shadow'), count=params['top_n'],
+            limit_pct=limit_pct, sector_cap=sector_cap, max_weight=max_weight, min_amount=min_amount,
+        )
+
     # Reserve existing (non-selected) holdings first; a missing ranking is not
     # an exit signal. Explicit exits, then portfolio caps, take precedence.
+    # With intents the whole plan comes from the allocator instead.
     remaining = limit_pct
     sectors = Counter()
     occupied = {sym for sym in positions if sym not in exits}
     retained = sorted(positions.keys() - selected.keys())
-    for symbol in [*retained, *selected]:
+    for symbol in ([] if by_intent else [*retained, *selected]):
         p = positions.get(symbol, {})
         row, suggested = selected.get(symbol, (p, None))
         current = 100 * p.get('market_value', 0) / total
@@ -353,6 +397,10 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
         if selection is not None or target != held or reason:
             orders.append(dict(symbol=symbol, name=row.get('name') or symbol, industry=industry,
                                current=round(current,2), target=round(weight,2), delta=target-held, reason=reason))
+    if by_intent:
+        from app.paper.intent import allocate
+
+        orders = allocate(frozen, intents)
     if exits:
         note += f' · 退出 {len(exits)} 笔'
     if selection is not None:
@@ -364,17 +412,8 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
     for fill in fills:
         fill['actual_pct'] = round(100*positions.get(fill['symbol'], {}).get('market_value', 0)/total, 2)
     snapshot = {}
-    if capture:
-        snapshot['decision_input'] = dict(
-            day=str(day), policy=policy, risk=risk, candidates=[
-                {k: (None if isinstance(v,float) and not math.isfinite(v) else v)
-                 for k,v in row.items()} for row in raw_rows],
-            positions=list(positions.values()), cash=cash, total=total, exits=exits,
-            held_quotes={sym:{k:bar(sym).get(k) for k in ('open','high','low','close','pre_close','volume','amount')}
-                         for sym in positions},
-            due=due and policy['status'] in ('active', 'shadow'), count=params['top_n'],
-            limit_pct=limit_pct, sector_cap=sector_cap, max_weight=max_weight, min_amount=min_amount,
-        )
+    if capture and frozen is not None:
+        snapshot['decision_input'] = frozen
     return dict(
         **snapshot,
         cash=cash,
@@ -387,6 +426,8 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
         rebalance=last,
         note=note,
         selection=selection, risk=risk, adjustments=adjustments,
+        intents=intents if by_intent else None,
+        intended=by_intent,
         policy_id=policy['id'],
         policy_version=policy['version'],
         horizon=policy['horizon'],
@@ -527,6 +568,34 @@ def _lesson_text(title, report, attribution) -> str:
     return '；'.join(parts)
 
 
+def _assess_book(frozen, deadline):
+    """③ for one book. Called outside any transaction; never raises.
+
+    A model outage must not lose the day's settlement: the book then plans from
+    「未评估」, which the allocator reads as "keep what is held, open nothing new".
+    """
+    from app.paper import intent
+
+    votes = {symbol: intent.unassessed('评估未运行') for symbol in intent.universe(frozen)}
+    meta = {'version': intent.VERSION, 'model': intent.ChatClient().model,
+            'late': False, 'assessed': 0, 'requested': len(votes), 'error': None}
+    if not intent._before_open(deadline):
+        votes = {symbol: intent.unassessed('已过次日盘前评估截止时间')
+                 for symbol in intent.universe(frozen)}
+        meta['late'] = True
+    else:
+        try:
+            votes = intent.assess(frozen)
+        except Exception as exc:  # noqa: BLE001 - a model failure holds, it does not raise
+            votes = {symbol: intent.unassessed(f'评估失败：{type(exc).__name__}')
+                     for symbol in intent.universe(frozen)}
+            meta['error'] = f'{type(exc).__name__}: {exc}'
+    meta['requested'] = len(votes)
+    meta['assessed'] = sum(1 for item in votes.values()
+                           if item.get('action') != '未评估')
+    return votes, meta
+
+
 def review_all():
     """Run the close once. Concurrent calls (page + catch-up) are rejected, not interleaved."""
     if not _REVIEW_LOCK.acquire(blocking=False):
@@ -553,22 +622,51 @@ def _review_once():
         if sizes.get(day, 0) < .9 * sizes.get(previous, 0):
             raise service.PaperError('当日日线疑似未写完，请稍后重试')
     errors = []
+    warnings = []
     index = benchmark.series(day, day).get(day)
     day_bench = benchmark.series(previous, day) if previous else {}
     books = bindings()
     risk = risk_snapshot(day)
     memory.sync()
+
+    # Phase 1 — settle yesterday's plan and freeze today's input for every book.
+    # No model call and no long transaction happens here.
+    pending = {}
     for slot in range(1, 6):
         try:
             with connection() as c:
-                c.execute('BEGIN IMMEDIATE')
                 prev = latest(c, slot)
                 if prev and prev['day'] >= str(day):
                     continue
                 s = books[slot]
                 if not s:
                     raise service.PaperError('策略库没有足够的可用策略')
-                r = simulate(prev, s, day, days, risk, capture=True)
+                state = simulate(prev, s, day, days, risk, capture=True)
+                pending[slot] = (prev, s, state['decision_input'])
+        except Exception as exc:
+            errors.append(f'组合 {slot}：{exc}')
+            with connection() as c:
+                c.execute('UPDATE paper_books SET last_error=? WHERE slot=?', (f'{day}：{exc}', slot))
+
+    # Phase 2 — ③ for every book at once, still outside any transaction: the
+    # model is slow and a write lock held for minutes would block the whole app.
+    verdicts = {}
+    if pending:
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            jobs = {slot: pool.submit(_assess_book, item[2], str(future))
+                    for slot, item in pending.items()}
+            verdicts = {slot: job.result() for slot, job in jobs.items()}
+
+    # Phase 3 — ④ from the frozen intents, then persist one checkpoint per book.
+    for slot, (_, s, _) in pending.items():
+        try:
+            with connection() as c:
+                c.execute('BEGIN IMMEDIATE')
+                prev = latest(c, slot)
+                if prev and prev['day'] >= str(day):
+                    continue
+                votes, meta = verdicts[slot]
+                r = simulate(prev, s, day, days, risk, capture=True, intents=votes)
                 title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
                 r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
                 if prev and prev['day'] != str(previous):
@@ -587,6 +685,7 @@ def _review_once():
                 r['execution'] = execution_flags(c, day, r['fills'])
                 r['attribution'] = attribution
                 r.update(day=str(day), next_day=str(future), title=title, lesson=lesson, memories=references, benchmark_base=base, excess=excess)
+                r['intent'] = meta
                 c.execute(
                     'INSERT INTO paper_book_days(slot,day,title,lesson,report,policy_id) '
                     'VALUES(?,?,?,?,?,?)',
@@ -594,16 +693,17 @@ def _review_once():
                      json.dumps(r, ensure_ascii=False), r.get('policy_id')),
                 )
                 c.execute('UPDATE paper_books SET last_error=NULL WHERE slot=?',(slot,))
+            if meta['error']:
+                errors.append(f'组合 {slot}：逐股意向失败（{meta["error"]}），本日只维持现仓')
+            elif meta['assessed'] == 0 and meta['requested']:
+                warnings.append(
+                    f'组合 {slot}：逐股意向未评估（{meta["late"] and "已过次日盘前截止" or "模型未配置或未给出判断"}），本日只维持现仓')
         except Exception as exc:
             errors.append(f'组合 {slot}：{exc}')
             with connection() as c:
                 c.execute('UPDATE paper_books SET last_error=? WHERE slot=?',(f'{day}：{exc}',slot))
-    # 影子账、风控熔断与回滚：每天都要推进，才能回答“换策略有没有用”。
-    try:
-        from app.paper import intent
-        intent.advance(day, days)
-    except Exception as exc:
-        errors.append(f'Agent 01 意向影子账：{exc}')
+
+    # 四组对照、风控熔断与回滚：每天都要推进，才能回答“换策略有没有用”。
     try:
         from app.paper import intent_trial
 
@@ -624,4 +724,4 @@ def _review_once():
     except Exception as exc:  # noqa: BLE001 - 回填失败不影响当日账本
         errors.append(f'退出反事实：{exc}')
     memory.sync()
-    return {'day':str(day), 'errors':errors}
+    return {'day':str(day), 'errors':errors, 'warnings':warnings}

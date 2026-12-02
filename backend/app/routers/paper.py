@@ -83,9 +83,10 @@ async def book_history(slot: int):
 
 
 @router.get("/intent-pilot/{day}")
-async def intent_pilot(day: date):
+async def intent_pilot(day: date, slot: int = Query(1, ge=1, le=5)):
+    """③→④ checkpoint of one book: what it decided and what actually executed."""
     from app.paper.intent import trace
-    return await run_in_threadpool(trace, day)
+    return await run_in_threadpool(trace, day, slot)
 
 
 @router.get("/intent-trial")

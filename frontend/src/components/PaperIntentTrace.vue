@@ -2,13 +2,13 @@
 import {onMounted,ref} from 'vue'
 import {api} from '../api'
 import type {IntentTrace} from '../paper'
-const props=defineProps<{day:string}>()
+const props=defineProps<{day:string;slot?:number}>()
 const data=ref<IntentTrace|null>(null),error=ref('')
-async function load(){try{error.value='';data.value=await api.paperIntent(props.day)}catch(e){error.value=String(e)}}
+async function load(){try{error.value='';data.value=await api.paperIntent(props.day,props.slot||1)}catch(e){error.value=String(e)}}
 onMounted(load)
 </script>
 <template>
-<section class="trace"><h4>Agent 01 · 影子决策链</h4><small>独立模拟，不影响正式账户。下方“当日执行”是正式账户记录。</small>
+<section class="trace"><h4>逐股意向 → 目标仓位</h4><small>③ 模型只判断买入/持有/减持/退出并给理由与失效条件；④ 由固定规则分配权重。下方「当日执行」是次日收盘成交。</small>
 <p v-if="error">{{error}} <button @click="load">重试</button></p>
 <p v-else-if="!data">读取中…</p>
 <p v-else-if="data.status==='absent'">该日没有冻结的影子决策，不事后补造。</p>

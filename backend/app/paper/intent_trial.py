@@ -65,11 +65,17 @@ def _prepare(day, days, live, previous):
     return dict(version=VERSION, day=str(day), next_day=live['next_day'], arms=states)
 
 
-def _decide(report, pilot=None, interrupted=False):
+def _decide(report, source=None, interrupted=False):
+    """``source`` is the slot-1 book report of the same close, if it has intents.
+
+    The primary book now runs ③ itself, so the trial reuses that verdict instead
+    of paying for a second identical model call. It never *writes* to the book.
+    """
     cached = {}
     model = intent.ChatClient().model
-    if pilot and not pilot.get('late_plan') and pilot.get('model') == model:
-        cached[_model_key(pilot['decision_input'])] = pilot['intents']
+    meta = (source or {}).get('intent') or {}
+    if source and source.get('intents') and not meta.get('late') and meta.get('model') == model:
+        cached[_model_key(source['decision_input'])] = source['intents']
     deadline = report['next_day']
     for arm in ('dynamic_agent', 'fixed_agent'):
         state = report['arms'][arm]
@@ -99,8 +105,8 @@ def _decide(report, pilot=None, interrupted=False):
     return report
 
 
-def _finish(report, pilot=None, interrupted=False):
-    result = _dump(_decide(report, pilot=pilot, interrupted=interrupted))
+def _finish(report, source=None, interrupted=False):
+    result = _dump(_decide(report, source=source, interrupted=interrupted))
     with connection() as c:
         c.execute('UPDATE paper_intent_trial_days SET report=? WHERE day=? AND report IS NULL',
                   (result, report['day']))
@@ -121,8 +127,6 @@ def advance(day, days):
         live = books.latest(c, intent.SLOT)
         if not live or live['day'] != day_key or 'decision_input' not in live:
             return
-        pilot_row = intent._get(c, day)
-        pilot = json.loads(pilot_row['report']) if pilot_row and pilot_row['report'] else None
     if latest and not latest['report']:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(latest['created_at'])
         if age.total_seconds() < 1200:
@@ -142,7 +146,7 @@ def advance(day, days):
         claimed = c.execute('INSERT OR IGNORE INTO paper_intent_trial_days(day,frozen,created_at) VALUES(?,?,?)',
                             (day_key, frozen, now_iso())).rowcount
     if claimed:
-        _finish(report, pilot)
+        _finish(report, live)
 
 
 def _metrics(reports, arm):

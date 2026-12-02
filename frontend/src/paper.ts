@@ -6,6 +6,8 @@ export interface PaperReport {
   cash:number; total:number; daily:number|null; pnl:number; excess:number|null;
   positions:{symbol:string;name:string;shares:number;market_value:number|null}[];
   orders:{symbol:string;name:string;current:number;target:number;delta:number;reason?:string|null}[];
+  intent_actions?:Record<string,string>|null;
+  intent?:{version?:string;model?:string;late?:boolean;assessed?:number;requested?:number;error?:string|null}|null;
   fills:{symbol:string;delta:number;price:number|null;fee:number;status:string;target?:number;actual_pct?:number}[];
   risk?:{cap_pct:number|null;allow_add:boolean;state:string;version?:string;applied?:boolean;gate_status?:string;reasons?:string[]};
   adjustments?:{symbol:string;ratio:number;units:number}[];

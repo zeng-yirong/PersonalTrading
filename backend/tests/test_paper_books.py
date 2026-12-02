@@ -25,6 +25,16 @@ def panel(tmp_path, monkeypatch):
     for preset in PRESETS:
         strategies.create(preset.label, preset.query, strategy_id=preset.id, horizon=preset.horizon)
     store.init_schema()
+    # Every book now runs ③ per close, so the close needs a deterministic verdict.
+    # This stub mirrors the ranked baseline: candidates first, incumbents held.
+    from app.paper import intent
+
+    def stub(f):
+        return {s: dict(action='持有' if x['held'] else '买入', priority=x['rank'] or 1,
+                        reason='测试依据', invalid='测试条件', evidence=['close'])
+                for s, x in intent.universe(f).items()}
+
+    monkeypatch.setattr(intent, 'assess', stub)
     start = date(2024, 6, 3)
     days = [start + timedelta(days=i) for i in range(5)]
     store.upsert_calendar([(d, True) for d in days], 'test')
@@ -141,7 +151,7 @@ def test_shadow_intents_independent_idempotent_trace(panel, monkeypatch):
     assert not books.review_all()['errors']
     t=intent.trace(days[0]); assert t['replay_ok'] and t['rows'][0]['execution']=='待执行'
     assert t['rows'][0]['rank']==1 and t['rows'][0]['delta']>0
-    assert not books.review_all()['errors'] and calls==[str(days[0])]
+    assert not books.review_all()['errors'] and calls==[str(days[0])]*5  # 每本账一次，四组共用
     close(1,volume=0); assert not books.review_all()['errors']
     assert intent.trace(days[0])['rows'][0]['fill']['status']=='缺行情或停牌'
     assert intent.trace(days[0])['rows'][0]['fill']['actual_pct']==0
@@ -165,21 +175,83 @@ def test_intent_allocator_contracts():
     assert allocate(f,votes)[-1]['delta']==-100
     f['limit_pct']=90; f['exits']={'D':'止损'}; votes['D']['action']='未评估'
     assert allocate(f,votes)[-1]['reason']=='止损'
+    # A symbol with no verdict at all is not an exit signal.
+    assert all(r['delta']==0 for r in allocate({**f, 'exits': {}}, {}))
 
 
-def test_intent_missing_model_does_not_copy_primary_orders(panel, monkeypatch):
+def test_no_model_means_hold_not_rank_baseline(panel, monkeypatch):
+    """No verdict is not the same as a verdict: the book holds, it does not fall back to ranks."""
     from app.paper import intent
     close, days = panel
     monkeypatch.setattr(books, 'candidates', lambda *a: [dict(symbol='600000', name='测试', close=10)])
-    assert not books.review_all()['errors']
+    monkeypatch.setattr(intent, 'assess', lambda f: {
+        s: intent.unassessed('模型未配置') for s in intent.universe(f)})
+    result = books.review_all()
+    assert not result['errors'] and result['warnings']
+    assert all('未评估' in line for line in result['warnings'])
     trace = intent.trace(days[0])
     assert trace['evaluated'] == 0 and trace['rows'][0]['intent']['action'] == '未评估'
-    assert trace['rows'][0]['delta'] == 0 and trace['rows'][0]['execution'] == '无委托'
-    assert books.history(1)[0]['orders'][0]['delta'] > 0
+    assert all(row['delta'] == 0 for row in trace['rows'])
+    report = books.history(1)[0]
+    assert report['orders'][0]['delta'] == 0 and report['intent']['assessed'] == 0
+    assert report['intent_actions'] == {'600000': '未评估'}
+    assert 'intents' not in report  # 时间线只带动作，完整判定按日走 trace
     close(1)
     assert not books.review_all()['errors']
-    assert books.history(1)[0]['fills'][0]['status'] == '已成交'
-    assert intent.trace(days[0])['rows'][0]['fill'] is None
+    assert books.history(1)[0]['intent']['assessed'] == 0
+
+
+def test_every_book_runs_the_agent_chain(panel, monkeypatch):
+    """③④ are not a pilot: each of the five books stores verdicts and derives targets from them."""
+    import json
+    from app.paper import intent
+    close, days = panel
+    monkeypatch.setattr(books, 'candidates',
+                        lambda *a: [dict(symbol='600000', name='测试', close=10, industry='银行')])
+    assert not books.review_all()['errors']
+    for slot in range(1, 6):
+        with connection() as c:
+            raw = c.execute('SELECT report FROM paper_book_days WHERE slot=? AND day=?',
+                            (slot, str(days[0]))).fetchone()['report']
+        report = json.loads(raw)
+        meta = report['intent']
+        assert report['intended'] is True
+        assert meta['assessed'] == meta['requested']  # 五本账都在同一天做了判断（无未评估）
+        assert report['orders'] == intent.allocate(report['decision_input'], report['intents'])
+        assert intent.trace(days[0], slot)['replay_ok'] is True
+        if meta['assessed']:  # 错峰调仓：只有当天到期的账才有候选可买
+            assert report['selection']['evaluated'] == meta['assessed']
+            assert any(order['delta'] > 0 for order in report['orders'])
+
+
+def test_one_model_failure_does_not_block_the_other_books(panel, monkeypatch):
+    import json
+    from app.paper import intent
+    close, days = panel
+    monkeypatch.setattr(books, 'candidates',
+                        lambda *a: [dict(symbol='600000', name='测试', close=10, industry='银行')])
+
+    def assess(f):
+        if f['policy']['slot'] == 2:
+            raise RuntimeError('模型超时')
+        return {s: dict(action='观察', priority=1, reason='测试', invalid='条件', evidence=['close'])
+                for s in intent.universe(f)}
+
+    monkeypatch.setattr(intent, 'assess', assess)
+    result = books.review_all()
+    assert [line for line in result['errors'] if line.startswith('组合 2')]
+    assert not [line for line in result['errors'] if line.startswith('组合 1')]
+    for slot in range(1, 6):
+        with connection() as c:
+            report = json.loads(c.execute(
+                'SELECT report FROM paper_book_days WHERE slot=? AND day=?',
+                (slot, str(days[0]))).fetchone()['report'])
+        if slot == 2:
+            assert report['intent']['error'].startswith('RuntimeError')
+            assert all(order['delta'] == 0 for order in report['orders'])
+        else:
+            assert report['intent']['assessed'] == report['intent']['requested']
+            assert report['intent']['error'] is None
 
 
 def test_intent_delayed_close_never_queries_model(panel, monkeypatch):
@@ -373,7 +445,7 @@ def test_four_arm_trial_is_paired_independent_and_idempotent(panel, monkeypatch)
     monkeypatch.setattr(intent, 'assess', assess)
     assert not books.review_all()['errors']
     assert not books.review_all()['errors']
-    assert calls == [str(days[0])]  # evidence-identical arms reuse the pilot judgment
+    assert calls == [str(days[0])] * 5  # 五本账各评一次；四组对照复用第 1 本账的判定
     close(1)
     assert not books.review_all()['errors']
     assert not books.history(1)[0]['positions']

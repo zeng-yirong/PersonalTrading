@@ -15,7 +15,7 @@ const action=(n:number|undefined)=>n==null?'—':n===0?'维持':`${n>0?'买入':
 <p v-else-if="!history.length">暂无收盘复盘记录。</p>
 <template v-else><label>回看交易日 <select v-model="date"><option v-for="h in history" :key="h.day">{{h.day}}</option></select></label>
 <article v-if="report">
-<PaperIntentTrace v-if="slot===1 && report.day" :key="report.day" :day="report.day"/>
+<PaperIntentTrace v-if="report.day && slot" :key="`${slot}-${report.day}`" :day="report.day" :slot="slot"/>
 <h4>当日执行</h4>
 <p v-if="!report.fills.length">没有需要执行的委托。</p>
 <p v-for="f in report.fills" :key="`${f.symbol}-${report.fills.indexOf(f)}`">{{f.symbol}} · {{action(f.delta)}} · {{f.status}} · 成交价 {{num(f.price)}} · 费用 {{num(f.fee)}} <span v-if="f.actual_pct!=null">· 原计划目标 {{pct(f.target)}} / 收盘实际 {{pct(f.actual_pct)}}</span></p>
@@ -25,7 +25,7 @@ const action=(n:number|undefined)=>n==null?'—':n===0?'维持':`${n>0?'买入':
 <h4>{{report.next_day}} 操作计划</h4>
 <p>{{report.note}} <small>{{report.skill}}</small>
 </p>
-<p v-for="o in report.orders" :key="o.symbol">{{o.name}} · {{pct(o.current)}} → {{pct(o.target)}} · {{action(o.delta)}}<template v-if="o.reason"> · {{o.reason}}</template></p>
+<p v-for="o in report.orders" :key="o.symbol">{{o.name}}<template v-if="report.intent_actions?.[o.symbol]"> · 意向 {{report.intent_actions[o.symbol]}}</template> · {{pct(o.current)}} → {{pct(o.target)}} · {{action(o.delta)}}<template v-if="o.reason"> · {{o.reason}}</template></p>
 <details v-if="report.memories?.length"><summary>本账历史教训（独立记忆）</summary>
 <p v-for="m in report.memories" :key="m.title+m.as_of">{{m.as_of}} · {{(m.decision||'').slice(0,160)}}</p>
 </details>

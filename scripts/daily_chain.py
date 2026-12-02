@@ -58,8 +58,10 @@ def step_paper_review(tries: int = 2, delay: float = 30.0) -> dict:
             from app.paper.books import review_all
 
             result = review_all()
-            return {"ok": not result["errors"], "line": f"模拟组合复盘：{result['day']} " +
-                    ("；".join(result["errors"]) or "已完成")}
+            line = f"模拟组合复盘：{result['day']} " + ("；".join(result["errors"]) or "已完成")
+            if result.get("warnings"):
+                line += "｜" + "；".join(result["warnings"])
+            return {"ok": not result["errors"], "line": line}
         except Exception as exc:  # noqa: BLE001 - retried, then reported
             last = exc
             if attempt < tries:

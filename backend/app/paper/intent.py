@@ -1,12 +1,17 @@
-﻿"""Prospective Agent 01 pilot. No path from its targets to a primary account."""
+"""③ per-stock verdicts and ④ the allocator that turns them into target weights.
+
+Every book's close runs this: the model decides 买入/观察/放弃 (or 加仓/持有/减持/
+退出 for incumbents) and states the evidence it used; :func:`allocate` is a pure
+function of the same frozen input, so replaying it always yields the same targets.
+The model never sets a weight, a lot size or an order.
+"""
 import asyncio
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time
 
 from app.agents.llm import ChatClient
-from app.db import connection, now_iso
+from app.db import connection
 from app.fees import shares_for
 from app.paper import books
 
@@ -121,8 +126,14 @@ def assess(f):
 
 
 def allocate(f, intents):
-    """Pure replay. Protect retained positions before spending remaining risk on buys."""
+    """Pure replay. Protect retained positions before spending remaining risk on buys.
+
+    A symbol the assessment never covered counts as 「未评估」: held incumbents are
+    kept, nothing new is opened. That keeps a partially failed batch from turning
+    into a silent exit.
+    """
     names=universe(f); held={p['symbol']:p for p in f['positions']}; total=f['total']
+    intents={sym: intents.get(sym) or unassessed('缺少逐股判断') for sym in names}
     cap=f['limit_pct']; left=cap; sectors={}; targets={}; reasons={}; occupied=set()
     def reserve(sym, desired):
         nonlocal left
@@ -168,77 +179,57 @@ def _before_open(next_day):
     return now < datetime.combine(date.fromisoformat(next_day), time(9, 15), now.tzinfo)
 
 
-def advance(day, days):
-    # Claim the frozen input in a short transaction. Other workers cannot double-call the model.
+def _checkpoint(day, slot):
+    """The frozen ③/④ checkpoint of one book, normalized across ledger formats.
+
+    Today every book stores ``intents`` + ``orders`` + ``decision_input`` in its
+    own report. Days recorded before that (up to 2026-12-02) only had the Agent 01
+    pilot row, so the reader falls back to it instead of showing nothing.
+    """
     with connection() as c:
-        existing=_get(c,day)
-        if existing and existing['report']: return
-        live=books.latest(c,SLOT)
-        if not existing and (not live or live['day']!=str(day) or 'decision_input' not in live): return
-        prior=c.execute('SELECT day,report FROM paper_intent_days WHERE slot=? AND day<? ORDER BY day DESC LIMIT 1',
-                        (SLOT,str(day))).fetchone()
-    if existing:
-        # An interrupted request is never evaluated later with hindsight. After 20 min
-        # finalize conservatively; normal overlapping requests just return.
-        age=datetime.now(timezone.utc).timestamp()-datetime.fromisoformat(existing['created_at']).timestamp()
-        if age<1200: return
-        state=json.loads(existing['frozen']);f=state['decision_input']
-        intents={s:unassessed('上次运行中断') for s in universe(f)}
-    else:
-        source=live['decision_input'];state=dict(live)
-        if prior and prior['report']:
-            previous=json.loads(prior['report'])
-            if previous.get('late_plan'):
-                previous['orders']=[]  # a tardy target is diagnostic only
-            state=books.simulate(previous,source['policy'],day,days,source['risk'],
-                                 frozen_rows=source['candidates'],capture=True)
-        elif prior:
-            advance(date.fromisoformat(prior['day']), days)
-            with connection() as c:
-                recovered=_get(c,prior['day'])
-            if not recovered['report']:
-                raise ValueError('前一交易日影子记录仍在处理中，不重置资金')
-            return advance(day, days)
-        else:
-            # Start at the same settled account, not with fictitious pilot trades.
-            state['fills']=[]
-        # Keep settlement, evidence and the rebalance clock, not the primary's
-        # plans, performance attribution, or lessons in the pilot's input.
-        state={k:state[k] for k in ('decision_input','cash','total','positions','fills',
-                                    'rebalance','policy_id','adjustments') if k in state}
-        state.update(day=str(day),next_day=live['next_day'],intent_version=VERSION)
-        with connection() as c:
-            claimed=c.execute('INSERT OR IGNORE INTO paper_intent_days(slot,day,frozen,created_at) VALUES(?,?,?,?)',
-                (SLOT,str(day),json.dumps(state,ensure_ascii=False,allow_nan=False),now_iso())).rowcount
-        if not claimed: return
-        f=state['decision_input']
-        # The daily CLI may already have an asyncio event loop. No DB transaction is open.
-        intents={s:unassessed('已过次日盘前评估截止时间，不补造判断') for s in universe(f)}
-        if _before_open(live['next_day']):
-            with ThreadPoolExecutor(max_workers=1) as pool: assessed=pool.submit(assess,f).result()
-            if _before_open(live['next_day']):
-                intents=assessed
-    state.update(intents=intents,orders=allocate(f,intents),model=ChatClient().model,
-                 late_plan=not _before_open(state['next_day']))
-    with connection() as c:
-        c.execute('UPDATE paper_intent_days SET report=? WHERE slot=? AND day=? AND report IS NULL',
-                  (json.dumps(state,ensure_ascii=False,allow_nan=False),SLOT,str(day)))
+        row = c.execute('SELECT report FROM paper_book_days WHERE slot=? AND day=?',
+                        (slot, str(day))).fetchone()
+        report = json.loads(row['report']) if row and row['report'] else None
+        if report and report.get('intents') is not None:
+            meta = report.get('intent') or {}
+            return dict(f=report['decision_input'], intents=report['intents'], orders=report['orders'],
+                        next_day=report.get('next_day'), version=meta.get('version'),
+                        model=meta.get('model'), late=bool(meta.get('late')))
+        legacy = _get(c, day) if slot == SLOT else None
+    if not legacy or not legacy['report']:
+        return None
+    r = json.loads(legacy['report'])
+    return dict(f=r['decision_input'], intents=r['intents'], orders=r['orders'],
+                next_day=r.get('next_day'), version=r.get('intent_version'),
+                model=r.get('model'), late=bool(r.get('late_plan')))
 
 
-def trace(day):
+def trace(day, slot=SLOT):
+    """One book's ③→④ checkpoint joined with what the next close actually did."""
+    source = _checkpoint(day, slot)
+    if source is None:
+        return {'status': 'absent'}
+    f, intents = source['f'], source['intents']
+    evidence = universe(f)
     with connection() as c:
-        row=_get(c,day)
-        if not row: return {'status':'absent'}
-        if not row['report']: return {'status':'pending'}
-        r=json.loads(row['report']);f=r['decision_input']; evidence=universe(f)
-        later=c.execute('SELECT report FROM paper_intent_days WHERE slot=? AND day>? AND report IS NOT NULL ORDER BY day LIMIT 1',
-                        (SLOT,str(day))).fetchone()
-    execution=json.loads(later[0]) if later else {}
-    fills={x['symbol']:x for x in execution.get('fills',[]) if x['plan_day']==str(day)}
-    return dict(status='complete',day=r['day'],next_day=r['next_day'],version=r['intent_version'],model=r['model'],risk=f['risk'],
-                policy_name=f['policy']['name'],policy_version=f['policy']['version'],limit_pct=f['limit_pct'],
-                evaluated=sum(x['action']!='未评估' for x in r['intents'].values()),
-                replay_ok=allocate(f,r['intents'])==r['orders'],rows=[dict(**o,intent=r['intents'][o['symbol']],
-                    evidence=evidence[o['symbol']],fill=fills.get(o['symbol']),
-                    execution=(fills[o['symbol']]['status'] if o['symbol'] in fills else '无委托' if not o['delta'] else
-                               '逾时计划，不执行' if r.get('late_plan') else '计划未执行' if later else '待执行')) for o in r['orders']])
+        later = c.execute(
+            'SELECT report FROM paper_book_days WHERE slot=? AND day>? ORDER BY day LIMIT 1',
+            (slot, str(day))).fetchone()
+    execution = json.loads(later['report']) if later and later['report'] else {}
+    fills = {x['symbol']: x for x in execution.get('fills', []) if x['plan_day'] == str(day)}
+    rows = []
+    for o in source['orders']:
+        symbol = o['symbol']
+        if symbol not in intents:
+            continue
+        rows.append(dict(
+            **o, intent=intents[symbol], evidence=evidence.get(symbol, {}),
+            fill=fills.get(symbol),
+            execution=(fills[symbol]['status'] if symbol in fills else '无委托' if not o['delta'] else
+                       '逾时计划，不执行' if source['late'] else '计划未执行' if execution else '待执行')))
+    return dict(status='complete', day=str(f['day']), next_day=source['next_day'],
+                version=source['version'], model=source['model'], risk=f['risk'],
+                policy_name=f['policy']['name'], policy_version=f['policy']['version'],
+                limit_pct=f['limit_pct'],
+                evaluated=sum(1 for x in intents.values() if x.get('action') != '未评估'),
+                replay_ok=allocate(f, intents) == source['orders'], rows=rows)
