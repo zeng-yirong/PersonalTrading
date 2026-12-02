@@ -435,7 +435,7 @@ template ──升级──▶ candidate ──观察 4 周──▶ watch ─�
 
 推荐只读正式策略与最新整批排名，检验两个完整窗口及沪深 300 的实际端点行情。`picks/service.py` 用最近已收盘交易日的选股快照生成清单，交易日未收盘时目标是今日早盘。证据、日期、条件和闸门快照原子写入 `pick_batches` / `daily_picks`；同一信号日的非空清单不覆盖。
 
-今日推荐只展示策略信号及操作参考；近 5 个推荐日通过 `GET /api/picks/history` 读取原始快照，不重新计算历史推荐，不模拟成交或追踪结果。生成由模块内手动触发，不接入「今日复盘」或 `daily_chain.py`。策略回测负责产出排名，模拟持仓和主题研究负责各自的验证与更新。
+今日推荐只展示策略信号及操作参考；近 5 个推荐日通过 `GET /api/picks/history` 读取原始快照，不重新计算历史推荐，不模拟成交或追踪结果。生成由模块内手动触发，不接入「今日复盘」或 `daily_chain.py`。策略研究负责产出排名，模拟持仓和主题研究负责各自的验证与更新。
 
 ## 11. 模拟盘与复盘
 
@@ -553,7 +553,7 @@ App.vue
 │                    ├ IndicatorPanel ├ FundamentalsCard ├ ResearchPanel
 ├── 推演：AgentSection ├ AgentPanel（SSE 消费 + 节点进度）
 ├── 主题：TopicPanel ├ QuestionSuggest
-├── 策略回测：StrategyPanel ├ ScreenPanel ├ BacktestPanel ├ StrategyLibrary
+├── 策略研究：StrategyPanel ├ ScreenPanel ├ BacktestPanel ├ StrategyLibrary
 ├── 模拟持仓：PaperPanel
 ├── 因子：FactorPanel
 └── 运维：OpsPanel ├ MemoryPanel（记忆索引）

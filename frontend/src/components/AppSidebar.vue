@@ -53,7 +53,7 @@ const items = computed<NavItem[]>(() => [
   },
   {
     key: 'strategy',
-    label: '策略回测',
+    label: '策略研究',
     icon: ['M4 5h16', 'M7 10h10', 'M10 15h4', 'M4 20l5-3 4 2 6-4'],
   },
   {

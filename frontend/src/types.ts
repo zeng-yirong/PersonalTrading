@@ -41,7 +41,7 @@ export interface QuestionGroup {
   questions: string[]
 }
 
-/** 左侧导航分区。选股与回测合并为「策略回测」，模拟持仓独立（2026-11-27）。 */
+/** 左侧导航分区。选股与回测合并为「策略研究」（原名「策略回测」，2026-12-03 更名），模拟持仓独立。 */
 export type SectionKey =
   | 'market'
   | 'watchlist'

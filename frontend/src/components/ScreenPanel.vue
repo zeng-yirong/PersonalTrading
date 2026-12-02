@@ -147,7 +147,7 @@ async function saveCandidate() {
       invalidation: invalidation.trim(),
       notes: result.value?.query?.explanation || "",
     })
-    savedNote.value = "已存为候选策略，去「策略回测 → 策略库」查看"
+    savedNote.value = "已存为候选策略，去「策略研究 → 策略库」查看"
   } catch (exc) {
     error.value = `存为候选失败：${exc instanceof Error ? exc.message : String(exc)}`
   }

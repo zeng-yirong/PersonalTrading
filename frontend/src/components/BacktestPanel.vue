@@ -444,7 +444,7 @@ onActivated(() => {
   <section ref="root" class="panel card">
     <div class="research-head">
       <div>
-        <h3 style="margin: 0">策略回测</h3>
+        <h3 style="margin: 0">回测</h3>
       </div>
       <div style="display: flex; align-items: center; gap: 8px">
         <button class="btn" :disabled="loading || !pendingQuery" @click="run">
