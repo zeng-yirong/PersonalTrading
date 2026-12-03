@@ -18,7 +18,7 @@ from app.paper import books
 log = logging.getLogger(__name__)
 
 SLOT = 1
-VERSION = 'paper-intent-v2'  # v2：解析走 complete_json、证据按点号路径解析
+VERSION = 'paper-intent-v3'  # frozen skill version and verified experience
 MAX_MODEL_SYMBOLS = 24  # at most three batches per close; incumbents first
 BATCH_SIZE = 8          # symbols per call
 # Reasoning tokens count against ``max_tokens`` on the chat API, and a truncated
@@ -85,18 +85,20 @@ def assess(f):
         result[sym] = unassessed('超出单日评估数量上限')
     symbols = symbols[:MAX_MODEL_SYMBOLS]
     ready, unavailable = client.available()
+    prompt = PROMPT + (f.get('decision_skill') or {}).get('prompt', '')
     for i in range(0,len(symbols),BATCH_SIZE):
         batch=symbols[i:i+BATCH_SIZE]
         status='缺少有效逐股判断'
         if ready:
             payload=dict(as_of=f['day'], profile=f['policy']['profile'], strategy=f['policy']['spec'],
-                         evidence=[names[s] for s in batch])
+                         evidence=[names[s] for s in batch],
+                         historical_experience=f.get('verified_experience', []))
             try:
                 # complete_json owns the hardening (fence/prose extraction, a bigger
                 # retry budget when finish_reason=length, one repair round); calling
                 # complete() here directly made a clipped reply a hard parse failure.
                 parsed=asyncio.run(client.complete_json(
-                    PROMPT,json.dumps(payload,ensure_ascii=False),
+                    prompt,json.dumps(payload,ensure_ascii=False),
                     max_tokens=batch_tokens(len(batch)),temperature=0,retries=1))
                 items=parsed.get('items')
                 if not isinstance(items,list):

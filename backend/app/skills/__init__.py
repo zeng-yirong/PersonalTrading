@@ -108,13 +108,21 @@ def all_skills() -> list[Skill]:
 
 
 def active() -> list[Skill]:
-    return [skill for skill in all_skills() if skill.status == "champion"]
+    return [_runtime(s) for s in all_skills() if s.status == "champion"]
+
+
+def _runtime(skill: Skill) -> Skill:
+    if "strategy_compose" in skill.roles:
+        from app.skills.registry import resolve
+
+        return resolve(skill)
+    return skill
 
 
 def for_role(role: str) -> Optional[Skill]:
-    for skill in active():
-        if role in skill.roles:
-            return skill
+    for skill in all_skills():
+        if skill.status == "champion" and role in skill.roles:
+            return _runtime(skill)
     return None
 
 
@@ -150,17 +158,17 @@ def describe() -> list[dict[str, object]]:
             "chars": len(skill.text),
             "summary": skill.summary,
         }
-        for skill in all_skills()
+        for skill in (_runtime(s) if s.status == "champion" else s for s in all_skills())
     ]
 
 
-def record(module: str, ref_id: Optional[int] = None, role: str = "") -> str:
+def record(module: str, ref_id: Optional[int] = None, role: str = "", *, used: Skill | None = None) -> str:
     """记下"这次调用用了哪一版技能"。没有技能时返回空串，不写空行。
 
     ``module`` 是加载点（agents / topic / screener / backtest / factor / review），
     ``role`` 缺省时按模块推断——一个模块只挂一个技能。
     """
-    skill = for_role(role or module)
+    skill = used or for_role(role or module)
     if skill is None:
         return ""
     from app.db import connection, now_iso
@@ -168,13 +176,19 @@ def record(module: str, ref_id: Optional[int] = None, role: str = "") -> str:
     try:
         with connection() as conn:
             conn.execute(
-                "INSERT INTO skill_calls(module, ref_id, skill_id, version, created_at) "
-                "VALUES(?, ?, ?, ?, ?)",
-                (module, ref_id, skill.id, skill.version, now_iso()),
+                "INSERT INTO skill_calls(module, ref_id, skill_id, version, created_at, body_sha256) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (module, ref_id, skill.id, skill.version, now_iso(), _body_digest(skill)),
             )
     except Exception:  # noqa: BLE001 - 记账失败不该挡住业务
         return skill.label
     return skill.label
+
+
+def _body_digest(skill: Skill) -> str:
+    from hashlib import sha256
+
+    return sha256(skill.text.strip().replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
 
 def usage(limit: int = 20) -> list[dict[str, object]]:

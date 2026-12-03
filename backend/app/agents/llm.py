@@ -24,6 +24,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class LLMJSONError(LLMError):
+    """A successful upstream response still violated the JSON output contract."""
+
+
 @dataclass
 class Usage:
     prompt_tokens: int = 0
@@ -83,6 +87,7 @@ class ChatClient:
     temperature: Optional[float] = None   # replay sets 0.0; normal runs use settings
     usage: Usage = field(default_factory=Usage)
     last_finish_reason: str = ""
+    last_response_model: str = ""
 
     def __post_init__(self) -> None:
         self.model = self.model or settings.agent_model or settings.deepseek_model
@@ -159,6 +164,7 @@ class ChatClient:
                 int(usage.get("completion_tokens") or 0),
             )
             choices = body.get("choices") or []
+            self.last_response_model = str(body.get("model") or "")
             self.last_finish_reason = (
                 str(choices[0].get("finish_reason") or "") if choices else ""
             )
@@ -230,7 +236,7 @@ class ChatClient:
             )
             parsed = _extract_json(retry)
         if parsed is None:
-            raise LLMError(
+            raise LLMJSONError(
                 "模型没有返回合法 JSON（可能是推理内容过长被截断）；"
                 "这次没有保存，请重试。"
             )

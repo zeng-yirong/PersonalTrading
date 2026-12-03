@@ -20,7 +20,8 @@ from typing import Any, Optional
 from app.config import settings
 from app.data import store
 from app.db import connection, now_iso
-from app.paper import books, service
+from app.paper import books, reset_auto, service
+from app.paper.reset_auto import SLOTS
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def is_closed(day: date) -> bool:
 def _recorded() -> dict[int, Optional[str]]:
     with connection() as conn:
         rows = conn.execute(
-            "SELECT slot, MAX(day) AS day FROM paper_book_days WHERE slot BETWEEN 1 AND 5 GROUP BY slot"
+            "SELECT slot, MAX(day) AS day FROM paper_book_days WHERE slot IN (?,?,?) GROUP BY slot", SLOTS,
         ).fetchall()
     return {int(row["slot"]): (str(row["day"]) if row["day"] else None) for row in rows}
 
@@ -72,13 +73,16 @@ def status() -> dict[str, Any]:
             "missing": [], "errors": {}, "can_catchup": False, "state": dict(_state),
         }
     closed = is_closed(day)
+    cutoff = (reset_auto.summary() or {}).get("last_day")
+    waiting_first_close = bool(cutoff and day.isoformat() <= cutoff)
     missing = [
-        slot for slot in range(1, 6)
+        slot for slot in SLOTS
         if (recorded.get(slot) or "") < day.isoformat()
-    ] if closed else []
+    ] if closed and not waiting_first_close else []
     return {
         "day": day.isoformat(),
         "closed": closed,
+        "waiting_first_close": waiting_first_close,
         "last_review": max((value for value in recorded.values() if value), default=None),
         "recorded": {str(slot): value for slot, value in recorded.items()},
         "missing": missing,
@@ -107,7 +111,9 @@ def catch_up(*, attempts: Optional[int] = None, delay: Optional[float] = None) -
             if not info["day"] or not info["closed"]:
                 return {"ok": True, "skipped": True, "reason": "尚未收盘", "status": info}
             if not info["missing"]:
-                return {"ok": True, "skipped": True, "reason": "当日已记账", "status": info}
+                return {"ok": True, "skipped": True,
+                        "reason": "旧账已归档，等待下一条收盘记录" if info.get("waiting_first_close") else "当日已记账",
+                        "status": info}
             try:
                 result = books.review_all()
                 _state.update(last_ok=now_iso(), last_error=None)

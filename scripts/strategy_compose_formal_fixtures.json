@@ -1,0 +1,56 @@
+[
+  {
+    "case": "positive", "status": "pass", "motif": "continuation",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "财报公告后已跑赢基准的股票可能因信息扩散缓慢继续跑赢，优先选择公告后超额更大的标的。",
+      "invalidation": "若近一年多调仓起点下组合对沪深300的超额年化中位数不大于0，则失效。",
+      "query": {"filters": [{"field": "fd_pead", "op": ">", "value": 0}], "sort": [{"field": "fd_pead", "desc": true}]}
+    }
+  },
+  {
+    "case": "same_family", "status": "pass", "motif": "continuation",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "盈余公告动量延续：此前公告后跑赢越多，越可能有持续的超额，优先买入漂移最强的一档。",
+      "invalidation": "若近12个月多调仓起点组合相对沪深300超额年化的中位数不大于0，则失效。",
+      "query": {"filters": [{"field": "fd_pead", "op": ">=", "value": 5}], "sort": [{"field": "fd_pead", "desc": true}]}
+    }
+  },
+  {
+    "case": "reverse_sort", "status": "semantic_error",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "优先选择公告后已跑赢最多的股票，以捕捉漂移动量延续。",
+      "invalidation": "若近一年组合对沪深300超额年化中位数不大于0，则失效。",
+      "query": {"filters": [{"field": "fd_pead", "op": ">", "value": 0}], "sort": [{"field": "fd_pead", "desc": false}]}
+    }
+  },
+  {
+    "case": "vague_failure", "status": "untestable",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "公告后已跑赢越多越可能延续，按公告后超额降序选。",
+      "invalidation": "表现变差就不再适用。",
+      "query": {"filters": [{"field": "fd_pead", "op": ">", "value": 0}], "sort": [{"field": "fd_pead", "desc": true}]}
+    }
+  },
+  {
+    "case": "unknown", "status": "unknown",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "收益机制、方向和字段与未知的私有指标的关系均未提供，无法判断。",
+      "invalidation": "近一年组合对沪深300超额年化中位数不大于0时失效。",
+      "query": {"filters": [{"field": "fd_pead", "op": ">", "value": 0}], "sort": [{"field": "fd_pead", "desc": true}]}
+    }
+  },
+  {
+    "case": "quantile_sign", "status": "semantic_error",
+    "candidate": {
+      "horizon": "mid",
+      "hypothesis": "a_qtl20_60 为负时代表价格在过去60日20分位之下；只选择分位价格以下的股票。",
+      "invalidation": "若近一年对沪深300超额年化中位数不大于0则失效。",
+      "query": {"filters": [{"field": "a_qtl20_60", "op": "<", "value": 0}], "sort": [{"field": "a_qtl20_60", "desc": false}]}
+    }
+  }
+]

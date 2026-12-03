@@ -17,6 +17,7 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional, Sequence
@@ -165,6 +166,22 @@ def _is_locked(exc: Exception) -> bool:
     return any(hint in text for hint in LOCK_HINTS)
 
 
+_research_archive: ContextVar[Optional[Path]] = ContextVar("research_archive", default=None)
+
+
+@contextmanager
+def read_archive(path: Path):
+    """Use a separate sealed DuckDB file, without changing the live process configuration."""
+    real = path.resolve(strict=True)
+    if real == db_path().resolve() or real.with_name(real.name + ".wal").exists():
+        raise StoreError("隔离回放需要独立且已 checkpoint 的只读行情快照")
+    token = _research_archive.set(real)
+    try:
+        yield
+    finally:
+        _research_archive.reset(token)
+
+
 def db_path() -> Path:
     path = Path(settings.market_db_path)
     if not path.is_absolute():
@@ -182,10 +199,13 @@ _process_write = False
 
 def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
     global _process_write
-    path = db_path()
+    archive = _research_archive.get()
+    if archive is not None and not read_only:
+        raise StoreError("隔离行情快照禁止写入")
+    path = archive or db_path()
     if read_only and not path.exists():
         raise StoreError(f"市场数据库不存在：{path}，请先运行 scripts/sync_market.py")
-    if read_only and _process_write:
+    if read_only and _process_write and archive is None:
         read_only = False          # 跟随进程模式，避免配置冲突
     if not read_only:
         _process_write = True

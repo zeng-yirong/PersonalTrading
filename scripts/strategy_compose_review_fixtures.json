@@ -1,0 +1,47 @@
+[
+  {
+    "case": "positive", "status": "pass", "family": "pead_continuation",
+    "item": {
+      "hypothesis": "财报后漂移：fd_pead越大越优先。",
+      "invalidation": "若近12个月组合对沪深300超额年化中位数不大于0，则失效。",
+      "filters": [{"field": "fd_pead", "op": ">", "value": 0}],
+      "sort": [{"field": "fd_pead", "desc": true}]
+    }
+  },
+  {
+    "case": "same_family", "status": "pass", "family": "pead_continuation",
+    "item": {
+      "hypothesis": "公告后动量：fd_pead越大越优先。",
+      "invalidation": "若近12个月组合对沪深300超额年化中位数不大于0，则失效。",
+      "filters": [{"field": "fd_pead", "op": ">", "value": 0}],
+      "sort": [{"field": "fd_pead", "desc": true}]
+    }
+  },
+  {
+    "case": "reverse_sort", "status": "reject",
+    "item": {
+      "hypothesis": "财报后漂移：fd_pead越大越优先。",
+      "invalidation": "若近12个月组合对沪深300超额年化中位数不大于0，则失效。",
+      "filters": [{"field": "fd_pead", "op": ">", "value": 0}],
+      "sort": [{"field": "fd_pead", "desc": false}]
+    }
+  },
+  {
+    "case": "vague_failure", "status": "reject",
+    "item": {
+      "hypothesis": "财报后漂移：fd_pead越大越优先。",
+      "invalidation": "表现不好就失效。",
+      "filters": [{"field": "fd_pead", "op": ">", "value": 0}],
+      "sort": [{"field": "fd_pead", "desc": true}]
+    }
+  },
+  {
+    "case": "unknown", "status": "unknown",
+    "item": {
+      "hypothesis": "近低点企稳后可能反转。",
+      "invalidation": "接下来表现较差。",
+      "filters": [{"field": "a_mingap_60", "op": "<", "value": 5}],
+      "sort": [{"field": "a_mingap_60", "desc": false}]
+    }
+  }
+]

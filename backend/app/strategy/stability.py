@@ -18,7 +18,7 @@ def population(include_templates=True):
     return [s for s in store.list_strategies() if s["status"] in ACTIVE]
 
 
-def calculate(start, end, strategies, secondary=None):
+def calculate(start, end, strategies, secondary=None, *, slippage_bps=spec.DEFAULT_SLIPPAGE_BPS):
     """跑一批起点；``secondary`` 是 2 年窗口的默认起点指标（长线胜率用）。"""
     days = panel.get_trade_days(start, end)
     configs = {s["id"]: horizon.params_for(s["horizon"], s["params"])
@@ -49,7 +49,8 @@ def calculate(start, end, strategies, secondary=None):
         for s in strategies:
             query = ScreenQuery.from_dict(s["query"])
             spec._reject_unsupported(query)
-            settings = spec.Spec(query, start, end, **configs[s["id"]], budget_mode=version)
+            settings = spec.Spec(query, start, end, **configs[s["id"]], budget_mode=version,
+                                 slippage_bps=slippage_bps)
             raw = features.select_picks(conn, query, settings.top_n)
             names = {p["symbol"]: p["ts_code"] for ps in raw.values() for p in ps}
             bars = data.load_bars(conn, names, days[0], days[-1])

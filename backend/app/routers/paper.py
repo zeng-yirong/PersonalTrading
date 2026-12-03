@@ -47,14 +47,14 @@ async def agent_overview():
 
 @router.get("/books/{slot}/policies")
 async def book_policies(slot: int):
-    if not 1 <= slot <= 5:
+    if slot not in agents.SLOTS:
         raise HTTPException(404, "组合不存在")
     return {"policies": await run_in_threadpool(agents.policies, slot)}
 
 
 @router.get("/books/{slot}/journal")
 async def book_journal(slot: int, limit: int = Query(20, ge=1, le=100)):
-    if not 1 <= slot <= 5:
+    if slot not in agents.SLOTS:
         raise HTTPException(404, "组合不存在")
     return {"journal": await run_in_threadpool(agents.journal, slot, limit)}
 
@@ -77,7 +77,7 @@ async def adapt_now(payload: AdaptModel) -> dict:
 
 @router.get("/books/{slot}/history")
 async def book_history(slot: int):
-    if not 0 <= slot <= 5:
+    if slot not in (0, *agents.SLOTS):
         raise HTTPException(404, "组合不存在")
     return await run_in_threadpool(books.history, slot)
 
@@ -86,6 +86,8 @@ async def book_history(slot: int):
 async def intent_pilot(day: date, slot: int = Query(1, ge=1, le=5)):
     """③→④ checkpoint of one book: what it decided and what actually executed."""
     from app.paper.intent import trace
+    if slot not in agents.SLOTS:
+        raise HTTPException(404, "组合不存在")
     return await run_in_threadpool(trace, day, slot)
 
 
@@ -93,6 +95,27 @@ async def intent_pilot(day: date, slot: int = Query(1, ge=1, le=5)):
 async def intent_trial_status():
     from app.paper.intent_trial import status
     return await run_in_threadpool(status)
+
+
+class SkillReleaseModel(BaseModel):
+    reason: str
+
+
+@router.get("/skill-evolution")
+async def portfolio_skill_evolution():
+    from app.paper import skill_evolution
+
+    return await run_in_threadpool(skill_evolution.status)
+
+
+@router.post("/skill-evolution/{proposal_id}/rollback")
+async def portfolio_skill_rollback(proposal_id: int, payload: SkillReleaseModel):
+    from app.paper import skill_evolution
+
+    try:
+        return await run_in_threadpool(skill_evolution.rollback, proposal_id, payload.reason)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/books/review")

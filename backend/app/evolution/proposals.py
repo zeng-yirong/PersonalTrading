@@ -23,7 +23,10 @@ def _slot_of(evidence: list[dict[str, Any]]) -> Optional[int]:
 
 def propose(day: Optional[date] = None) -> dict[str, int]:
     """Create candidate proposals from paper cards. Idempotent by fingerprint."""
+    from app.paper.reset_auto import SLOTS, summary
+
     created = skipped = 0
+    cutoff = (summary() or {}).get("last_day")
     cards = experience.list_experiences(source="paper", status="candidate", limit=100)
     with connection() as conn:
         for card in cards:
@@ -31,7 +34,10 @@ def propose(day: Optional[date] = None) -> dict[str, int]:
             if action.get("target") != "paper_param" or action.get("key") != "limit_pct":
                 continue
             detail = experience.details(int(card["id"])) or {}
-            evidence = detail.get("evidence") or []
+            evidence = [item for item in (detail.get("evidence") or [])
+                        if item.get("slot") in SLOTS and (not cutoff or (item.get("day") or "") > cutoff)]
+            if cutoff and len(evidence) < 3:
+                continue
             slot = _slot_of(evidence)
             if slot is None:
                 continue

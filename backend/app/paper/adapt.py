@@ -369,7 +369,7 @@ def tick_shadows(day: date, risk=None) -> list[str]:
         return ["缺少下一交易日，影子账未推进"]
     if risk is None:
         risk = books.risk_snapshot(day)
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         for shadow in agents.shadows(slot):
             try:
                 prev = _latest_trial(shadow["id"])
@@ -572,7 +572,7 @@ def cash_shortage_fix(slot: int, day: date) -> Optional[dict[str, Any]]:
 def daily(day: date, risk=None) -> list[str]:
     """Per-close duties: advance shadows, trip risk guards, fix execution, revert."""
     errors = tick_shadows(day, risk)
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         try:
             guard(slot, day)
             cash_shortage_fix(slot, day)
@@ -601,5 +601,5 @@ def run_all(day: Optional[date] = None, *, dry_run: bool = False) -> dict[str, A
             proposals.propose(day)
         except Exception:  # noqa: BLE001 - evolution is derived, never the critical path
             pass
-    results = [adapt_slot(slot, day, dry_run=dry_run) for slot in range(1, 6)]
+    results = [adapt_slot(slot, day, dry_run=dry_run) for slot in agents.SLOTS]
     return {"day": day.isoformat(), "dry_run": dry_run, "results": results}

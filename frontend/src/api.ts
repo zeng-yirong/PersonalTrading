@@ -331,7 +331,10 @@ export const api = {
     request<any>('/paper/adapt', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }),
   paperHistory: (slot: number) => request<PaperReport[]>(`/paper/books/${slot}/history`),
   paperIntent: (day:string, slot=1) => request<import('./paper').IntentTrace>(`/paper/intent-pilot/${encodeURIComponent(day)}?slot=${slot}`),
-  paperClose: () => request<{ day: string; errors: string[] }>('/paper/books/review', {method:'POST'}),
+  paperSkillEvolution: () => request<import('./paper').PaperSkillEvolution>('/paper/skill-evolution'),
+  paperSkillRollback: (id:number, reason:string) =>
+    request<import('./paper').PaperSkillEvolution>(`/paper/skill-evolution/${id}/rollback`, {method:'POST', body:JSON.stringify({reason})}),
+  paperClose: () => request<{ day: string; errors: string[]; warnings?: string[] }>('/paper/books/review', {method:'POST'}),
   paperTrade: (symbol: string, side: string, shares: number) =>
     request<{trade_date:string;price:number;fee:number}>('/paper/trade', {method:'POST', body:JSON.stringify({symbol,side,shares})}),
   paperPositions: () => request<{ count: number; positions: any[] }>('/paper/positions'),

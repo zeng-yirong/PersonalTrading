@@ -8,7 +8,7 @@ from app.backtest import budget
 from app.config import settings
 from app.data import store
 from app.db import connection, init_db
-from app.paper import books, service
+from app.paper import agents, books, service
 from app.screener.presets import PRESETS
 from app.strategy import store as strategies
 
@@ -46,22 +46,72 @@ def panel(tmp_path, monkeypatch):
     return close, days
 
 
+def test_cutover_archives_all_five_and_starts_three_fresh(panel, monkeypatch):
+    import json
+    from app.agents import memory
+    from app.paper import reset_auto, runtime
+    from app.strategy import stability
+
+    close, days = panel
+    latest_short = strategies.create("更新后的短线榜首", {"filters":[]}, horizon="short")
+    monkeypatch.setattr(stability, "latest", lambda through=None: {
+        latest_short["id"]: {"definition": stability.definition(latest_short), "median_return_pct": 40}
+    })
+    service.trade("600000", "buy", shares=100)
+    manual = service.summary()
+    with connection() as c:
+        c.execute("DELETE FROM paper_auto_archive")  # emulate upgrading an old installation
+        for slot in (0, 1, 2, 3, 4, 5):
+            c.execute("INSERT INTO paper_book_days(slot,day,title,lesson,report) VALUES(?,?,?,?,?)",
+                      (slot, str(days[0]), "旧账", "旧复盘", json.dumps({"positions": [], "fills": []})))
+        c.execute("INSERT INTO paper_intent_trial_days(day,frozen,report,created_at) VALUES(?,?,?,?)",
+                  (str(days[0]), "{}", "{}", str(days[0])))
+    memory.sync()
+    with connection() as c:
+        manual_ref = c.execute("SELECT id FROM paper_book_days WHERE slot=0").fetchone()[0]
+        row = c.execute("INSERT INTO memory_index(kind,ref_id,book_slot,body) VALUES('组合复盘',?,0,'历史手动记录')",
+                        (manual_ref,))
+        c.execute("INSERT INTO memory_fts(rowid,body) VALUES(?,'历史手动记录')", (row.lastrowid,))
+    init_db()
+    archived = reset_auto.summary()
+    assert archived["counts"]["paper_book_days"] == 5
+    assert len(reset_auto.archived_rows("paper_intent_trial_days")) == 1
+    assert {row["slot"] for row in reset_auto.archived_rows("paper_book_days")} == {1, 2, 3, 4, 5}
+    assert not memory.search("旧复盘")
+    with connection() as c:
+        assert c.execute("SELECT slot FROM paper_book_days").fetchall()[0]["slot"] == 0
+        assert c.execute("SELECT ref_id FROM memory_index WHERE book_slot=0").fetchone()[0] == manual_ref
+    assert service.summary() == manual
+    rows = books.dashboard()["books"]
+    assert [r["slot"] for r in rows] == [0, 1, 3, 5]
+    assert rows[1]["name"] == latest_short["name"]
+    assert all(not r["positions"] and r["cash"] == service.DEFAULT_CASH for r in rows[1:])
+    assert runtime.status()["waiting_first_close"]
+    assert books.review_all()["warnings"]
+    init_db()
+    assert reset_auto.summary() == archived
+    close(1)
+    monkeypatch.setattr(books, "candidates", lambda *args: [])
+    assert not books.review_all()["errors"]
+    assert all(len(books.history(slot)) == 1 for slot in agents.SLOTS)
+
+
 def test_books_daily_cycle(panel, monkeypatch):
     close, days = panel
     monkeypatch.setattr(books, 'candidates', lambda *args: [dict(symbol='600000', name='测试标的', close=10)])
     service.trade('600000','buy',shares=100)
     initial = books.dashboard()['books']
-    assert len(initial) == 6 and len({b['name'] for b in initial}) == 6
+    assert [b['slot'] for b in initial] == [0, 1, 3, 5]
     assert initial[0]['positions'][0]['shares'] == 100
     assert not books.review_all()['errors']
     assert not books.review_all()['errors']
     d1 = books.history(1)[0]
     assert not d1['fills'] and d1['orders'][0]['delta'] > 0
     assert d1['next_day'] == str(days[1])
-    assert d1['skill'] == 'portfolio-decision@v0.1'
+    assert d1['skill'] == d1['intent']['skill'] == 'portfolio-decision@v0.2'
     assert '归因' in d1['lesson'] and d1['attribution']['drivers']
     assert len(books.history(1)) == 1
-    assert len(memory.search('组合复盘')) == 5
+    assert len(memory.search('组合复盘')) == 3
     assert all(item['book_slot'] == 1 for item in memory.search('组合复盘', book_slot=1))
     close(1)
     assert not books.review_all()['errors']
@@ -74,7 +124,7 @@ def test_books_daily_cycle(panel, monkeypatch):
     assert not books.review_all()['errors'] and len(books.history(1)) == 2
     assert service.positions()[0]['shares'] == 100
     memory.rebuild()
-    assert len(memory.search('组合复盘', as_of=str(days[0]))) == 5
+    assert len(memory.search('组合复盘', as_of=str(days[0]))) == 3
 
 
 def test_missing_run_expires_orders(panel, monkeypatch):
@@ -97,11 +147,11 @@ def test_failed_strategy_is_retryable(panel, monkeypatch):
         return []
     monkeypatch.setattr(books, 'candidates', choose)
     assert len(books.review_all()['errors']) == 1
-    assert books.dashboard()['books'][3]['error'] and not books.history(3)
+    assert next(b for b in books.dashboard()['books'] if b['slot'] == 3)['error'] and not books.history(3)
     monkeypatch.setattr(books, 'candidates', lambda *args: [])
     assert not books.review_all()['errors']
-    assert all(len(books.history(i)) == 1 for i in range(1, 6))
-    assert not books.dashboard()['books'][3]['error']
+    assert all(len(books.history(i)) == 1 for i in agents.SLOTS)
+    assert not next(b for b in books.dashboard()['books'] if b['slot'] == 3)['error']
 
 
 def test_reset_clears_only_the_manual_book(panel, monkeypatch):
@@ -111,14 +161,14 @@ def test_reset_clears_only_the_manual_book(panel, monkeypatch):
     with connection() as conn:
         assert conn.execute('SELECT count(*) FROM paper_book_days WHERE slot=0').fetchone()[0] == 0
     assert not books.history(0)
-    assert len(memory.search('组合复盘')) == 5
+    assert len(memory.search('组合复盘')) == 3
 
     service.reset()
 
     # 手动账户与它的快照/记忆一起清空，1–5 号策略组合保留自己的成绩。
     assert books.history(0) == []
-    assert all(len(books.history(i)) == 1 for i in range(1, 6))
-    assert len(memory.search('组合复盘')) == 5
+    assert all(len(books.history(i)) == 1 for i in agents.SLOTS)
+    assert len(memory.search('组合复盘')) == 3
 
 
 def test_real_strategy_snapshot(panel):
@@ -134,7 +184,7 @@ def test_real_strategy_snapshot(panel):
     with store.session() as conn:
         conn.execute("CREATE TABLE screen_meta AS SELECT ?::DATE trade_date, now() built_at, '{}' sources_json", [day])
     assert books.review_all()['errors'] == []
-    assert all(books.history(i)[0]['skill'] for i in range(1, 6))
+    assert all(books.history(i)[0]['skill'] for i in agents.SLOTS)
 
 
 def test_shadow_intents_independent_idempotent_trace(panel, monkeypatch):
@@ -151,7 +201,7 @@ def test_shadow_intents_independent_idempotent_trace(panel, monkeypatch):
     assert not books.review_all()['errors']
     t=intent.trace(days[0]); assert t['replay_ok'] and t['rows'][0]['execution']=='待执行'
     assert t['rows'][0]['rank']==1 and t['rows'][0]['delta']>0
-    assert not books.review_all()['errors'] and calls==[str(days[0])]*5  # 每本账一次，四组共用
+    assert not books.review_all()['errors'] and calls==[str(days[0])]*3  # 每本账一次，四组共用
     close(1,volume=0); assert not books.review_all()['errors']
     assert intent.trace(days[0])['rows'][0]['fill']['status']=='缺行情或停牌'
     assert intent.trace(days[0])['rows'][0]['fill']['actual_pct']==0
@@ -202,21 +252,21 @@ def test_no_model_means_hold_not_rank_baseline(panel, monkeypatch):
 
 
 def test_every_book_runs_the_agent_chain(panel, monkeypatch):
-    """③④ are not a pilot: each of the five books stores verdicts and derives targets from them."""
+    """③④ are not a pilot: each active book stores verdicts and derives targets from them."""
     import json
     from app.paper import intent
     close, days = panel
     monkeypatch.setattr(books, 'candidates',
                         lambda *a: [dict(symbol='600000', name='测试', close=10, industry='银行')])
     assert not books.review_all()['errors']
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         with connection() as c:
             raw = c.execute('SELECT report FROM paper_book_days WHERE slot=? AND day=?',
                             (slot, str(days[0]))).fetchone()['report']
         report = json.loads(raw)
         meta = report['intent']
         assert report['intended'] is True
-        assert meta['assessed'] == meta['requested']  # 五本账都在同一天做了判断（无未评估）
+        assert meta['assessed'] == meta['requested']  # 三本账都在同一天做了判断（无未评估）
         assert report['orders'] == intent.allocate(report['decision_input'], report['intents'])
         assert intent.trace(days[0], slot)['replay_ok'] is True
         if meta['assessed']:  # 错峰调仓：只有当天到期的账才有候选可买
@@ -232,21 +282,21 @@ def test_one_model_failure_does_not_block_the_other_books(panel, monkeypatch):
                         lambda *a: [dict(symbol='600000', name='测试', close=10, industry='银行')])
 
     def assess(f):
-        if f['policy']['slot'] == 2:
+        if f['policy']['slot'] == 3:
             raise RuntimeError('模型超时')
         return {s: dict(action='观察', priority=1, reason='测试', invalid='条件', evidence=['close'])
                 for s in intent.universe(f)}
 
     monkeypatch.setattr(intent, 'assess', assess)
     result = books.review_all()
-    assert [line for line in result['errors'] if line.startswith('组合 2')]
+    assert [line for line in result['errors'] if line.startswith('组合 3')]
     assert not [line for line in result['errors'] if line.startswith('组合 1')]
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         with connection() as c:
             report = json.loads(c.execute(
                 'SELECT report FROM paper_book_days WHERE slot=? AND day=?',
                 (slot, str(days[0]))).fetchone()['report'])
-        if slot == 2:
+        if slot == 3:
             assert report['intent']['error'].startswith('RuntimeError')
             assert all(order['delta'] == 0 for order in report['orders'])
         else:
@@ -303,6 +353,127 @@ def test_intent_rejects_unsubstantiated_decisions(monkeypatch):
     monkeypatch.setattr(intent.ChatClient, 'complete', respond)
     votes = intent.assess(f)
     assert [votes[s]['action'] for s in 'ABC'] == ['买入','未评估','未评估']
+
+
+def test_paper_skill_evidence_is_cross_book_mature_and_gated(panel, monkeypatch):
+    import json
+    from app.paper import skill_evolution as ev
+
+    start = date(2026, 1, 1)
+    days = [start + timedelta(days=i) for i in range(38)]
+    monkeypatch.setattr(ev, '_quote', lambda s, d: {
+        'close': 20 - (d - start).days, 'adj_factor': 1.0,
+    })
+    with connection() as c:
+        for i, slot in enumerate((1, 3, 1, 0, 5)):
+            fill = dict(symbol=str(i), delta=-100, status='已成交', reason='Agent 建议退出')
+            report = dict(fills=[fill])
+            if slot == 5:
+                report['initial_seed'] = {'source': 'user_initial_seed'}
+            c.execute('INSERT INTO paper_book_days(slot,day,title,lesson,report) VALUES(?,?,\'\',\'\',?)',
+                      (slot, str(days[i]), json.dumps(report)))
+    assert ev.context(days[7], days)['verified_experience'] == []
+    context = ev.context(days[8], days)
+    assert context['verified_experience'][0]['sources'] == [1, 3]
+    assert context['verified_experience'][0]['sample_count'] == 3
+    assert context['verified_experience'][0]['observed_through'] == str(days[7])
+    proposal, = ev.status()['proposals']
+    assert proposal['status'] == 'testing'
+    ev.advance(days[9], days, days[10], {})
+    assert ev.status()['active'] == ev.baseline().label
+    assert ev.status()['releases'] == []
+    with connection() as c:
+        for i in range(ev.MIN_PAIRS):
+            c.execute("INSERT INTO paper_skill_trials VALUES(?,?,?,'{}',?)",
+                      (proposal['id'], str(days[8] + timedelta(days=i+1)),
+                       (1, 3, 5)[i % 3], json.dumps({'edge_bps': 3})))
+    ev.advance(days[36], days, days[37], {})
+    ev.advance(days[36], days, days[37], {})
+    published = ev.status()
+    assert published['proposals'][0]['status'] == 'active'
+    assert published['active'].endswith(proposal['version'])
+    event, = published['releases']
+    assert event['action'] == 'publish'
+    assert json.loads(event['detail'])['by'] == 'auto'
+    assert ev.context(days[37], days)['decision_skill']['label'] == published['active']
+    assert ev.rollback(proposal['id'], '撤销')['active'] == ev.baseline().label
+    ev.advance(days[36], days, days[37], {})
+    assert [r['action'] for r in ev.status()['releases']] == ['rollback', 'publish']
+
+
+def test_paper_skill_scores_real_simulated_fees(panel):
+    from app.paper import skill_evolution as ev
+
+    close, days = panel
+    close(1)
+    close(2)
+    f = dict(policy=books.bindings()[1], total=10000, cash=10000, positions=[], day=str(days[0]))
+    order = dict(delta=100, symbol='600000', name='测试标的')
+    assert ev._score(f, [], days[1], days[2]) == 10000
+    assert 9900 < ev._score(f, [order], days[1], days[2]) < 10000
+
+
+def test_paper_skill_trial_freezes_both_arms_and_waits_for_horizon(panel, monkeypatch):
+    import json
+    from app.paper import intent, skill_evolution as ev
+
+    _, days = panel
+    days = [days[0] + timedelta(days=i) for i in range(12)]
+    base = ev.baseline()
+    with connection() as c:
+        c.execute("INSERT INTO paper_skill_proposals(parent,version,day,body,evidence) VALUES(?,?,?,?,?)",
+                  (base.label, 'test-b', str(days[0]), base.text + '\n测试', '[]'))
+    f = dict(policy=books.bindings()[1], day=str(days[1]), cash=10000, total=10000, positions=[],
+             candidates=[dict(symbol='A', close=10)], limit_pct=90, sector_cap=90,
+             max_weight=30, due=True, count=3, risk={'allow_add': True}, min_amount=0, exits={},
+             decision_skill=ev._block(base), verified_experience=[{'id': 'same-for-both'}])
+    def before_open(deadline):
+        assert isinstance(deadline, str)
+        return True
+
+    monkeypatch.setattr(intent, '_before_open', before_open)
+    assess_calls = []
+
+    def assess(challenger, _):
+        assert challenger['decision_skill']['label'].endswith('test-b')
+        assert challenger['verified_experience'] == f['verified_experience']
+        assess_calls.append(challenger)
+        return {'A': dict(action='观察', priority=1)}, {'model': 'same', 'late': False}
+
+    monkeypatch.setattr(books, '_assess_book', assess)
+    checkpoint = {1: (f, {'A': dict(action='买入', priority=1)}, {'model': 'same', 'late': False})}
+    ev.advance(days[1], days, days[2], checkpoint)
+    ev.advance(days[1], days, days[2], checkpoint)
+    assert len(assess_calls) == 1
+    with connection() as c:
+        row, = c.execute('SELECT * FROM paper_skill_trials').fetchall()
+        record = json.loads(row['frozen'])
+        assert record['baseline'][0]['delta'] > 0 and record['challenger'][0]['delta'] == 0
+        assert c.execute('SELECT COUNT(*) FROM paper_book_days').fetchone()[0] == 0
+    monkeypatch.setattr(ev, '_score', lambda f, orders, execution, end: 10004 if not orders[0]['delta'] else 10000)
+    ev.advance(days[6], days, days[7], {})
+    assert ev.status()['proposals'][0]['gate']['pairs'] == 0
+    ev.advance(days[7], days, days[8], {})
+    assert ev.status()['proposals'][0]['gate']['mean_edge_bps'] == 4
+
+
+def test_paper_skill_is_used_by_agent_but_memory_is_not_stock_evidence(monkeypatch):
+    import json
+    from app.paper import intent, skill_evolution as ev
+
+    f = dict(day='2026-12-01', policy=dict(profile={}, spec={}), positions=[],
+             candidates=[dict(symbol='A', close=10)], decision_skill=ev._block(ev.baseline()),
+             verified_experience=[{'id': 'test', 'sample_count': 3}])
+    monkeypatch.setattr(intent.ChatClient, 'available', lambda self: (True, ''))
+
+    async def respond(self, prompt, content, **kwargs):
+        assert ev.baseline().label in prompt
+        assert json.loads(content)['historical_experience'] == f['verified_experience']
+        return {'items': [dict(symbol='A', action='买入', priority=1,
+                               reason='测试', invalid='测试', evidence=['historical_experience'])]}
+
+    monkeypatch.setattr(intent.ChatClient, 'complete_json', respond)
+    assert intent.assess(f)['A']['action'] == '未评估'
 
 
 def test_intent_accepts_nested_evidence_paths(monkeypatch):
@@ -445,7 +616,7 @@ def test_four_arm_trial_is_paired_independent_and_idempotent(panel, monkeypatch)
     monkeypatch.setattr(intent, 'assess', assess)
     assert not books.review_all()['errors']
     assert not books.review_all()['errors']
-    assert calls == [str(days[0])] * 5  # 五本账各评一次；四组对照复用第 1 本账的判定
+    assert calls == [str(days[0])] * 3  # 三本账各评一次；四组对照复用第 1 本账的判定
     close(1)
     assert not books.review_all()['errors']
     assert not books.history(1)[0]['positions']

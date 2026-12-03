@@ -53,7 +53,7 @@ def _best_active() -> list[dict]:
     return rows
 
 
-def _generate(sources: set[str], batch: str) -> list[dict]:
+def _generate(sources: set[str], batch: str, *, use_compose_skill: bool = True) -> list[dict]:
     items: list[dict] = []
     seen: set[str] = set()
 
@@ -94,7 +94,9 @@ def _generate(sources: set[str], batch: str) -> list[dict]:
         try:
             import generate as generate_cli
 
-            take(generator.from_ai(generate_cli._ai_composer(""), limit=2), 2)
+            take(generator.from_ai(
+                generate_cli._ai_composer("", use_skill=use_compose_skill), limit=2,
+            ), 2)
             print("  F AI 自构建：已请求模型")
         except SystemExit as exc:
             print(f"  F AI 自构建：跳过（{exc}）")
@@ -113,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n", type=int, default=WEEKLY_LIMIT, help="本周生成上限（≤8）")
     parser.add_argument("--no-rerun", action="store_true", help="跳过既有策略的全量重跑")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--compose-skill", "--with-compose-skill", dest="with_compose_skill",
+                        action=argparse.BooleanOptionalAction, default=True,
+                        help="F 默认使用 strategy-compose；用 --no-compose-skill 关闭")
     parser.add_argument(
         "--sources", default="factor_combo,neighbourhood,profile,ai",
         help="逗号分隔：factor_combo,neighbourhood,profile,ai",
@@ -148,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("── 2/6 多来源生成 ──")
         batch = f"weekly-{date.today():%Y-%m-%d}"
-        items = _generate(sources, batch=batch)[:cap]
+        items = _generate(sources, batch=batch, use_compose_skill=args.with_compose_skill)[:cap]
         for item in items:
             item.setdefault("_batch", batch)
         print(f"共生成 {len(items)} 条")
@@ -220,6 +225,16 @@ def main(argv: list[str] | None = None) -> int:
 
     after = _counts()
     print(f"结束：正式 {after['champion']} / 观察 {after['watch']} / 候选 {after['candidate']}")
+    from app.config import settings
+
+    if settings.compose_evolution_enabled:
+        try:
+            import evolve_strategy_compose
+
+            result = evolve_strategy_compose.run()
+            print(f"strategy-compose 进化：{result['state']} {result.get('reason') or ''}")
+        except Exception as exc:  # do not invalidate completed weekly work
+            print(f"strategy-compose 进化未运行：{type(exc).__name__}")
     return 0
 
 

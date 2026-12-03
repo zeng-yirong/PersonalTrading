@@ -1,12 +1,4 @@
-"""Statistical difference between the five autonomous agents.
-
-The point of pinning two agents to each of the short and mid horizons is sample
-speed: a 3-day book produces a paired daily observation from the first week, so
-1-vs-2 and 3-vs-4 can answer "do different policies actually diverge?" long
-before the long book has enough rebalances to say anything. Treat the numbers as
-descriptive until ``n`` is large; the bootstrap interval is there to keep that
-honest.
-"""
+"""Descriptive cross-horizon comparisons and per-agent shadow comparisons."""
 
 from __future__ import annotations
 
@@ -19,7 +11,7 @@ from app.agents.replay import _interval
 from app.db import connection
 from app.paper import agents
 
-DESIGN_PAIRS = ((1, 2), (3, 4))
+DESIGN_PAIRS = ()
 
 
 def _reports(slot: int) -> list[dict[str, Any]]:
@@ -131,7 +123,7 @@ def overview() -> dict[str, Any]:
     agents.ensure_policies()
     rows: list[dict[str, Any]] = []
     returns: dict[int, dict[str, float]] = {}
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         policy = agents.active_policy(slot)
         reports = _reports(slot)
         totals = _totals(reports)
@@ -177,6 +169,6 @@ def overview() -> dict[str, Any]:
                 if len(policy_totals) > 1 else 0.0
             ),
         })
-    pairs = [_pair(a, b, returns) for a in range(1, 6) for b in range(a + 1, 6)]
-    shadows = [item for slot in range(1, 6) for item in _shadow_pairs(slot, _totals(_reports(slot)))]
+    pairs = [_pair(a, b, returns) for i, a in enumerate(agents.SLOTS) for b in agents.SLOTS[i + 1:]]
+    shadows = [item for slot in agents.SLOTS for item in _shadow_pairs(slot, _totals(_reports(slot)))]
     return {"agents": rows, "pairs": pairs, "shadows": shadows}

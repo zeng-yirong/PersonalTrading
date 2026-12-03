@@ -14,3 +14,4 @@ logs/
 .DS_Store
 Thumbs.db
 backend/.pytest_cache/
+/.compose-experiments/

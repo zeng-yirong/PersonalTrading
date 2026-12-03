@@ -1,5 +1,6 @@
 // Account identity follows the permanent slot, never the active policy.
-export const tradingAgentName = (slot:number) => '交易 Agent ' + String(slot).padStart(2, '0')
+const agentNames: Record<number, string> = {1:'短线 Agent', 3:'中线 Agent', 5:'长线 Agent'}
+export const tradingAgentName = (slot:number) => agentNames[slot] ?? `交易 Agent ${slot}`
 
 export interface PaperReport {
   day?:string; next_day?:string; skill?:string; lesson?:string; note?:string;
@@ -40,6 +41,7 @@ export interface PaperShadow {
   active_vs_shadow_pct:number; daily_mean_pct:number|null;
 }
 export interface PaperHealth {
+  waiting_first_close?:boolean;
   day:string|null; closed:boolean; last_review:string|null; recorded:Record<string,string|null>;
   missing:number[]; errors:Record<string,string>; can_catchup:boolean;
   state:{running:boolean; last_attempt:string|null; last_ok:string|null; last_error:string|null};
@@ -62,4 +64,13 @@ export interface IntentTrace {
   rows?:{symbol:string;name:string;rank:number|null;target:number;current:number;delta:number;
     reason:string;intent:{action:string;priority:number;reason:string;invalid:string;evidence:string[]};
     evidence:Record<string,unknown>;execution:string;fill?:{actual_pct:number;fee:number;price:number|null}|null}[];
+}
+export interface PaperSkillEvolution {
+  active: string
+  proposals: {
+    id: number; version: string; parent: string; status: string; day: string
+    evidence: {report_id: number; slot: number; hold_return_pct: number}[]
+    gate: {pairs: number; changed: number; mean_edge_bps: number|null; worst_edge_bps: number|null}
+  }[]
+  releases: {id: number; proposal_id: number; at: string; action: string; detail: string}[]
 }

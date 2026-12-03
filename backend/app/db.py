@@ -16,12 +16,32 @@ from typing import Any, Iterable, Optional
 from app.config import settings
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS paper_auto_archive (
+    key TEXT PRIMARY KEY, archived_at TEXT NOT NULL, last_day TEXT, counts_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_auto_archive_rows (
+    id INTEGER PRIMARY KEY, key TEXT NOT NULL, table_name TEXT NOT NULL, payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_auto_archive_rows ON paper_auto_archive_rows(key, table_name);
 CREATE TABLE IF NOT EXISTS paper_intent_days (
     slot INTEGER NOT NULL, day TEXT NOT NULL, frozen TEXT NOT NULL,
     report TEXT, created_at TEXT NOT NULL, PRIMARY KEY(slot, day)
 );
 CREATE TABLE IF NOT EXISTS paper_intent_trial_days (
     day TEXT PRIMARY KEY, frozen TEXT NOT NULL, report TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS paper_skill_proposals (
+    id INTEGER PRIMARY KEY, parent TEXT NOT NULL, version TEXT NOT NULL UNIQUE,
+    day TEXT NOT NULL, body TEXT NOT NULL, evidence TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'testing', UNIQUE(parent)
+);
+CREATE TABLE IF NOT EXISTS paper_skill_trials (
+    proposal_id INTEGER NOT NULL, day TEXT NOT NULL, slot INTEGER NOT NULL,
+    frozen TEXT NOT NULL, result TEXT, PRIMARY KEY(proposal_id, day)
+);
+CREATE TABLE IF NOT EXISTS paper_skill_releases (
+    id INTEGER PRIMARY KEY, proposal_id INTEGER NOT NULL, action TEXT NOT NULL,
+    at TEXT NOT NULL, detail TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS watchlist (
     symbol TEXT PRIMARY KEY,
@@ -665,10 +685,14 @@ def remove_strategy_templates(conn: sqlite3.Connection) -> int:
 
 
 def init_db() -> None:
+    from app.paper.reset_auto import migrate
+
     with connection() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
         remove_strategy_templates(conn)
+        conn.commit()
+        migrate(conn)
 
 
 def _migrate(conn) -> None:
@@ -705,6 +729,7 @@ def _migrate(conn) -> None:
         ("watchlist", "added_adj", "REAL"),
         ("watchlist", "added_source", "TEXT"),
         ("pick_batches", "agent_json", "TEXT"),
+        ("skill_calls", "body_sha256", "TEXT"),
     )
     for table, column, kind in migrations:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}

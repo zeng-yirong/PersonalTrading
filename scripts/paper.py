@@ -112,6 +112,8 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("summary", help="账户概览")
+    archived = sub.add_parser("auto-archive", help="查看旧自动账户归档")
+    archived.add_argument("--table", help="导出指定表，如 paper_book_days")
     sub.add_parser("intent-trial", help="只读查看 Agent 01 四组对照的样本和指标")
 
     buy = sub.add_parser("buy", help="买入")
@@ -146,6 +148,15 @@ def main() -> int:
     try:
         if args.command == "summary":
             return cmd_summary(args)
+        if args.command == "auto-archive":
+            from app.paper import reset_auto
+
+            try:
+                data = reset_auto.archived_rows(args.table) if args.table else reset_auto.summary()
+            except ValueError as exc:
+                parser.error(str(exc))
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "intent-trial":
             from app.paper.intent_trial import status
             print(json.dumps(status(), ensure_ascii=False, indent=2))

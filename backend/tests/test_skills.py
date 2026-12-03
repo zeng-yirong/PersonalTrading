@@ -24,19 +24,21 @@ def test_manifest_stays_within_the_limits():
     assert len(roles) == len(set(roles))
 
 
-def test_all_five_core_modules_have_a_skill():
-    """goat 3.0 要求 5 个核心功能各一个 skill。"""
+def test_decision_roles_have_a_skill_but_screener_does_not():
     loaded = {(skill.id, role) for skill in active() for role in skill.roles}
     expected = {
         ("equity-desk", "trader"),
         ("equity-desk", "risk_manager"),
         ("theme-desk", "topic"),
-        ("screen-dsl", "screener"),
+        ("portfolio-decision", "portfolio"),
+        ("strategy-compose", "strategy_compose"),
         ("strategy-review", "backtest"),
         ("strategy-review", "factor"),
         ("review-desk", "review"),
     }
     assert expected <= loaded
+    assert for_role("screener") is None
+    assert prompt_suffix("screener") == ""
 
 
 def test_skill_files_all_exist_and_are_not_empty():

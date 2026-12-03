@@ -929,6 +929,153 @@ def test_ai_provenance_marks_an_unnamed_model(app_db):
     assert items and items[0]["provenance"]["model"] == "unspecified"
 
 
+def test_ai_discards_invalid_candidates_and_rules_already_in_library(empty_db):
+    from app.strategy import generator
+
+    one = {"field": "pe_ttm", "op": "<=", "value": 20}
+    two = {"field": "roe", "op": ">=", "value": 12}
+    store.create("已有", {"filters": [one, two]})
+    context = generator.ai_context()
+    stats = {}
+    base = dict(hypothesis="盈利质量与估值", invalidation="一年中位超额不为正", horizon="mid")
+    items = generator.from_ai(lambda _: [
+        dict(base, name="仅改名和条件次序", filters=[two, {**one, "value": 20.0}],
+             sort=[{"field": "total_mv", "desc": True}]),
+        dict(base, name="单位塞在数值中", filters=[{**one, "value": "20倍"}]),
+        dict(base, name="新候选", filters=[two]),
+        dict(base, name="同批改名", filters=[two]),
+    ], limit=4, context=context, diagnostics=stats)
+    assert [item["name"] for item in items] == ["新候选"]
+    assert stats["invalid"] == 1 and stats["valid"] == 3 and stats["duplicates"] == 2
+    assert "skill_version" not in context and "limit" not in context
+
+
+def test_compose_json_protocol_skill_version_and_audit(empty_db, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import generate
+
+    from app.agents import llm
+    from app.db import connection
+    from app.skills import usage
+    from app.strategy import generator
+
+    calls = []
+    candidate = dict(name="新候选", hypothesis="盈利持续", invalidation="一年中位超额不为正",
+                     horizon="mid", filters=[{"field": "roe", "op": ">=", "value": 12}])
+
+    class Client:
+        def __init__(self, model):
+            self.model = model
+
+        def available(self):
+            return True, ""
+
+        async def complete_json(self, system, user, **kwargs):
+            calls.append((system, user, kwargs))
+            return {"strategies": [candidate]}
+
+    monkeypatch.setattr(llm, "ChatClient", Client)
+    context = generator.ai_context()
+    plain = generator.from_ai(generate._ai_composer("same-model", use_skill=False, audit=False), 1, context)
+    skilled = generator.from_ai(generate._ai_composer("same-model"), 1, context)
+    assert '"strategies":[' in calls[0][0]
+    assert calls[0][1:] == calls[1][1:]
+    assert "正值表示当前价低于20分位；负值表示高于20分位" in calls[0][1]
+    assert "不是盈利相对一致预期的惊喜" in calls[0][1]
+    assert "strategy-compose@v0.1" not in calls[0][0] and "strategy-compose@v0.1" in calls[1][0]
+    assert plain[0]["provenance"]["skill_version"] is None
+    assert skilled[0]["provenance"]["skill_version"] == "strategy-compose@v0.1"
+    assert plain[0]["id"] == skilled[0]["id"]
+    assert [row["skill_id"] for row in usage()] == ["strategy-compose"]
+    with connection() as conn:
+        assert conn.execute("SELECT count(*) FROM ai_generations").fetchone()[0] == 1
+    assert store.list_strategies() == []
+
+
+def test_ai_generation_paths_enable_compose_by_default(empty_db, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import generate
+    import weekly_cycle
+
+    calls = []
+
+    def compose(model, *, use_skill):
+        calls.append(use_skill)
+        return lambda _: []
+
+    monkeypatch.setattr(generate, "_ai_composer", compose)
+    monkeypatch.setattr(weekly_cycle, "_best_active", lambda: [])
+
+    assert generate.main(["--source", "ai"]) == 0
+    assert generate.main(["--source", "ai", "--no-compose-skill"]) == 0
+    assert weekly_cycle._generate({"ai"}, batch="test") == []
+    assert weekly_cycle._generate({"ai"}, batch="test", use_compose_skill=False) == []
+    assert calls == [True, False, True, False]
+
+
+def test_compose_comparison_keeps_experimental_candidates_out_of_library(empty_db, monkeypatch):
+    from datetime import date
+    from pathlib import Path
+
+    from app.db import connection
+    from app.skills import usage
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import compare_strategy_compose as experiment
+
+    captured = []
+    simulated = []
+
+    def fake_composer(model, *, use_skill=True, audit=True):
+        assert not audit
+
+        def compose(payload):
+            captured.append((use_skill, payload["fields"], payload["limit"]))
+            payload["model"] = model
+            payload["skill_version"] = "strategy-compose@v0.1" if use_skill else None
+            return [dict(name="同一筛选条件", hypothesis="盈利持续", invalidation="超额中位数不为正",
+                         horizon="mid" if use_skill else "long",
+                         filters=[{"field": "roe", "op": ">=", "value": 12}])]
+
+        return compose
+
+    def fake_calculate(start, end, strategies, *, slippage_bps):
+        simulated.append((start, end, slippage_bps, {item["horizon"] for item in strategies}))
+        return {"strategies": [
+            {"id": item["id"], "median": 12, "median_excess": 15 - slippage_bps,
+             "low": -2, "spread": 18, "phases": [
+                 {"max_drawdown_pct": -10, "trades": 15, "exposure_pct": 30}
+                 if item["horizon"] == "mid" else
+                 {"max_drawdown_pct": 0, "trades": 0, "exposure_pct": 0}
+             ]}
+            for item in strategies
+        ]}
+
+    monkeypatch.setattr(experiment, "_ai_composer", fake_composer)
+    monkeypatch.setattr(experiment.stability, "calculate", fake_calculate)
+    start, end = date(2025, 12, 1), date(2026, 12, 1)
+    report = experiment.compare(start, end, "offline-model", 2, 1, 15.0)
+
+    assert captured[0][1:] == captured[1][1:]
+    assert [call[0] for call in captured] == [False, True]
+    assert simulated == [(start, end, 5.0, {"long", "mid"}), (start, end, 15.0, {"long", "mid"})]
+    assert report["summary"]["with_skill"]["median_slippage_excess_delta_pp"] == -10.0
+    assert report["summary"]["without_skill"]["coverage_excluded"] == 1
+    assert report["summary"]["without_skill"]["median_of_candidate_excess_medians_pct"] is None
+    item = report["pairs"][0]["with_skill"]["candidates"][0]
+    assert item["invalidation_review"] is None and item["backtest"]["5.0"]["worst_return_pct"] == -2
+    empty = report["pairs"][0]["without_skill"]["candidates"][0]["backtest"]["5.0"]
+    assert empty["traded_start_share"] == 0 and empty["coverage_flags"] == ["no_fills", "low_exposure"]
+    assert item["backtest"]["5.0"]["median_exposure_pct"] == 30
+    assert usage() == [] and store.list_strategies() == []
+    with connection() as conn:
+        assert conn.execute("SELECT count(*) FROM ai_generations").fetchone()[0] == 0
+
+
 def test_ai_usage_failure_is_logged_not_swallowed(app_db, monkeypatch, caplog):
     from app.strategy import generator
 
@@ -939,6 +1086,74 @@ def test_ai_usage_failure_is_logged_not_swallowed(app_db, monkeypatch, caplog):
     with caplog.at_level("ERROR"):
         assert generator.log_ai_usage("deepseek-flash", 10, 5, 2, "gen-x") is False
     assert "token 记账失败" in caplog.text
+
+
+def test_compose_challenger_closed_loop_keeps_default_and_counts_families(empty_db, monkeypatch):
+    from datetime import date
+    from pathlib import Path
+
+    from app.agents import llm
+    from app.skills import for_role, usage
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import compare_strategy_compose as experiment
+    from review_strategy_compose import export_review, score_review
+
+    calls = []
+    journal = []
+
+    def entry(field, value, hypothesis):
+        return dict(name=f"候选{value}", hypothesis=hypothesis, invalidation="多起点超额中位数不为正",
+                    horizon="mid", filters=[{"field": field, "op": ">=", "value": value}])
+
+    class FakeClient:
+        def __init__(self, model):
+            self.model = model
+
+        def available(self):
+            return True, ""
+
+        async def complete_json(self, system, user, **kwargs):
+            calls.append((system, user, kwargs))
+            if "strategy-compose@v0.2" in system:
+                return {"strategies": [
+                    entry("roe", 11, "假设族：盈利；盈利质量"),
+                    entry("ret20", 3, "假设族：趋势；趋势延续"),
+                ]}
+            return {"strategies": [
+                entry("roe", 10, "盈利质量"), entry("roe", 12, "盈利质量"), {"name": "无效"},
+            ]}
+
+    def fake_backtest(start, end, strategies, *, slippage_bps):
+        return {"window": {"digest": "test"}, "strategies": [
+            {"id": item["id"], "median": 6, "median_excess": 8, "low": -3, "spread": 10,
+             "phases": [{"trades": 4, "exposure_pct": 30, "max_drawdown_pct": -5}]}
+            for item in strategies
+        ]}
+
+    monkeypatch.setattr(llm, "ChatClient", FakeClient)
+    monkeypatch.setattr(experiment.stability, "calculate", fake_backtest)
+    report = experiment.compare(date(2024, 1, 1), date(2025, 1, 1), "offline", 3, 1, 15.0,
+                                versions=("v0.1", "v0.2"), capture=journal.append)
+    assert calls[0][1:] == calls[1][1:]
+    assert "## 本批候选的假设族" not in calls[0][0] and "## 本批候选的假设族" in calls[1][0]
+    assert [event["event"] for event in journal] == ["frozen_context", "generation", "generation"]
+    assert journal[1]["decisions"][-1]["reason"] == "missing_name_hypothesis_or_invalidation"
+    assert journal[2]["counts"]["returned"] == 2 and journal[2]["counts"]["requested"] == 3
+    assert report["promotion_status"] == "not_eligible_from_this_trial"
+
+    labels, key = export_review(report)
+    assert all("假设族：" not in label["hypothesis"] and "backtest" not in label and "arm" not in label
+               for label in labels)
+    for label in labels:
+        label.update(family=label["hypothesis"], semantics_ok=True, invalidation_testable=True, note="离线测试")
+    result = score_review(report, key, labels)
+    assert result["summary"]["baseline"]["usable_families_per_10_slots"] == 10 / 3
+    assert result["summary"]["challenger"]["usable_families_per_10_slots"] == 20 / 3
+    with pytest.raises(ValueError, match="不完整"):
+        score_review(report, key, labels[:-1])
+    assert for_role("strategy_compose").version == "v0.1"
+    assert usage() == [] and store.list_strategies() == []
 
 
 def test_ai_usage_writes_a_row(app_db):

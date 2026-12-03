@@ -1,4 +1,4 @@
-"""The five-agent layer: slot charters, policy versions, adaptation gates, stats."""
+"""The three-agent layer: slot charters, policy versions, adaptation gates, stats."""
 
 from __future__ import annotations
 
@@ -37,12 +37,12 @@ def _report(slot: int, day: date, total: float, fills: list[dict] | None = None)
         )
 
 
-def test_slots_are_two_short_two_mid_one_long(panel):
+def test_slots_are_one_per_horizon(panel):
     active = agents.ensure_policies(panel[0])
-    assert [active[slot]["horizon"] for slot in range(1, 6)] == [
-        "short", "short", "mid", "mid", "long",
+    assert [active[slot]["horizon"] for slot in agents.SLOTS] == [
+        "short", "mid", "long",
     ]
-    assert len({active[slot]["strategy_id"] for slot in active}) == 5
+    assert len({active[slot]["strategy_id"] for slot in active}) == 3
     assert all(active[slot]["version"] == 1 for slot in active)
 
 
@@ -136,9 +136,9 @@ def test_liquidity_floor_skips_thin_names(panel, monkeypatch):
 
 def test_profiles_are_distinct_and_feed_the_seed(panel):
     profiles = agents.ensure_profiles()
-    assert len({item["style"] for item in profiles.values()}) == 5
-    assert {item["rebalance_offset"] for item in profiles.values()} >= {0, 1, 2}
-    assert {item["max_weight_pct"] for item in profiles.values()} >= {12.0, 15.0, 30.0}
+    assert len({item["style"] for item in profiles.values()}) == 3
+    assert set(profiles) == {1, 3, 5}
+    assert {item["max_weight_pct"] for item in profiles.values()} >= {12.0, 20.0, 30.0}
     assert profiles[1]["stop_loss_pct"] == 8.0
     assert profiles[1]["max_holding_days"] == 6
     assert profiles[1]["sector_cap_pct"] == 40.0
@@ -153,7 +153,7 @@ def test_first_rebalance_is_staggered(panel, monkeypatch):
     agents.ensure_policies(panel[0])
     monkeypatch.setattr(books, "candidates", lambda *args: [])
     slot1 = agents.active_policy(1)   # offset 0 → 建账当天就是调仓日
-    slot2 = agents.active_policy(2)   # offset 1 → 顺延到第 3 个交易日（3 日周期）
+    slot2 = {**slot1, "profile": {**slot1["profile"], "rebalance_offset": 1}}
     assert books.simulate(None, slot1, panel[0], panel)["note"] != "非调仓日，维持现仓"
     assert books.simulate(None, slot2, panel[0], panel)["note"] == "非调仓日，维持现仓"
     assert books.simulate(None, slot2, panel[2], panel)["note"] != "非调仓日，维持现仓"
@@ -194,21 +194,21 @@ def test_promote_creates_version_and_keeps_shadow(panel):
 
 def test_permanent_twin_frozen_for_every_slot(panel):
     agents.ensure_policies(panel[0])
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         twin = agents.twin(slot)
         assert twin and twin["kind"] == "static_twin"
         assert "静态对照" in twin["name"]
         assert twin["spec"] == agents.active_policy(slot)["spec"]
-    old = agents.active_policy(2)
-    twin_spec = agents.twin(2)["spec"]
+    old = agents.active_policy(3)
+    twin_spec = agents.twin(3)["spec"]
     agents.promote(
-        2, spec={**old["spec"], "limit_pct": 80.0}, name=old["name"],
+        3, spec={**old["spec"], "limit_pct": 80.0}, name=old["name"],
         strategy_id=old["strategy_id"], parent_id=old["id"], rationale="test",
         evidence={}, day=panel[2].isoformat(),
     )
-    assert agents.twin(2)["spec"] == twin_spec
-    assert twin_spec["limit_pct"] < 95.0   # slot 2 的章程本来就留 20% 现金
-    kinds = sorted(item["kind"] for item in agents.shadows(2))
+    assert agents.twin(3)["spec"] == twin_spec
+    assert twin_spec["limit_pct"] < 95.0   # 中线已有独立仓位上限
+    kinds = sorted(item["kind"] for item in agents.shadows(3))
     assert kinds == ["policy", "static_twin"]
 
 
@@ -329,7 +329,7 @@ def test_shadow_advances_once_per_close(panel, monkeypatch):
             "SELECT COUNT(*) FROM paper_trials WHERE policy_id = ?",
             (agents.replaced_shadows(1)[0]["id"],),
         ).fetchone()[0]
-    assert total == 6                 # 5 个永久对照 + 1 个被替换版本
+    assert total == 4                 # 3 个永久对照 + 1 个被替换版本
     assert twin_rows == 1 and replaced_rows == 1
 
 
@@ -375,7 +375,7 @@ def test_health_tracks_missing_slots(panel):
           "volume": 10000, "amount": 1e8}],
         "test",
     )
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         _report(slot, panel[0], 1_000_000.0)
     status = runtime.status()
     assert status["day"] == panel[0].isoformat()
@@ -394,7 +394,7 @@ def test_catch_up_runs_the_close_for_a_missing_slot(panel, monkeypatch):
           "volume": 10000, "amount": 1e8}],
         "test",
     )
-    for slot in (1, 2, 4, 5):
+    for slot in (1, 5):
         _report(slot, panel[0], 1_000_000.0)
     calls: list[int] = []
     monkeypatch.setattr(
@@ -408,12 +408,12 @@ def test_catch_up_runs_the_close_for_a_missing_slot(panel, monkeypatch):
 def test_compare_reports_paired_difference(panel):
     for index, day in enumerate(panel[:10]):
         _report(1, day, 1_000_000.0 * (1 + 0.001 * index))
-        _report(2, day, 1_000_000.0)
+        _report(3, day, 1_000_000.0)
     overview = compare.overview()
-    pair = next(item for item in overview["pairs"] if {item["a"], item["b"]} == {1, 2})
+    pair = next(item for item in overview["pairs"] if {item["a"], item["b"]} == {1, 3})
     assert pair["n"] == 9          # 10 天 → 9 个日收益
     assert pair["mean_diff_pct"] > 0
-    assert pair["designed"] is True
+    assert pair["designed"] is False
 
 
 def test_nonselection_veto_and_frozen_zero_cap(panel, monkeypatch):

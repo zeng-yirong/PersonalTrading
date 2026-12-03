@@ -2,13 +2,15 @@
 import {computed, onMounted, ref, watch} from 'vue'
 import {tradingAgentName} from '../paper'
 import {api} from '../api'
-import type {EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperReport} from '../paper'
+import type {EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperReport, PaperSkillEvolution} from '../paper'
 import type {StockContextPayload} from '../types'
 import PaperDayReview from './PaperDayReview.vue'
 import PaperReturns from './PaperReturns.vue'
 import ManualPaperDetails from './ManualPaperDetails.vue'
 const emit=defineEmits<{(e:'select',symbol:string):void;(e:'context',p:StockContextPayload):void}>()
 const books=ref<PaperBook[]>([]), journal=ref<PaperJournalEntry[]>([]), health=ref<PaperHealth|null>(null), proposals=ref<EvolutionProposal[]>([])
+const skillEvolution=ref<PaperSkillEvolution|null>(null), skillError=ref('')
+const skillStatus:Record<string,string>={testing:'前瞻对照中',ready:'待复核并自动发布',active:'已生效',rejected:'未通过',stale:'基线已变更',rolled_back:'已回滚'}
 const slot=ref(0), tab=ref('持仓与计划'), busy=ref(false), error=ref(''), message=ref('')
 const archives=ref<Record<number,PaperReport[]>>({}), archiveErrors=ref<Record<number,string>>({})
 const history=computed(()=>archives.value[slot.value]||[]), historyError=computed(()=>archiveErrors.value[slot.value])
@@ -32,13 +34,19 @@ async function refresh(){
  books.value=(await api.paperBooks()).books
  await Promise.all([
    ...autoBooks.value.map(async b=>{try{archives.value[b.slot]=await api.paperHistory(b.slot);delete archiveErrors.value[b.slot]}catch(e){archiveErrors.value[b.slot]=String(e)}}),
-   loadJournal(), api.paperHealth().then(r=>health.value=r),api.evolutionProposals().then(r=>proposals.value=r.proposals)
+   loadJournal(), api.paperHealth().then(r=>health.value=r),api.evolutionProposals().then(r=>proposals.value=r.proposals),
+   api.paperSkillEvolution().then(r=>{skillEvolution.value=r;skillError.value=''}).catch(e=>{skillEvolution.value=null;skillError.value=String(e)})
  ])
 }
 async function refreshAccount(){await Promise.all([refresh(),manual.value?.load()])}
 async function perform(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await fn()}catch(e){error.value=String(e)}finally{busy.value=false}}
+async function rollbackSkill(id:number){
+ const reason=window.prompt('确认回滚自动仓决策 Skill？请输入原因。')
+ if(!reason?.trim())return
+ await perform(async()=>{skillEvolution.value=await api.paperSkillRollback(id,reason.trim());message.value='已回滚，后续收盘决策使用基线版本。'})
+}
 async function catchUp(){await perform(async()=>{const r=await api.paperCatchup();message.value=r.ok?(r.skipped?`无需补跑：${r.reason||''}`:'补跑完成'):`补跑未完成：${r.reason||''}`;await Promise.all([refresh(),manual.value?.load()])})}
-async function closeDay(){await perform(async()=>{const r=await api.paperClose();if(r.errors.length)error.value=r.errors.join('；');else message.value=`${r.day} 复盘已完成`;await Promise.all([refresh(),manual.value?.load()])})}
+async function closeDay(){await perform(async()=>{const r=await api.paperClose();if(r.errors.length)error.value=r.errors.join('；');else message.value=r.warnings?.length?r.warnings.join('；'):`${r.day} 复盘已完成`;await Promise.all([refresh(),manual.value?.load()])})}
 async function trade(){const code=symbol.value.trim();if(!/^\d{6}$/.test(code)||!Number.isInteger(shares.value)||shares.value<=0){error.value='请输入六位证券代码和正整数股数';return}if(!window.confirm(`确认模拟${side.value==='buy'?'买入':'卖出'} ${code} ${shares.value} 股？按本地面板最新收盘价成交。`))return;await perform(async()=>{const r=await api.paperTrade(code,side.value,shares.value);message.value=`${r.trade_date} 已成交，价格 ${r.price}，费用 ${r.fee} 元`;await Promise.all([refresh(),manual.value?.load()])})}
 watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>perform(refresh))
 </script>
@@ -55,12 +63,14 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
   <span :class="{ok: health.closed && !health.missing.length, warn: health.closed && health.missing.length}">
     数据日 {{health.day||'—'}} · 复盘至 {{health.last_review||'—'}}
     <template v-if="!health.closed">（未收盘，收盘后再补）</template>
-    <template v-else-if="health.missing.length"> · 缺 {{health.missing.join('、')}} 号组合</template>
+    <template v-else-if="health.waiting_first_close"> · 旧账已归档，等待下一条收盘记录</template>
+    <template v-else-if="health.missing.length"> · 待复盘：{{health.missing.map(tradingAgentName).join('、')}}</template>
     <template v-else> · 当日已记账</template>
   </span>
   <span v-if="health.state.last_error" class="err">上次失败：{{health.state.last_error}}</span>
   <button class="btn ghost" :disabled="busy || !health.can_catchup" @click="catchUp">补跑</button>
 </div>
+<PaperReturns :books="autoBooks" :archives="archives" :errors="archiveErrors"/>
 <div class="screen-table-wrap">
 <table class="screen-table">
 <thead>
@@ -73,7 +83,21 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
 </tbody>
 </table>
 </div>
-<PaperReturns :books="autoBooks" :archives="archives" :errors="archiveErrors"/>
+<details class="compare">
+<summary>决策 Skill · {{skillEvolution?.active || '进化与版本记录'}}</summary>
+<p v-if="skillError" class="sub-meta">无法读取 Skill 状态：{{skillError}}</p>
+<template v-else-if="skillEvolution">
+<p class="sub-meta">三个自动仓共用已验证经验。候选版本只跑对照，不参与正式下单；达标后自动发布，下次收盘决策生效，可人工回滚。</p>
+<p v-if="!skillEvolution.proposals.length" class="sub-meta">尚无达到重复验证门槛的经验，继续使用当前版本。</p>
+<article v-for="p in skillEvolution.proposals" :key="p.id">
+  <h4>{{p.version}} · {{skillStatus[p.status]||p.status}}</h4>
+  <p>基线 {{p.parent}} · {{p.day}} 提案 · 经验样本 {{p.evidence.length}} 条</p>
+  <p>有效对照 {{p.gate.pairs}} 组 · 有效差异 {{p.gate.changed}} 组 · 平均差 {{num(p.gate.mean_edge_bps)}} 基点</p>
+  <button v-if="p.status==='active'" class="btn ghost" :disabled="busy" @click="rollbackSkill(p.id)">回滚 Skill</button>
+</article>
+<small v-for="r in skillEvolution.releases" :key="r.id">{{r.at}} · {{r.action==='publish'?'发布':'回滚'}}提案 #{{r.proposal_id}}</small>
+</template>
+</details>
 <details v-if="proposals.length" class="compare">
 <summary>进化提案 · paper 经验 → 模块改动（自动验证，可回滚）</summary>
 <div class="screen-table-wrap">

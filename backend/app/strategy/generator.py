@@ -20,10 +20,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 from datetime import date
+from math import isfinite
 from typing import Any, Callable, Optional
 
 from app.db import connection, now_iso
+from app.backtest.spec import BacktestError, _reject_unsupported
+from app.screener.fields import BY_NAME, NUMERIC_KINDS
 from app.screener import query as screen_query
 from app.strategy import horizon as horizon_mod
 from app.strategy import store
@@ -347,83 +351,195 @@ def profile_query(
 # F：AI 自构建（注入 composer，便于测试；生产用 ChatClient）
 # ---------------------------------------------------------------------------
 
-AI_FIELDS = (
-    "pe_ttm, pb, dv_ttm, total_mv, roe, gross_margin, net_margin, debt_ratio, "
-    "revenue_yoy, profit_yoy, ret5, ret20, ret60, turnover_rate, volume_ratio, amount, "
-    "amount, a_vstd_20, a_vstd_5, a_qtl20_60, a_corr_20, a_corr_5, a_mingap_60, "
-    "a_kbar_kup, fd_pead, mf_net_20d, limit_up_5d"
-)
+AI_FIELD_NAMES = (
+    "pe_ttm pb dv_ttm total_mv roe gross_margin net_margin debt_ratio "
+    "revenue_yoy profit_yoy ret5 ret20 ret60 turnover_rate volume_ratio amount "
+    "a_vstd_20 a_vstd_5 a_qtl20_60 a_corr_20 a_corr_5 a_mingap_60 "
+    "a_kbar_kup fd_pead mf_net_20d limit_up_5d"
+).split()
+AI_PROMPT_ID = "strategy-compose-prompt@v0.3"
+AI_ROLE = "strategy_compose"
+AI_FIELD_INTERPRETATION = {
+    "a_qtl20_60": "公式：(近60个交易日复权收盘价20分位 / 当前复权收盘价 - 1) × 100。"
+                  "正值表示当前价低于20分位；负值表示高于20分位。它不是0到100的价格百分位。",
+    "a_mingap_60": "公式：(当前复权收盘价 / 近60个交易日最低复权盘中价 - 1) × 100。"
+                   "越接近0越贴近区间低点；数值越大离低点越远。",
+    "fd_pead": "衡量公告之后的已实现超额（百分点），正值表示跑赢基准。"
+               "不是盈利相对一致预期的惊喜，也不是未来收益。",
+    "a_kbar_kup": "公式：(当日最高价 / 当日开盘价 - 1) × 100，非负；"
+                  "分子不扣除收盘价，因此不等同于按K线实体上沿定义的上影线。",
+}
+
+
+def _rule_key(query: screen_query.ScreenQuery) -> tuple:
+    """Ignore the title and the order of AND conditions, but preserve sort priority."""
+    query.where()
+    def condition(f):
+        values = f.value if isinstance(f.value, list) else [f.value]
+        if BY_NAME[f.field].kind in NUMERIC_KINDS:
+            values = [float(v) for v in values]
+        if f.op == "in":
+            values = sorted(set(values))
+        return json.dumps([f.field, f.op, values], ensure_ascii=False, sort_keys=True)
+
+    conditions = tuple(sorted({condition(f) for f in query.filters}))
+    universe_only = screen_query.ScreenQuery(
+        asset_type=query.asset_type, boards=sorted(set(query.boards)),
+        industries=sorted(set(query.industries)), exclude_st=query.exclude_st,
+    )
+    universe_sql, universe_values = universe_only.where()
+    return (universe_sql, tuple(universe_values), conditions,
+            query.order_by().replace('"total_mv"', 'total_mv'))
+
+
+def ai_context() -> dict[str, Any]:
+    """Capture one context for both sides of a paired generation experiment."""
+    library = store.list_strategies()
+    active = [s for s in library if s["status"] in {"champion", "watch", "candidate"}]
+    keys = set()
+    for item in library:
+        try:
+            keys.add(_rule_key(screen_query.ScreenQuery.from_dict(item["query"])))
+        except (screen_query.QueryError, TypeError, ValueError):
+            continue
+    try:
+        # Read only; the memory UI helper can create/migrate tables.
+        with connection() as conn:
+            recent = [str(r["summary"]) for r in conn.execute(
+                "SELECT substr(title || '：' || coalesce(decision, ''), 1, 120) AS summary "
+                "FROM memory_index ORDER BY as_of DESC, id DESC LIMIT 4"
+            )]
+    except sqlite3.Error:
+        recent = []
+    return {
+        "fields": [
+            {"field": name, "label": BY_NAME[name].label,
+             "unit": BY_NAME[name].unit or "无量纲",
+             "definition": BY_NAME[name].description,
+             **({"interpretation": AI_FIELD_INTERPRETATION[name]}
+                if name in AI_FIELD_INTERPRETATION else {})}
+            for name in AI_FIELD_NAMES if name in BY_NAME
+        ],
+        "champions": [s["name"] for s in active if s["status"] == "champion"],
+        "watch": [s["name"] for s in active if s["status"] == "watch"],
+        "examples": [
+            {"name": s["name"], "horizon": s["horizon"],
+             "filters": s["query"].get("filters", []), "sort": s["query"].get("sort", [])}
+            for s in active[:12]
+        ],
+        "factors": list(FACTOR_CUTS),
+        "memory": recent,
+        "rule_keys": keys,
+    }
 
 
 def from_ai(
     composer: Callable[[dict[str, Any]], list[dict[str, Any]]],
     limit: int = 5,
     context: Optional[dict[str, Any]] = None,
+    *,
+    diagnostics: Optional[dict[str, Any]] = None,
+    trace: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """``composer`` 返回原始候选（可能不合法），这里负责校验与拒收。"""
-    payload = context or {}
-    payload.setdefault("fields", AI_FIELDS)
-    payload.setdefault("champions", [item["name"] for item in store.list_strategies("champion")])
-    payload.setdefault("watch", [item["name"] for item in store.list_strategies("watch")])
-    payload.setdefault("factors", list(FACTOR_CUTS))
-    # 记忆：最近的经验/复盘结论（只给几行，别把 prompt 撑爆）
-    try:
-        from app.agents import memory
-
-        payload.setdefault("memory", [item.get("body", "")[:120] for item in memory.recent(4)])
-    except Exception:  # noqa: BLE001 - 记忆不可用不影响生成
-        payload.setdefault("memory", [])
-    # 技能：把策略评审口径的头几行塞进 system，约束模型别写"赌一把"的假设
-    try:
-        skill = Path(__file__).resolve().parents[1] / "skills" / "strategy-review.md"
-        payload.setdefault("skill", skill.read_text(encoding="utf-8")[:700])
-    except Exception:  # noqa: BLE001
-        payload.setdefault("skill", "")
+    if limit < 1:
+        raise ValueError("候选上限须大于 0")
+    payload = dict(ai_context() if context is None else context)
+    payload["limit"] = limit
     raw = composer(payload)
+    decisions: list[dict[str, Any]] = []
+    if trace is not None:
+        trace.update(raw_candidates=raw, decisions=decisions)
     items: list[dict[str, Any]] = []
-    for entry in raw[:limit]:
-        if not isinstance(entry, dict):
+    known = set(payload.get("rule_keys", ()))
+    invalid = duplicates = valid = 0
+    for index, entry in enumerate(raw[:limit]):
+        if not isinstance(entry, dict) or any(
+            not isinstance(entry.get(k), str) or not entry[k].strip()
+            for k in ("name", "hypothesis", "invalidation")
+        ):
+            invalid += 1
+            if trace is not None:
+                decisions.append(dict(index=index, decision="invalid", reason="missing_name_hypothesis_or_invalidation"))
             continue
         query = {
-            "title": str(entry.get("name") or "")[:40],
+            "title": entry["name"].strip()[:40],
             "filters": entry.get("filters") or [],
             "sort": entry.get("sort") or [],
         }
-        if not query["title"] or not query["filters"]:
+        horizon = entry.get("horizon")
+        if not query["filters"] or not isinstance(query["sort"], list) or horizon not in ("short", "mid", "long"):
+            invalid += 1
+            if trace is not None:
+                decisions.append(dict(index=index, decision="invalid", reason="invalid_filters_sort_or_horizon"))
             continue
-        if not str(entry.get("invalidation") or "").strip():
-            continue                     # 没有失效条件 → 拒收
         try:
             parsed = screen_query.ScreenQuery.from_dict(query)
-            parsed.where()
-            parsed.order_by()
-        except screen_query.QueryError:
-            continue                     # 字段/单位不合法 → 拒收
+            if len(parsed.sort) != len(query["sort"]):
+                raise screen_query.QueryError("排序条件格式错误")
+            fields = {f.field for f in parsed.filters} | {s["field"] for s in parsed.sort}
+            if not fields.issubset(AI_FIELD_NAMES):
+                raise screen_query.QueryError("字段不在 AI 候选目录内")
+            for f in parsed.filters:
+                values = f.value if isinstance(f.value, list) else [f.value]
+                if (isinstance(f.value, list) != (f.op in {"between", "in"}) or
+                    (BY_NAME[f.field].kind in NUMERIC_KINDS and any(
+                        type(v) not in (int, float) or not isfinite(v) for v in values
+                    ))):
+                    raise screen_query.QueryError("条件取值与运算符或字段类型不符")
+            _reject_unsupported(parsed)
+            key = _rule_key(parsed)
+        except (screen_query.QueryError, BacktestError, TypeError, ValueError, OverflowError) as exc:
+            invalid += 1
+            if trace is not None:
+                decisions.append(dict(index=index, decision="invalid", reason="query_validation", detail=str(exc)[:200]))
+            continue
+        valid += 1
+        if key in known:
+            duplicates += 1
+            if trace is not None:
+                decisions.append(dict(index=index, decision="duplicate", reason="existing_or_same_batch_rule"))
+            continue
+        known.add(key)
+        rule_id = f"f-{_hash({'rule': key})}"
+        if trace is not None:
+            decisions.append(dict(index=index, decision="accepted", id=rule_id))
         items.append(
             {
-                "id": f"f-{_hash(query)}",
+                "id": rule_id,
                 "name": query["title"],
                 "hypothesis": str(entry.get("hypothesis") or "")[:200],
                 "invalidation": str(entry["invalidation"])[:200],
-                "horizon": horizon_mod.normalise(str(entry.get("horizon") or "mid")),
+                "horizon": horizon,
                 "query": query,
                 "provenance": {
                     "origin": "ai_composed",
                     # ``injected`` used to be the fallback for every real run because
                     # the composer never reported its model; unnamed now says so.
                     "model": payload.get("model") or "unspecified",
-                    "prompt_id": payload.get("prompt_id") or "strategy-compose@v0.1",
+                    "prompt_id": AI_PROMPT_ID,
+                    "skill_version": payload.get("skill_version") or None,
                     "inputs": {
-                        "champions": len(payload["champions"]),
-                        "watch": len(payload["watch"]),
-                        "factors": payload["factors"],
+                        "champions": len(payload.get("champions", ())),
+                        "watch": len(payload.get("watch", ())),
+                        "factors": payload.get("factors", ()),
                         "memory": len(payload.get("memory") or []),
-                        "skill": bool(payload.get("skill")),
                     },
                     "verified": False,
                 },
             }
         )
+    health = getattr(composer, "health", None)
+    if diagnostics is not None or callable(health):
+        result = dict(model=payload.get("model"), prompt_id=AI_PROMPT_ID,
+                           skill_version=payload.get("skill_version") or None,
+                           system_sha256=payload.get("system_sha256"),
+                           requested=limit, returned=len(raw), checked=min(len(raw), limit),
+                           invalid=invalid, valid=valid, duplicates=duplicates, accepted=len(items))
+        if diagnostics is not None:
+            diagnostics.update(result)
+        if callable(health):
+            health(result)
     return items
 
 

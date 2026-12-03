@@ -10,13 +10,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
-from app import exits, skills
+from app import exits
 from app.agents import memory
 from app.backtest.budget import CONFIRMED_V5
 from app.data import store
 from app.db import connection
 from app.fees import fees, shares_for
 from app.paper import agents, service
+from app.paper import reset_auto
 from app.screener.query import ScreenQuery, run
 from app.services import benchmark
 from app.strategy.horizon import params_for
@@ -25,7 +26,7 @@ _REVIEW_LOCK = threading.Lock()
 
 
 def bindings():
-    """Active policy per slot (slots 1–5); seeds version 1 on first use."""
+    """Active policy per automatic slot; seeds version 1 on first use."""
     return agents.ensure_policies()
 
 
@@ -44,7 +45,7 @@ def dashboard():
     with connection() as c:
         errors = dict(c.execute('SELECT slot,last_error FROM paper_books'))
         result = []
-        for slot in range(6):
+        for slot in (0, *agents.SLOTS):
             s = books.get(slot) or {}
             report = (latest(c, slot) if slot else None) or blank()
             if not slot:
@@ -57,9 +58,9 @@ def dashboard():
                 name=s.get('name', '未绑定策略') if slot else '我的手动组合',
                 version=s.get('version') if slot else None,
                 horizon=s.get('horizon') if slot else None,
-                label=s.get('label') if slot else '手动',
+                label=(s.get('label') or agents.HORIZON_LABELS[agents.SLOT_HORIZONS[slot]]) if slot else '手动',
                 policy_id=s.get('id') if slot else None,
-                error=errors.get(slot),
+                error=errors.get(slot) or ('策略库没有可用的同周期策略' if slot and not s else None),
             )
             result.append(row)
         return {'books': result}
@@ -580,7 +581,8 @@ def _assess_book(frozen, deadline):
 
     votes = {symbol: intent.unassessed('评估未运行') for symbol in intent.universe(frozen)}
     meta = {'version': intent.VERSION, 'model': intent.ChatClient().model,
-            'late': False, 'assessed': 0, 'requested': len(votes), 'error': None}
+            'late': False, 'assessed': 0, 'requested': len(votes), 'error': None,
+            'skill': (frozen.get('decision_skill') or {}).get('label')}
     if not intent._before_open(deadline):
         votes = {symbol: intent.unassessed('已过次日盘前评估截止时间')
                  for symbol in intent.universe(frozen)}
@@ -588,6 +590,10 @@ def _assess_book(frozen, deadline):
     else:
         try:
             votes = intent.assess(frozen)
+            if not intent._before_open(deadline):
+                meta['late'] = True
+                votes = {symbol: intent.unassessed('评估完成时已过次日盘前截止时间')
+                         for symbol in intent.universe(frozen)}
         except Exception as exc:  # noqa: BLE001 - a model failure holds, it does not raise
             votes = {symbol: intent.unassessed(f'评估失败：{type(exc).__name__}')
                      for symbol in intent.universe(frozen)}
@@ -614,6 +620,9 @@ def _review_once():
     now = service.market_now()
     if not day or day not in days or day > now.date() or (day == now.date() and now.hour < 15):
         raise service.PaperError('没有已收盘的交易日行情')
+    cutoff = (reset_auto.summary() or {}).get('last_day')
+    if cutoff and str(day) <= cutoff:
+        return {'day': str(day), 'errors': [], 'warnings': ['旧账已归档，等待下一条收盘记录']}
     future = next((d for d in days if d > day), None)
     if not future:
         raise service.PaperError('缺少下一交易日日历，暂不生成计划')
@@ -630,21 +639,29 @@ def _review_once():
     books = bindings()
     risk = risk_snapshot(day)
     memory.sync()
+    from app.paper import skill_evolution
+
+    try:
+        decision_context = skill_evolution.context(day, days)
+    except Exception as exc:  # learning must not prevent settlement
+        warnings.append(f'决策经验未能加载：{exc}')
+        decision_context = dict(decision_skill=skill_evolution._block(skill_evolution.baseline()),
+                                verified_experience=[])
 
     # Phase 1 — settle yesterday's plan and freeze today's input for every book.
     # No model call and no long transaction happens here.
     pending = {}
-    for slot in range(1, 6):
+    for slot in agents.SLOTS:
         try:
             with connection() as c:
                 prev = latest(c, slot)
                 if prev and prev['day'] >= str(day):
                     continue
-                s = books[slot]
+                s = books.get(slot)
                 if not s:
                     raise service.PaperError('策略库没有足够的可用策略')
                 state = simulate(prev, s, day, days, risk, capture=True)
-                pending[slot] = (prev, s, state['decision_input'])
+                pending[slot] = (prev, s, dict(state['decision_input'], **decision_context))
         except Exception as exc:
             errors.append(f'组合 {slot}：{exc}')
             with connection() as c:
@@ -660,7 +677,8 @@ def _review_once():
             verdicts = {slot: job.result() for slot, job in jobs.items()}
 
     # Phase 3 — ④ from the frozen intents, then persist one checkpoint per book.
-    for slot, (_, s, _) in pending.items():
+    skill_checkpoints = {}
+    for slot, (_, s, frozen) in pending.items():
         try:
             with connection() as c:
                 c.execute('BEGIN IMMEDIATE')
@@ -670,7 +688,9 @@ def _review_once():
                 votes, meta = verdicts[slot]
                 r = simulate(prev, s, day, days, risk, capture=True, intents=votes)
                 title = f'组合 {slot} · {s["name"]} v{s["version"]}（{s["label"]}）'
-                r.update(strategy_id=s['strategy_id'], skill=skills.for_role('portfolio').label)
+                r['decision_input'].update(decision_context)
+                r.update(strategy_id=s['strategy_id'], skill=meta['skill'],
+                         verified_experience=decision_context['verified_experience'])
                 if prev and prev['day'] != str(previous):
                     r['daily'] = None
                 base = (prev.get('benchmark_base') if prev else None) or index
@@ -680,7 +700,8 @@ def _review_once():
                     slot=slot, policy=s,
                 )
                 lesson = _lesson_text(title, r, attribution)
-                # Each agent reads only its own lessons; the board is not shared.
+                # Raw review text is only used for attribution. Only the curated
+                # cross-book evidence in decision_context enters the model.
                 references = memory.search(
                     '组合复盘', as_of=str(day - timedelta(days=1)), limit=3, book_slot=slot
                 )
@@ -695,6 +716,7 @@ def _review_once():
                      json.dumps(r, ensure_ascii=False), r.get('policy_id')),
                 )
                 c.execute('UPDATE paper_books SET last_error=NULL WHERE slot=?',(slot,))
+            skill_checkpoints[slot] = (frozen, votes, meta)
             if meta['error']:
                 errors.append(f'组合 {slot}：逐股意向失败（{meta["error"]}），本日只维持现仓')
             elif meta['assessed'] == 0 and meta['requested']:
@@ -704,6 +726,11 @@ def _review_once():
             errors.append(f'组合 {slot}：{exc}')
             with connection() as c:
                 c.execute('UPDATE paper_books SET last_error=? WHERE slot=?',(f'{day}：{exc}',slot))
+
+    try:
+        skill_evolution.advance(day, days, future, skill_checkpoints)
+    except Exception as exc:
+        warnings.append(f'决策 Skill 对照未推进：{exc}')
 
     # 四组对照、风控熔断与回滚：每天都要推进，才能回答“换策略有没有用”。
     try:

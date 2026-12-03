@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     # retire_batch.py 也拒绝执行；恢复（retired → candidate）始终允许。
     strategy_retire_enabled: bool = False
 
+    # One-time operator policy, not a per-release approval. Disabled/no budget is fail-closed.
+    compose_evolution_enabled: bool = False
+    compose_evolution_policy: str = ""
+    compose_evolution_policy_sha256: str = ""
+    compose_evolution_monthly_calls: int = 0
+
     # 今日推荐的 Agent 层：对选股候选再做一次逐股甄别（买入/观察/放弃）。
     # 关掉或没有 key 时退回按名次出清单，并把「未评估」写进清单，不假装已经判断过。
     picks_agent_enabled: bool = True

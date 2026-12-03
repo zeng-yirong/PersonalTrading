@@ -201,6 +201,49 @@ def test_from_dict_rejects_bad_shapes():
             {"filters": [{"field": "pe_ttm", "op": "<", "value": 1}] * 13}
         )
 
+def test_nl_parse_uses_builtin_rules_and_retries_without_skill(monkeypatch):
+    import asyncio
+
+    from app import skills
+    from app.screener import nl
+
+    calls = []
+
+    def unexpected_skill_call(*args, **kwargs):
+        pytest.fail("自然语言解析不应加载或记录独立 Skill")
+
+    class Client:
+        def available(self):
+            return True, ""
+
+        async def complete_json(self, system, user, *, max_tokens):
+            calls.append((system, user))
+            if len(calls) == 1:
+                return {"universe": "stock"}  # 结构无效，触发一次修正
+            return {
+                "universe": {"exclude_st": True},
+                "filters": [{"field": "roe", "op": ">=", "value": 15}],
+                "limit": 5,
+            }
+
+    monkeypatch.setattr(nl, "ChatClient", Client)
+    monkeypatch.setattr(skills, "prompt_suffix", unexpected_skill_call)
+    monkeypatch.setattr(skills, "record", unexpected_skill_call)
+
+    parsed = asyncio.run(nl.parse("ROE 至少 15%，不要 ST", limit=5))
+
+    assert len(calls) == 2
+    system = calls[0][0]
+    assert "独立的筛选要求分别写成 filter" in system
+    assert "universe.exclude_st=true" in system
+    assert "15 表示 15%" in system
+    assert calls[1][0] == system
+    assert "universe 必须是一个对象" in calls[1][1]
+    assert parsed.exclude_st
+    assert parsed.to_dict()["filters"] == [{"field": "roe", "op": ">=", "value": 15}]
+    assert parsed.limit == 5
+
+
 # ------------------------------------------------- 回测交接：/ask 必须带回条件
 def test_ask_response_carries_the_parsed_query(snapshot, monkeypatch):
     """前端「用这些条件回测」靠 result.query 启用；2026-11-27 之前 /ask 不返回它。"""

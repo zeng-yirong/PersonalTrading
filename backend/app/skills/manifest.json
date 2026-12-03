@@ -2,11 +2,11 @@
   "skills": [
     {
       "id": "portfolio-decision",
-      "version": "v0.1",
+      "version": "v0.2",
       "status": "champion",
       "roles": ["portfolio"],
-      "file": "portfolio-decision.md",
-      "summary": "收盘后按绑定策略生成次日目标仓位，分离计划、成交与复盘。"
+      "file": "portfolio-decision-v02.md",
+      "summary": "逐股给出有证据的意向；权重、委托和成交分别由组合规则与模拟账本处理。"
     },
     {
       "id": "equity-desk",
@@ -25,12 +25,12 @@
       "summary": "主题研究：裁定必须四选一、观点挂可验证信号、行业结论带参照物、缺口要说清哪个判断做不了。"
     },
     {
-      "id": "screen-dsl",
+      "id": "strategy-compose",
       "version": "v0.1",
       "status": "champion",
-      "roles": ["screener"],
-      "file": "screen-dsl.md",
-      "summary": "选股条件解析：一条件一 filter、单位纪律、宁少勿多、出错保留用户原词。"
+      "roles": ["strategy_compose"],
+      "file": "strategy-compose.md",
+      "summary": "按需加载：提出有明确假设、可检验失效条件及跨起点复现逻辑的选股候选。"
     },
     {
       "id": "strategy-review",

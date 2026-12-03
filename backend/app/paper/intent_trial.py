@@ -39,6 +39,7 @@ def _rank_votes(f):
 
 def _model_key(f):
     return _dump([f['day'], f['policy']['profile'], f['policy']['spec'],
+                  f.get('decision_skill'), f.get('verified_experience'),
                   list(intent.universe(f).values())])
 
 
@@ -58,7 +59,10 @@ def _prepare(day, days, live, previous):
             state = dict(live, fills=[])
         states[arm] = {k: state[k] for k in
                        ('cash', 'total', 'positions', 'fills', 'rebalance', 'policy_id')}
-        f = state['decision_input']
+        f = dict(state['decision_input'])
+        for key in ('decision_skill', 'verified_experience'):
+            if key in source:
+                f[key] = source[key]
         if f['candidates'] != source['candidates'] or f['due'] != source['due']:
             raise ValueError('试验调仓时钟或候选与冻结截面不一致')
         states[arm]['decision_input'] = _fixed_input(f) if arm.startswith('fixed_') else f

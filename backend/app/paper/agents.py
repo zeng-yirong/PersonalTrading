@@ -6,32 +6,31 @@ much cash to keep. Every change becomes a numbered version, and the version it
 replaced keeps running as a *shadow* book — so the only claim that matters,
 "adaptation beat standing still", is measured instead of asserted.
 
-Slots are pinned to horizons so the five agents stay comparable:
-1–2 short, 3–4 mid, 5 long. Two agents per short/mid horizon is deliberate: the
-pair produces a same-period statistical difference long before the long book
-has enough rebalances to say anything.
+Slots 1, 3 and 5 are pinned to short, mid and long horizons respectively.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import date
+from math import isfinite
 from typing import Any, Optional
 
 from app.data import store
 from app.db import connection, now_iso
 from app.paper import service
+from app.paper.reset_auto import SLOTS
+from app.strategy import stability
 from app.strategy import store as strategy_store
 from app.strategy.horizon import params_for
 
-SLOT_HORIZONS: dict[int, str] = {1: "short", 2: "short", 3: "mid", 4: "mid", 5: "long"}
+SLOT_HORIZONS: dict[int, str] = dict(zip(SLOTS, ("short", "mid", "long")))
 HORIZON_LABELS = {"short": "短线", "mid": "中线", "long": "长线"}
 CASH_FLOOR_PCT = 5.0
 DEFAULT_LIMIT_PCT = 95.0
 TWIN_KIND = "static_twin"  # permanent frozen control, never replaced
 
-# 五个 Agent 不是“同一策略换参数”，而是五种性格：信号族、持仓宽度、单票上限、
-# 调仓错峰、风险预算都不同；同周期配对（1v2 / 3v4）只在这几维上做控制变量。
+# 各周期保留原有风险约束和持仓宽度。
 PROFILES: dict[int, dict[str, Any]] = {
     1: {
         "style": "突破动量",
@@ -49,22 +48,6 @@ PROFILES: dict[int, dict[str, Any]] = {
         "sector_cap_pct": 40.0,
         "min_amount": 100_000_000.0,
     },
-    2: {
-        "style": "超跌反转",
-        "thesis": "超卖反弹的赔率优于追涨，但需要更多现金与更宽的持仓",
-        "invalidation": "超卖组合连续两周跑输基准 5pp",
-        "evaluation_focus": "cost",
-        "risk_budget_pct": 12.0,
-        "max_weight_pct": 15.0,
-        "rebalance_offset": 1,
-        "top_n": 8,
-        "limit_pct": 80.0,
-        "stop_loss_pct": 10.0,
-        "take_profit_pct": 12.0,
-        "max_holding_days": 8,
-        "sector_cap_pct": 35.0,
-        "min_amount": 50_000_000.0,
-    },
     3: {
         "style": "趋势资金",
         "thesis": "资金流入与趋势延续，跟随而不是预测",
@@ -80,22 +63,6 @@ PROFILES: dict[int, dict[str, Any]] = {
         "max_holding_days": 25,
         "sector_cap_pct": 35.0,
         "min_amount": 50_000_000.0,
-    },
-    4: {
-        "style": "价值低波",
-        "thesis": "低估值与低波动的复利更稳，回撤优先",
-        "invalidation": "价值因子连续两季失效，或回撤超过 15%",
-        "evaluation_focus": "drawdown",
-        "risk_budget_pct": 15.0,
-        "max_weight_pct": 12.0,
-        "rebalance_offset": 2,
-        "top_n": 10,
-        "limit_pct": 95.0,
-        "stop_loss_pct": 12.0,
-        "take_profit_pct": 0.0,
-        "max_holding_days": 40,
-        "sector_cap_pct": 30.0,
-        "min_amount": 20_000_000.0,
     },
     5: {
         "style": "质量低估",
@@ -143,7 +110,7 @@ def _mandate(row: Any) -> dict[str, Any]:
 
 
 def ensure_mandates() -> dict[int, dict[str, Any]]:
-    """Create the five charters once; never rewrite them afterwards."""
+    """Create the active charters once; never rewrite them afterwards."""
     with connection() as conn:
         rows = {int(row["slot"]): _mandate(row) for row in conn.execute("SELECT * FROM paper_mandates")}
         for slot, horizon in SLOT_HORIZONS.items():
@@ -175,7 +142,7 @@ def ensure_mandates() -> dict[int, dict[str, Any]]:
                 "max_positions": top_n, "cash_floor_pct": CASH_FLOOR_PCT,
                 "levers": levers, "created_at": now_iso(),
             }
-    return rows
+    return {slot: rows[slot] for slot in SLOTS}
 
 
 # ------------------------------------------------------------------- profiles
@@ -218,7 +185,8 @@ def ensure_profiles() -> dict[int, dict[str, Any]]:
                 conn.execute(f"ALTER TABLE paper_profiles ADD COLUMN {name} {kind}")
         # Profiles seeded before this migration carry zeros for the new fields;
         # fill them from the defaults only when every new field is still zero.
-        for slot, data in PROFILES.items():
+        for slot in SLOTS:
+            data = PROFILES[slot]
             conn.execute(
                 "UPDATE paper_profiles SET stop_loss_pct=?, take_profit_pct=?, "
                 "max_holding_days=?, sector_cap_pct=?, min_amount=? "
@@ -231,7 +199,8 @@ def ensure_profiles() -> dict[int, dict[str, Any]]:
             int(row["slot"]): _profile(row)
             for row in conn.execute("SELECT * FROM paper_profiles")
         }
-        for slot, data in PROFILES.items():
+        for slot in SLOTS:
+            data = PROFILES[slot]
             if slot in rows:
                 continue
             conn.execute(
@@ -253,7 +222,7 @@ def ensure_profiles() -> dict[int, dict[str, Any]]:
                                                 data["evaluation_focus"]),
                 "created_at": now_iso(),
             }
-    return rows
+    return {slot: rows[slot] for slot in SLOTS}
 
 
 def profile(slot: int) -> dict[str, Any]:
@@ -341,16 +310,21 @@ def _rank(strategy: dict[str, Any]) -> tuple[int, str]:
     return order.get(str(strategy["status"]), 9), str(strategy["name"])
 
 
-def _pick_strategy(horizon: str, used: set[str]) -> Optional[dict[str, Any]]:
+def _pick_strategy(horizon: str, library, cohort) -> Optional[dict[str, Any]]:
     library = [
         item
-        for item in strategy_store.list_strategies()
+        for item in library
         if item["horizon"] == horizon and item["status"] in {"champion", "watch", "candidate"}
     ]
-    library.sort(key=_rank)
-    fresh = [item for item in library if item["id"] not in used]
-    pick = (fresh or library or [None])[0]
-    return pick
+    def key(item):
+        grade = stability.grade(item, cohort)
+        median = (grade or {}).get("median_return_pct")
+        if not isinstance(median, (int, float)) or not isfinite(median):
+            median = None
+        # Prefer valid comparable grades. Fall back to status/name, not a
+        # retired or paused strategy, when there are no current grades.
+        return (median is None, -(median or 0), *_rank(item), item["id"])
+    return min(library, key=key, default=None)
 
 
 def spec_from_strategy(
@@ -420,7 +394,7 @@ def _insert_twin(conn, slot: int, base: dict[str, Any]) -> int:
 def ensure_twins() -> int:
     """Backfill the permanent control for slots seeded before it existed."""
     created = 0
-    for slot in range(1, 6):
+    for slot in SLOTS:
         rows = policies(slot)
         if not rows or any(item["kind"] == TWIN_KIND for item in rows):
             continue
@@ -447,20 +421,19 @@ def ensure_policies(day: Optional[date] = None) -> dict[int, dict[str, Any]]:
     day = day or store.latest_trade_date() or service.market_now().date()
     mandates = ensure_mandates()
     active = {policy["slot"]: policy for slot in mandates if (policy := active_policy(slot))}
-    used = {
-        str(row[0])
-        for row in _sql("SELECT strategy_id FROM paper_policies WHERE strategy_id IS NOT NULL")
-        if row[0]
-    }
     profiles = ensure_profiles()
+    library = strategy_store.list_strategies() if len(active) < len(mandates) else []
+    cohort = stability.latest(through=day) if library else {}
     with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         for slot, mandate in mandates.items():
-            if slot in active:
+            if slot in active or conn.execute(
+                "SELECT 1 FROM paper_policies WHERE slot=? AND status='active'", (slot,)
+            ).fetchone():
                 continue
-            strategy = _pick_strategy(mandate["horizon"], used)
+            strategy = _pick_strategy(mandate["horizon"], library, cohort)
             if strategy is None:
-                raise service.PaperError(f"策略库没有可用于{mandate['label']}的策略，无法建账")
-            used.add(str(strategy["id"]))
+                continue
             agent_profile = profiles.get(slot)
             spec = spec_from_strategy(strategy, agent_profile)
             policy_id = _insert_policy(
@@ -474,7 +447,7 @@ def ensure_policies(day: Optional[date] = None) -> dict[int, dict[str, Any]]:
                     f"建账种子：策略库 {strategy['status']} · {mandate['label']}"
                     f" · {agent_profile['style'] if agent_profile else ''}"
                 ),
-                evidence={},
+                evidence={"library_grade": stability.grade(strategy, cohort)},
                 effective_from=str(day),
             )
             conn.execute("DELETE FROM paper_books WHERE slot = ?", (slot,))

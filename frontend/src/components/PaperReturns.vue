@@ -25,7 +25,7 @@ watch(series,()=>nextTick(draw));onActivated(()=>nextTick(draw));onBeforeUnmount
 </script>
 <template><section class="returns"><h4>累计收益率对比</h4><small>按组合初始资金计算 · 收盘记录 · 按交易账户追踪，切换策略不重置曲线</small>
 <p v-if="failed" role="status">部分收益记录未能刷新：{{failed}}</p>
-<div v-show="dates.length" ref="host" class="plot" role="img" :aria-label="`五个自动组合的累计收益率，覆盖 ${dates.length} 个记录日`"></div>
+<div v-show="dates.length" ref="host" class="plot" role="img" :aria-label="`自动组合的累计收益率，覆盖 ${dates.length} 个记录日`"></div>
 <p v-if="!dates.length">暂无可绘制的收盘收益记录。</p><small v-else-if="dates.length===1">目前只有一个记录日，仅显示实际收益点。</small>
 </section></template>
 <style scoped>.returns{margin:16px 0;padding:16px;border:1px solid rgba(137,155,180,.23);border-radius:8px}.returns h4{margin:0 0 4px}.returns small,.returns p{color:var(--muted,#8595aa)}.plot{height:250px;width:100%}</style>
