@@ -103,9 +103,7 @@ def pick_strategies(per_horizon: int) -> dict[str, list[dict]]:
 
 
 # --------------------------------------------------------------------- 一次性加载
-def prepare(strategy: dict, start, end, fill: str):
-    """加载一次：特征 + 候选 + 行情 + 涨跌停 + 基准 + 预算。"""
-    params = params_for(strategy["horizon"], strategy.get("params"))
+def _spec_for(strategy: dict, params: dict, start, end, fill: str):
     payload = {
         "title": strategy["name"],
         "query": strategy["query"],
@@ -116,31 +114,54 @@ def prepare(strategy: dict, start, end, fill: str):
         "fill": fill,
         "budget_mode": DEFAULT_MARKET_BUDGET,
     }
+    spec, _warnings = spec_module.from_dict(payload)
+    return spec
+
+
+def prepare_group(members: list[tuple[dict, dict]], start, end, fill: str) -> dict[str, dict]:
+    """同一 (周期, 调仓) 的一批策略共享一次特征物化。
+
+    ``bt_feat`` 是连接级临时表，只能活在同一连接里。所以这里一个连接内先 build 一次，
+    再对每个策略跑 ``select_picks``：8 个中线策略从 8 次物化降到 1 次，耗时按策略数
+    线性下降为一次性开销 + 每策略几秒。
+    """
+    if not members:
+        return {}
     first, last, _ = bt_service.panel_bounds()
-    spec, _warnings = spec_module.from_dict(payload, first, last)
-    days = panel.get_trade_days(spec.start, spec.end)
+    specs = {}
+    for strategy, params in members:
+        specs[strategy["id"]] = _spec_for(strategy, params, start, end, fill)
+    sample = next(iter(specs.values()))
+    days = panel.get_trade_days(sample.start, sample.end)
     if len(days) < 20:
         raise ValueError("区间内交易日太少")
-    signals = engine.schedule(days, spec.rebalance)
+    signals = engine.schedule(days, sample.rebalance)
     if len(signals) < 3:
         raise ValueError(f"只有 {len(signals)} 次调仓")
+
+    output: dict[str, dict] = {}
     with bt_service.RUN_LOCK:
         with panel.session() as conn:
-            features.build(conn, signals, spec.end)
-            picks = features.select_picks(conn, spec.query, spec.top_n)
-            if spec.empty_signal_policy == "rebalance":
-                picks = {day: picks.get(day, []) for day in signals}
-            budgets = (budget_module.historical(conn, signals, spec.budget_mode)
-                       if spec.budget_mode != "fixed"
-                       else budget_module.fixed(signals, spec.fixed_cap_pct))
-            symbols = {item["symbol"] for rows in picks.values() for item in rows}
-            codes = {item["ts_code"] for rows in picks.values() for item in rows}
-            bars = bt_data.load_bars(conn, symbols, days[0], spec.end)
-            limits = bt_data.load_limits(conn, codes, days[0], spec.end)
-            benchmark = bt_data.load_benchmark(conn, spec.benchmark, days)
-    return {"spec": spec, "days": days, "picks": picks, "bars": bars,
-            "limits": limits, "benchmark": benchmark, "budgets": budgets,
-            "rebalance": params["rebalance"], "params": params}
+            features.build(conn, signals, sample.end)
+            budgets = (budget_module.historical(conn, signals, sample.budget_mode)
+                       if sample.budget_mode != "fixed"
+                       else budget_module.fixed(signals, sample.fixed_cap_pct))
+            benchmark = bt_data.load_benchmark(conn, sample.benchmark, days)
+            for strategy, params in members:
+                spec = specs[strategy["id"]]
+                picks = features.select_picks(conn, spec.query, spec.top_n)
+                if spec.empty_signal_policy == "rebalance":
+                    picks = {day: picks.get(day, []) for day in signals}
+                symbols = {item["symbol"] for rows in picks.values() for item in rows}
+                codes = {item["ts_code"] for rows in picks.values() for item in rows}
+                output[strategy["id"]] = {
+                    "spec": spec, "days": days, "picks": picks,
+                    "bars": bt_data.load_bars(conn, symbols, days[0], spec.end),
+                    "limits": bt_data.load_limits(conn, codes, days[0], spec.end),
+                    "benchmark": benchmark, "budgets": budgets,
+                    "rebalance": params["rebalance"], "params": params,
+                }
+    return output
 
 
 def replay(inputs: dict, rule: dict) -> dict:
@@ -206,6 +227,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="止损止盈参数网格（回测量化）")
     parser.add_argument("--days", type=int, default=720)
     parser.add_argument("--windows", type=int, default=1, help="切成几个相邻窗口做同号检验")
+    parser.add_argument("--offsets", type=int, default=1,
+                        help="起点相位：窗口起点依次后移几个交易日，检验结论是否依赖调仓日历")
     parser.add_argument("--per-horizon", type=int, default=6)
     parser.add_argument("--horizons", default="short,mid,long")
     parser.add_argument("--fill", choices=("close", "open"), default="close")
@@ -232,44 +255,60 @@ def main(argv=None) -> int:
     baselines: list[dict] = []
     used: list[dict] = []
 
-    for window_no, chunk in windows:
-        start, stop = chunk[0], chunk[-1]
-        print(f"\n[W{window_no}] {start} → {stop}（{len(chunk)} 个交易日）")
-        for horizon in horizons:
-            for strategy in picked[horizon]:
-                try:
-                    inputs = prepare(strategy, start, stop, args.fill)
-                except Exception as exc:  # noqa: BLE001 - 个别策略不可回测不影响整体
-                    skipped.append(f"W{window_no} {strategy['id']}（{type(exc).__name__}: {exc}）")
+    for offset in range(max(1, args.offsets)):
+        for window_no, chunk in windows:
+            if offset:
+                # 起点后移 offset 个交易日：整块挪一格，调仓日历随之改变。
+                index = all_days.index(chunk[0]) + offset
+                if index + len(chunk) > len(all_days):
                     continue
-                if not any(item["id"] == strategy["id"] for item in used):
-                    used.append({"id": strategy["id"], "name": strategy["name"],
-                                 "horizon": horizon, "rebalance": inputs["rebalance"],
-                                 "top_n": inputs["params"]["top_n"]})
-                results = {}
-                for arm in arms:
+                chunk = all_days[index:index + len(chunk)]
+            start, stop = chunk[0], chunk[-1]
+            print(f"\n[W{window_no} · 相位 {offset}] {start} → {stop}（{len(chunk)} 个交易日）")
+            for horizon in horizons:
+                # 同一调仓周期的策略共享一次特征物化，避免 8 个策略建 8 遍。
+                groups: dict[int, list[tuple[dict, dict]]] = {}
+                for strategy in picked[horizon]:
+                    params = params_for(strategy["horizon"], strategy.get("params"))
+                    groups.setdefault(params["rebalance"], []).append((strategy, params))
+                for rebalance, members in sorted(groups.items()):
                     try:
-                        results[arm] = replay(inputs, arms_for(arm, inputs["rebalance"]))
-                    except Exception as exc:  # noqa: BLE001
-                        skipped.append(f"W{window_no} {strategy['id']}/{arm}（{type(exc).__name__}: {exc}）")
-                base = results.get("none", {}).get("metrics")
-                if base:
-                    baselines.extend(results["none"]["periods"])
-                for arm, result in results.items():
-                    metric = result["metrics"]
-                    rows.append({
-                        "window": window_no, "window_start": start.isoformat(),
-                        "window_end": stop.isoformat(),
-                        "strategy": strategy["id"], "name": strategy["name"], "horizon": horizon,
-                        "arm": arm, "cagr": metric["cagr_pct"],
-                        "total": metric["total_return_pct"], "dd": metric["max_drawdown_pct"],
-                        "turnover": metric["turnover_pct"], "trades": metric["trades"],
-                        "exits": metric.get("exits") or {},
-                        "cagr_delta": (metric["cagr_pct"] - base["cagr_pct"]) if base else None,
-                        "dd_delta": (metric["max_drawdown_pct"] - base["max_drawdown_pct"]) if base else None,
-                        "turnover_delta": (metric["turnover_pct"] - base["turnover_pct"]) if base else None,
-                    })
-                print(f"  · {horizon:<5} {strategy['id']:<26} 完成 {len(results)} 组")
+                        prepared = prepare_group(members, start, stop, args.fill)
+                    except Exception as exc:  # noqa: BLE001 - 一组不可回测不影响其他组
+                        skipped.append(f"W{window_no}/{offset} {horizon}/{rebalance}日（{type(exc).__name__}: {exc}）")
+                        continue
+                    for strategy, _params in members:
+                        inputs = prepared.get(strategy["id"])
+                        if not inputs:
+                            continue
+                        if not any(item["id"] == strategy["id"] for item in used):
+                            used.append({"id": strategy["id"], "name": strategy["name"],
+                                         "horizon": horizon, "rebalance": inputs["rebalance"],
+                                         "top_n": inputs["params"]["top_n"]})
+                        results = {}
+                        for arm in arms:
+                            try:
+                                results[arm] = replay(inputs, arms_for(arm, inputs["rebalance"]))
+                            except Exception as exc:  # noqa: BLE001
+                                skipped.append(f"W{window_no}/{offset} {strategy['id']}/{arm}（{type(exc).__name__}: {exc}）")
+                        base = results.get("none", {}).get("metrics")
+                        if base:
+                            baselines.extend(results["none"]["periods"])
+                        for arm, result in results.items():
+                            metric = result["metrics"]
+                            rows.append({
+                                "window": window_no, "offset": offset,
+                                "window_start": start.isoformat(), "window_end": stop.isoformat(),
+                                "strategy": strategy["id"], "name": strategy["name"], "horizon": horizon,
+                                "arm": arm, "cagr": metric["cagr_pct"],
+                                "total": metric["total_return_pct"], "dd": metric["max_drawdown_pct"],
+                                "turnover": metric["turnover_pct"], "trades": metric["trades"],
+                                "exits": metric.get("exits") or {},
+                                "cagr_delta": (metric["cagr_pct"] - base["cagr_pct"]) if base else None,
+                                "dd_delta": (metric["max_drawdown_pct"] - base["max_drawdown_pct"]) if base else None,
+                                "turnover_delta": (metric["turnover_pct"] - base["turnover_pct"]) if base else None,
+                            })
+                        print(f"  · {horizon:<5} {strategy['id']:<26} 完成 {len(results)} 组")
 
     if not rows:
         print("没有可用的对照结果")
@@ -314,6 +353,31 @@ def main(argv=None) -> int:
                       + "".join(f"{value:>+9.2f}" for value in values)
                       + f"{('是' if same else '否'):>6}{('是' if both else '否'):>10}")
 
+    # ---- 相位稳健：把「窗口 × 起点相位 × 策略」的 Δ 合起来看
+    phase: list[dict] = []
+    if args.offsets > 1:
+        print("\n=== 相位稳健（跨窗口 × 起点相位的全部策略 Δ年化）===")
+        header2 = f"{'周期':<6}{'组':<22}{'中位Δ':>8}{'Δ>0占比':>9}{'最好':>8}{'最差':>8}{'样本':>6}"
+        print(header2)
+        print("-" * len(header2))
+        for horizon in horizons:
+            for arm in arms:
+                if arm == "none":
+                    continue
+                values = [row["cagr_delta"] for row in rows
+                          if row["horizon"] == horizon and row["arm"] == arm
+                          and row["cagr_delta"] is not None]
+                if not values:
+                    continue
+                item = dict(horizon=horizon, arm=arm, n=len(values),
+                            median=_median(values),
+                            share=100 * sum(1 for value in values if value > 0) / len(values),
+                            best=max(values), worst=min(values))
+                phase.append(item)
+                print(f"{HORIZON_LABEL[horizon]:<6}{ARM_LABEL.get(arm, arm):<22}"
+                      f"{item['median']:>+8.2f}{item['share']:>8.0f}%"
+                      f"{item['best']:>+8.2f}{item['worst']:>+8.2f}{item['n']:>6}")
+
     holdings = [item for period in baselines for item in period["holdings"]]
     maes = [item["mae_pct"] for item in holdings if item["mae_pct"] is not None]
     mfes = [item["mfe_pct"] for item in holdings if item["mfe_pct"] is not None]
@@ -331,12 +395,12 @@ def main(argv=None) -> int:
             print("  -", line)
 
     if args.out:
-        write_report(Path(args.out), args, windows, used, summaries, stability, maes, mfes)
+        write_report(Path(args.out), args, windows, used, summaries, stability, maes, mfes, phase)
         print(f"\n报告已写入 {args.out}")
     return 0
 
 
-def write_report(path: Path, args, windows, used, summaries, stability, maes, mfes) -> None:
+def write_report(path: Path, args, windows, used, summaries, stability, maes, mfes, phase=()) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# 退出规则回测：候选参数的同号检验",
@@ -381,6 +445,17 @@ def write_report(path: Path, args, windows, used, summaries, stability, maes, mf
                 f"| {HORIZON_LABEL[item['horizon']]} | {ARM_LABEL.get(item['arm'], item['arm'])} | "
                 + " | ".join(f"{value:+.2f}pp" for value in item["values"])
                 + f" | {'是' if item['same_sign'] else '否'} | {'是' if item['both_improved'] else '否'} |"
+            )
+
+    if phase:
+        lines += ["", "## 相位稳健（跨窗口 × 起点相位）", "",
+                  "| 周期 | 组 | 中位 Δ年化 | Δ>0 占比 | 最好 | 最差 | 样本 |",
+                  "|---|---|---|---|---|---|---|"]
+        for item in phase:
+            lines.append(
+                f"| {HORIZON_LABEL[item['horizon']]} | {ARM_LABEL.get(item['arm'], item['arm'])} | "
+                f"{item['median']:+.2f}pp | {item['share']:.0f}% | {item['best']:+.2f}pp | "
+                f"{item['worst']:+.2f}pp | {item['n']} |"
             )
 
     lines += ["", "## 规则是否有机会触发（基线持仓极值）", "",

@@ -94,6 +94,48 @@ class Rule:
 
 EMPTY = Rule()
 
+# 按周期的推荐值，来自两轮量化（reports/exits-2026-12-03、reports/exits-verify-2026-12-03）。
+# 结论：止盈一律不做；短线不设退出；中线只设 10% 止损；长线用 15% 移动止损代替止盈。
+# 这些是「当前证据下最不坏」的值，不是通过全部检验的最优参数——中线那组仍是候选。
+PRESETS = {
+    "none": {},
+    "short": {},
+    "mid": {"stop_loss_pct": 10.0},
+    "long": {"trailing_stop_pct": 15.0},
+}
+PRESET_LABELS = {
+    "none": "全关",
+    "short": "短线：不设退出",
+    "mid": "中线：止损 10%",
+    "long": "长线：移动止损 15%",
+}
+PRESET_EVIDENCE = {
+    "none": "无退出，作为所有对照的基线",
+    "short": "3 日调仓本身就是退出；相位中位 Δ +0.00~+0.42pp，58% 改善≈随机",
+    "mid": "相位中位 +4.11pp、78% 样本改善；52% 持仓会穿越 -8%（8 策略 × 2 窗口 × 3 相位的候选，待扩样本）",
+    "long": "收益效应约 0（相位中位 -0.01pp），只用来降回撤；止盈在长线是 -2.7~-3.4pp",
+}
+
+
+PRESET_CONFIDENCE = {"none": "baseline", "short": "high", "mid": "medium", "long": "medium"}
+
+
+def presets() -> list[dict[str, Any]]:
+    """给回测表单用的周期预设；``evidence`` 说明依据和置信度。"""
+    return [
+        {"key": key, "label": PRESET_LABELS[key], "rule": parse(PRESETS[key]).to_dict(),
+         "evidence": PRESET_EVIDENCE[key], "confidence": PRESET_CONFIDENCE[key]}
+        for key in ("none", "short", "mid", "long")
+    ]
+
+
+def recommended(horizon: Optional[str]) -> Rule:
+    """按周期取推荐值；未知周期一律全关。"""
+    key = (horizon or "").strip().lower()
+    if key not in PRESETS or key == "none":
+        return EMPTY
+    return parse(PRESETS[key])
+
 
 def _number(raw: Any, name: str) -> float:
     if raw in (None, ""):

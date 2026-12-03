@@ -71,7 +71,14 @@ def _closes(panel, price, count=8):
     )
 
 
-def test_stop_loss_creates_a_next_day_exit(panel):
+def _legacy_exits(monkeypatch, **values):
+    """退出机制的用例自己指定参数，不依赖产品默认值（默认值会随证据改）。"""
+    for key, value in values.items():
+        monkeypatch.setitem(agents.PROFILES[1], key, value)
+
+
+def test_stop_loss_creates_a_next_day_exit(panel, monkeypatch):
+    _legacy_exits(monkeypatch, stop_loss_pct=8.0)
     agents.ensure_policies(panel[0])
     policy = agents.active_policy(1)
     _closes(panel, 8.0)
@@ -85,7 +92,8 @@ def test_stop_loss_creates_a_next_day_exit(panel):
     assert "退出" in report["note"]
 
 
-def test_take_profit_creates_an_exit(panel):
+def test_take_profit_creates_an_exit(panel, monkeypatch):
+    _legacy_exits(monkeypatch, take_profit_pct=15.0)
     agents.ensure_policies(panel[0])
     policy = agents.active_policy(1)
     _closes(panel, 12.0)
@@ -95,9 +103,10 @@ def test_take_profit_creates_an_exit(panel):
     assert report["orders"][0]["reason"].startswith("止盈")
 
 
-def test_time_exit_after_max_holding_days(panel):
+def test_time_exit_after_max_holding_days(panel, monkeypatch):
+    _legacy_exits(monkeypatch, max_holding_days=6)
     agents.ensure_policies(panel[0])
-    policy = agents.active_policy(1)   # max_holding_days = 6
+    policy = agents.active_policy(1)
     _closes(panel, 10.0)
     prev = _prior(panel, policy, [_position(entry_day=panel[0].isoformat())],
                   day_index=5, rebalance_index=4)
@@ -134,13 +143,33 @@ def test_liquidity_floor_skips_thin_names(panel, monkeypatch):
     assert [order["symbol"] for order in report["orders"]] == ["600002"]
 
 
+def test_legacy_exit_defaults_are_migrated_but_manual_edits_survive(panel):
+    """2026-12-03 的结论要落到已存在的账本上，但不能覆盖手工改过的档案。"""
+    agents.ensure_profiles()
+    with connection() as conn:
+        conn.execute("UPDATE paper_profiles SET stop_loss_pct=8, take_profit_pct=15, "
+                     "trailing_stop_pct=0, max_holding_days=6 WHERE slot=1")
+        conn.execute("UPDATE paper_profiles SET stop_loss_pct=7, take_profit_pct=0, "
+                     "trailing_stop_pct=0, max_holding_days=0 WHERE slot=3")
+    profiles = agents.ensure_profiles()
+    assert profiles[1]["stop_loss_pct"] == 0.0        # 旧默认值 → 迁到新结论
+    assert profiles[1]["take_profit_pct"] == 0.0
+    assert profiles[1]["max_holding_days"] == 0
+    assert profiles[3]["stop_loss_pct"] == 7.0        # 手工改过的保持不动
+
+
 def test_profiles_are_distinct_and_feed_the_seed(panel):
     profiles = agents.ensure_profiles()
     assert len({item["style"] for item in profiles.values()}) == 3
     assert set(profiles) == {1, 3, 5}
     assert {item["max_weight_pct"] for item in profiles.values()} >= {12.0, 20.0, 30.0}
-    assert profiles[1]["stop_loss_pct"] == 8.0
-    assert profiles[1]["max_holding_days"] == 6
+    assert profiles[1]["stop_loss_pct"] == 0.0
+    assert profiles[1]["max_holding_days"] == 0
+    # 2026-12-03 的退出结论：短线不设、中线 10% 止损、长线移动止损 15%、止盈一律关。
+    assert profiles[3]["stop_loss_pct"] == 10.0
+    assert profiles[5]["trailing_stop_pct"] == 15.0
+    assert all(item["take_profit_pct"] == 0.0 for item in profiles.values())
+    assert all(item["max_holding_days"] == 0 for item in profiles.values())
     assert profiles[1]["sector_cap_pct"] == 40.0
     active = agents.ensure_policies(panel[0])
     for slot, policy in active.items():

@@ -479,6 +479,7 @@ CREATE TABLE IF NOT EXISTS paper_profiles (
     limit_pct REAL NOT NULL,
     stop_loss_pct REAL NOT NULL DEFAULT 0,
     take_profit_pct REAL NOT NULL DEFAULT 0,
+    trailing_stop_pct REAL NOT NULL DEFAULT 0,
     max_holding_days INTEGER NOT NULL DEFAULT 0,
     sector_cap_pct REAL NOT NULL DEFAULT 0,
     min_amount REAL NOT NULL DEFAULT 0,
@@ -730,6 +731,7 @@ def _migrate(conn) -> None:
         ("watchlist", "added_source", "TEXT"),
         ("pick_batches", "agent_json", "TEXT"),
         ("skill_calls", "body_sha256", "TEXT"),
+        ("paper_profiles", "trailing_stop_pct", "REAL NOT NULL DEFAULT 0"),
     )
     for table, column, kind in migrations:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}

@@ -28,6 +28,17 @@ const stopLoss = ref(0)
 const takeProfit = ref(0)
 const trailingStop = ref(0)
 const maxHold = ref(0)
+const exitPreset = ref<'none' | 'short' | 'mid' | 'long' | ''>('')
+const exitPresets = computed(() => meta.value?.exits_presets ?? [])
+const activePreset = computed(() => exitPresets.value.find(item => item.key === exitPreset.value))
+function applyExitPreset() {
+  const preset = activePreset.value
+  if (!preset) return
+  stopLoss.value = preset.rule.stop_loss_pct
+  takeProfit.value = preset.rule.take_profit_pct
+  trailingStop.value = preset.rule.trailing_stop_pct
+  maxHold.value = preset.rule.max_holding_days
+}
 const initialCash = ref<number | null>(null)
 const benchmark = ref('')
 const budgetMode = ref<BudgetMode>()
@@ -593,8 +604,20 @@ onActivated(() => {
         <label for="backtest-hold">最长持有（日）</label>
         <input id="backtest-hold" v-model.number="maxHold" type="number" min="0" max="250" step="1" />
       </div>
+      <div v-if="exitPresets.length" class="backtest-field">
+        <label for="backtest-exit-preset">按周期预设</label>
+        <select id="backtest-exit-preset" v-model="exitPreset" @change="applyExitPreset">
+          <option value="">手动</option>
+          <option v-for="preset in exitPresets" :key="preset.key" :value="preset.key">
+            {{ preset.label }}
+          </option>
+        </select>
+      </div>
     </div>
 
+    <div v-if="activePreset" class="sub-meta" style="margin-top: 6px">
+      {{ activePreset.label }}：{{ activePreset.evidence }}
+    </div>
     <div class="sub-meta" style="margin-top: 6px">
       退出规则：0 = 关闭。收盘判定、次日按成交模式卖出（T+1；不使用盘中最低价，跳空按实际成交价）。
     </div>

@@ -17,6 +17,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
+from app import exits  # noqa: E402
 from app.backtest import service  # noqa: E402
 from app.backtest.spec import BacktestError  # noqa: E402
 from app.db import init_db  # noqa: E402
@@ -61,8 +62,28 @@ def print_summary(result: dict) -> None:
         f"  成交 {metrics['trades']:>4} 笔   费用 {metrics['fees']:>10,.0f} 元   "
         f"空仓期 {metrics['empty_periods']} 个"
     )
+    ruled = _exit_line(spec.get("exits") or {}, metrics.get("exits") or {})
+    if ruled:
+        print(f"  退出规则    {ruled}")
     for warning in result.get("warnings") or []:
         print(f"  ! {warning}")
+
+
+def _exit_line(rule: dict, counts: dict) -> str:
+    """回显这次用了哪条退出规则、触发了几次，避免看结果时不知道参数。"""
+    parts = []
+    if rule.get("stop_loss_pct"):
+        parts.append(f"止损 {rule['stop_loss_pct']:g}%")
+    if rule.get("take_profit_pct"):
+        parts.append(f"止盈 {rule['take_profit_pct']:g}%")
+    if rule.get("trailing_stop_pct"):
+        parts.append(f"移动止损 {rule['trailing_stop_pct']:g}%")
+    if rule.get("max_holding_days"):
+        parts.append(f"最长持有 {rule['max_holding_days']} 日")
+    if not parts:
+        return ""
+    fired = sum(int(value or 0) for value in counts.values())
+    return f"{' + '.join(parts)}（收盘判定、次日成交，共触发 {fired} 次）"
 
 
 def print_periods(result: dict) -> None:
@@ -113,6 +134,22 @@ async def build_query(args: argparse.Namespace) -> dict:
     return parsed.to_dict()
 
 
+def _exit_rule(raw: str) -> dict:
+    """预设名（none/short/mid/long）或一段 JSON；非法输入直接报错。"""
+    text = (raw or "").strip()
+    if text in exits.PRESETS:
+        return exits.PRESETS[text]
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise BacktestError(
+            f"--exits 需要预设名 {sorted(exits.PRESETS)} 或 JSON 对象：{raw}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise BacktestError("--exits 的 JSON 必须是对象")
+    return parsed
+
+
 async def main_async(args: argparse.Namespace) -> int:
     init_db()
     try:
@@ -133,6 +170,8 @@ async def main_async(args: argparse.Namespace) -> int:
     ):
         if value is not None:
             payload[key] = value
+    if args.exits:
+        payload["exits"] = _exit_rule(args.exits)
 
     try:
         result = service.run(payload)
@@ -165,6 +204,7 @@ def main() -> int:
     parser.add_argument("--detail", action="store_true", help="打印每期明细")
     parser.add_argument("--json-out", help="把完整结果写到文件")
     parser.add_argument("--source-run", type=int, help="关联的推演编号（写成推演的后续动作）")
+    parser.add_argument("--exits", help="退出规则：预设名 none/short/mid/long，或 JSON（如 '{\"stop_loss_pct\":10}'）")
     args = parser.parse_args()
     return asyncio.run(main_async(args))
 

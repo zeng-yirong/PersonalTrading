@@ -42,9 +42,11 @@ PROFILES: dict[int, dict[str, Any]] = {
         "rebalance_offset": 0,
         "top_n": 3,
         "limit_pct": 95.0,
-        "stop_loss_pct": 8.0,
-        "take_profit_pct": 15.0,
-        "max_holding_days": 6,
+        # 短线不设个股退出：3 日调仓本身就是退出（相位中位 Δ≈0，58% 改善≈随机）
+        "stop_loss_pct": 0.0,
+        "take_profit_pct": 0.0,
+        "trailing_stop_pct": 0.0,
+        "max_holding_days": 0,
         "sector_cap_pct": 40.0,
         "min_amount": 100_000_000.0,
     },
@@ -58,9 +60,11 @@ PROFILES: dict[int, dict[str, Any]] = {
         "rebalance_offset": 0,
         "top_n": 8,
         "limit_pct": 90.0,
+        # 中线唯一有证据的一档：10% 止损（相位中位 +4.11pp、78% 样本改善，候选）
         "stop_loss_pct": 10.0,
-        "take_profit_pct": 20.0,
-        "max_holding_days": 25,
+        "take_profit_pct": 0.0,
+        "trailing_stop_pct": 0.0,
+        "max_holding_days": 0,
         "sector_cap_pct": 35.0,
         "min_amount": 50_000_000.0,
     },
@@ -74,12 +78,21 @@ PROFILES: dict[int, dict[str, Any]] = {
         "rebalance_offset": 0,
         "top_n": 10,
         "limit_pct": 95.0,
-        "stop_loss_pct": 15.0,
+        # 长线收益效应≈0，固定止损与止盈都关；移动止损 15% 只作为降回撤的工具
+        "stop_loss_pct": 0.0,
         "take_profit_pct": 0.0,
-        "max_holding_days": 90,
+        "trailing_stop_pct": 15.0,
+        "max_holding_days": 0,
         "sector_cap_pct": 30.0,
         "min_amount": 20_000_000.0,
     },
+}
+
+# 2026-12-03 之前种子写入的退出参数；只用来识别「还没被手工改过」的行（1/3/5 三本账）。
+LEGACY_EXITS = {
+    1: (8.0, 15.0, 6),
+    3: (10.0, 20.0, 25),
+    5: (15.0, 0.0, 90),
 }
 
 FOCUS_LABELS = {
@@ -162,6 +175,8 @@ def _profile(row: Any) -> dict[str, Any]:
         "limit_pct": float(row["limit_pct"]),
         "stop_loss_pct": float(row["stop_loss_pct"] or 0.0),
         "take_profit_pct": float(row["take_profit_pct"] or 0.0),
+        "trailing_stop_pct": float(row["trailing_stop_pct"] or 0.0)
+        if "trailing_stop_pct" in row.keys() else 0.0,
         "max_holding_days": int(row["max_holding_days"] or 0),
         "sector_cap_pct": float(row["sector_cap_pct"] or 0.0),
         "min_amount": float(row["min_amount"] or 0.0),
@@ -177,12 +192,25 @@ def ensure_profiles() -> dict[int, dict[str, Any]]:
         for name, kind in (
             ("stop_loss_pct", "REAL NOT NULL DEFAULT 0"),
             ("take_profit_pct", "REAL NOT NULL DEFAULT 0"),
+            ("trailing_stop_pct", "REAL NOT NULL DEFAULT 0"),
             ("max_holding_days", "INTEGER NOT NULL DEFAULT 0"),
             ("sector_cap_pct", "REAL NOT NULL DEFAULT 0"),
             ("min_amount", "REAL NOT NULL DEFAULT 0"),
         ):
             if name not in columns:
                 conn.execute(f"ALTER TABLE paper_profiles ADD COLUMN {name} {kind}")
+        # 2026-12-03 的退出规则结论：止盈一律关，短线不设退出，中线只留 10% 止损，
+        # 长线改用 15% 移动止损。只迁移「仍是旧默认值」的行；手工改过的不动。
+        for slot, legacy in LEGACY_EXITS.items():
+            data = PROFILES[slot]
+            conn.execute(
+                "UPDATE paper_profiles SET stop_loss_pct=?, take_profit_pct=?, "
+                "trailing_stop_pct=?, max_holding_days=? "
+                "WHERE slot=? AND stop_loss_pct=? AND take_profit_pct=? "
+                "AND max_holding_days=? AND trailing_stop_pct=0",
+                (data["stop_loss_pct"], data["take_profit_pct"], data["trailing_stop_pct"],
+                 data["max_holding_days"], slot, legacy[0], legacy[1], legacy[2]),
+            )
         # Profiles seeded before this migration carry zeros for the new fields;
         # fill them from the defaults only when every new field is still zero.
         for slot in SLOTS:
@@ -206,14 +234,15 @@ def ensure_profiles() -> dict[int, dict[str, Any]]:
             conn.execute(
                 "INSERT INTO paper_profiles(slot, style, thesis, invalidation, "
                 "evaluation_focus, risk_budget_pct, max_weight_pct, rebalance_offset, "
-                "top_n, limit_pct, stop_loss_pct, take_profit_pct, max_holding_days, "
-                "sector_cap_pct, min_amount, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "top_n, limit_pct, stop_loss_pct, take_profit_pct, trailing_stop_pct, "
+                "max_holding_days, sector_cap_pct, min_amount, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (slot, data["style"], data["thesis"], data["invalidation"],
                  data["evaluation_focus"], data["risk_budget_pct"], data["max_weight_pct"],
                  data["rebalance_offset"], data["top_n"], data["limit_pct"],
-                 data["stop_loss_pct"], data["take_profit_pct"], data["max_holding_days"],
-                 data["sector_cap_pct"], data["min_amount"], now_iso()),
+                 data["stop_loss_pct"], data["take_profit_pct"], data["trailing_stop_pct"],
+                 data["max_holding_days"], data["sector_cap_pct"], data["min_amount"],
+                 now_iso()),
             )
             rows[slot] = {
                 **data,

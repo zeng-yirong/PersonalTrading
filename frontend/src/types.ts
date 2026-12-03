@@ -811,10 +811,19 @@ export interface BudgetProfile {
   raise_confirmation_days?: number
 }
 
+export interface ExitPreset {
+  key: 'none' | 'short' | 'mid' | 'long'
+  label: string
+  rule: ExitRule
+  evidence: string
+  confidence: 'baseline' | 'high' | 'medium'
+}
+
 export interface BacktestMeta {
   budget_profiles?: BudgetProfile[]
   defaults: BacktestDefaults
   limits: BacktestLimits
+  exits_presets?: ExitPreset[]
   rebalance_choices: number[]
   unsupported_fields: Record<string, string>
   supported_fields: string[]

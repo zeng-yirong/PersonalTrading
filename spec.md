@@ -589,7 +589,7 @@ GET  /api/research/overall/reports/{id}
 - **收盘判定、次日成交**：信号在当日收盘算，按 `fill` 在下一交易日卖出。满足 T+1；不用日线 high/low 猜盘中触价，跳空按实际成交价承担。
 - 触发顺序 stop → take → trail → time；调仓日整仓卖出优先，同一天不重复计数。
 - `spec.exits` 进 `to_dict()` 与 `/api/backtest/meta`；`metrics.exits` 记四类触发次数，`metrics.exit_rule` 回显参数；持仓带 `exit_reason` 与 `mae_pct` / `mfe_pct`（持有期最大浮亏 / 浮盈），用来说明规则是否 binding。
-- 默认全关；`0` 与不传等价，既有基线与历史结果不变。
+- 默认全关；`0` 与不传等价，既有基线与历史结果不变。`meta.exits_presets` 与 CLI `--exits` 提供按周期的推荐档：短线不设退出、中线止损 10%、长线移动止损 15%、止盈一律 0（依据见 reports/exits-verify-2026-12-03）。
 
 **验收**
 
@@ -609,6 +609,7 @@ GET  /api/research/overall/reports/{id}
 **实现**
 
 - `paper/service.py` 虚拟账户：按面板收盘价成交、100 股一手、费用走 `app/fees.py`（佣金万 2.5 最低 5 元 + 印花税 0.05% + 过户费 0.001%）；净值由交易重放，停牌沿用上一收盘。
+- 退出规则与回测共用 `app/exits.py`：收盘判定、次日成交（T+1）。按周期取 2026-12-03 的量化结论——短线不设个股退出、中线止损 10%、长线移动止损 15%，止盈与最长持有全关；旧档案按「仍是旧默认值」迁移，手工改过的不动。
 - 个股侧闸门接入**暂不启用**：当前只做整体研究里的确定性闸门，模拟盘硬拦截留到后续整体接入。
 - `paper/review.py`：每条推演冻结 as-of 日收盘价为入场价，算 T+5 / T+20 收益与相对沪深300 超额；看多需上涨、空仓 / 否决需下跌，|收益| < 1% 记中性；`prediction` 与 `trigger` 分开统计。
 

@@ -234,6 +234,7 @@ def describe() -> dict[str, Any]:
             "fill_choices": list(FILL_CHOICES),
             "exits": exit_rules.BOUNDS,
         },
+        "exits_presets": exit_rules.presets(),
         "rebalance_choices": list(REBALANCE_CHOICES),
         "unsupported_fields": UNSUPPORTED,
         "supported_fields": [name for name in BY_NAME if name not in UNSUPPORTED],
