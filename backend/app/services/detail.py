@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
 from app.data import intraday, store
@@ -163,6 +164,19 @@ def _watching(symbol: str) -> bool:
     return row is not None
 
 
+def _clean_json(value: Any) -> Any:
+    """DuckDB can return NaN/inf for sparse factor columns; Starlette refuses them."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _clean_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_clean_json(item) for item in value]
+    if isinstance(value, tuple):
+        return [_clean_json(item) for item in value]
+    return value
+
+
 def detail(symbol: str) -> Optional[dict[str, Any]]:
     # 只把面板查询放在 DuckDB 会话里；分时是网络请求（最坏 20+ 秒），
     # 放在会话里会一直占着只读连接，跨进程写到同一个库会被锁住。
@@ -180,7 +194,7 @@ def detail(symbol: str) -> Optional[dict[str, Any]]:
     payload["runs"] = _runs(symbol)
     payload["watching"] = _watching(symbol)
     payload["intraday"] = intraday.latest_or_cached(symbol)
-    return payload
+    return _clean_json(payload)
 
 
 def _aggregate(conn, symbol: str, period: str, limit: int) -> list[dict[str, Any]]:
@@ -227,10 +241,10 @@ def history(symbol: str, span: str = "1y", period: str = "day") -> Optional[dict
         bars = _chart(conn, symbol, limit) if period == "day" else _aggregate(
             conn, symbol, period, limit
         )
-    return {
+    return _clean_json({
         "symbol": symbol,
         "name": info["name"],
         "span": span,
         "period": period,
         "bars": bars,
-    }
+    })
