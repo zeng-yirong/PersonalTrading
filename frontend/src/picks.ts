@@ -47,6 +47,7 @@ export interface PickItem {
   primary_strategy_id?: string
   invalidation: string
   risk: string
+  since_return_pct?: number | null
   intent?: PickIntent
   sources: {
     strategy_id: string
@@ -64,6 +65,7 @@ export interface PickBatch {
   trade_date: string
   for_date: string | null
   target_is_today?: boolean
+  since_as_of?: string | null
   status: 'generated' | 'not_ready' | 'not_generated'
   reason: string
   fingerprint?: {

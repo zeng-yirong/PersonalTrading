@@ -13,6 +13,7 @@ const generationError = ref('')
 const currentError = ref('')
 const historyError = ref('')
 const hasLoaded = ref(false)
+const historyOpen = ref(false)
 const groupLabels = { short: '短线', mid: '中线', long: '长线' }
 const fields = ref<Record<string, ScreenField>>({})
 
@@ -66,6 +67,11 @@ function batchLabel(batch: PickBatch) {
 }
 function errorMessage(exc: unknown) {
   return exc instanceof Error ? exc.message : String(exc)
+}
+function historyAction(pick: PickItem | null) {
+  if (!pick) return '未生成'
+  const action = pick.intent?.action
+  return action && action !== '未评估' ? `${action} · ${operationMode(pick)}` : operationMode(pick)
 }
 async function sync(action: 'load' | 'generate' | 'force' = 'load') {
   if (pending.value) return
@@ -144,50 +150,39 @@ onActivated(() => { void sync(); void loadFields() })
         <article v-for="pick in current.picks" :key="pick.id" class="stock-card">
           <div class="stock-header">
             <h4>{{ pick.rank }}. {{ pick.name }} <span class="muted">{{ pick.symbol }}</span></h4>
+            <span v-if="pick.intent" class="intent-badge" :class="intentTone(pick.intent)">{{ pick.intent.action }}</span>
             <span class="mode">{{ operationMode(pick) }}</span>
             <span v-if="pick.industry" class="muted">{{ pick.industry }}</span>
+            <button class="btn ghost stock-open" :aria-label="`查看个股：${pick.name} ${pick.symbol}`" @click="emit('select', pick.symbol)">查看个股</button>
           </div>
-          <p v-if="pick.intent" class="agent-intent" :class="intentTone(pick.intent)">
-            <span class="intent-badge">{{ pick.intent.action }}</span>
-            <template v-if="pick.intent.action !== '未评估'">
-              优先级 {{ pick.intent.priority }} · {{ pick.intent.reason }}
-              <span v-if="pick.intent.evidence.length" class="muted">（引用 {{ pick.intent.evidence.join('、') }}）</span>
-              <span v-if="pick.intent.invalid" class="muted"> · 失效条件：{{ pick.intent.invalid }}</span>
-            </template>
-            <template v-else>{{ pick.intent.reason }}</template>
-          </p>
-          <p>
-            <b>推荐理由：</b>
-            <template v-if="primarySource(pick)">
-              主策略「{{ primarySource(pick)?.name }}」
-              <span v-if="pick.sources.length > 1" class="muted"> · 另有 {{ pick.sources.length - 1 }} 条策略命中</span>
-            </template>
-            <span v-else class="muted">未记录策略来源</span>
-          </p>
-          <ul v-if="primarySource(pick)?.matches.length" class="evidence">
-            <li v-for="(condition, index) in primarySource(pick)?.matches.slice(0, 2)" :key="index">{{ conditionText(condition) }}</li>
-          </ul>
-          <div class="operation">
-            <p><b>入场建议：</b>只看目标交易日开盘</p>
-            <p>入场区间 <strong>{{ entryRange(pick) }}</strong> · 参考仓位上限 <strong>{{ pick.max_position_pct }}%</strong></p>
-            <p class="muted">开盘价在区间内（含边界）且可买入时，可考虑按策略入场；否则跳过，不追价，不等盘中回落。</p>
-            <dl class="exit-guidance" aria-label="持仓后操作建议">
-              <div>
-                <dt>止盈</dt>
-                <dd>主策略未提供固定止盈价。若已在入场前设定止盈目标，达到目标后可按原计划分批减仓。</dd>
-              </div>
-              <div>
-                <dt>下跌应对（止损）</dt>
-                <dd v-if="pick.invalidation?.trim()">
-                  主策略失效条件：<strong>{{ pick.invalidation }}</strong>。一旦触发，可按退出计划减仓或离场，不以补仓代替止损。
-                </dd>
-                <dd v-else>未记录主策略失效条件，不给出参考止损价。入场前先明确可执行的退出条件。</dd>
-              </div>
-            </dl>
-          </div>
-          <div class="stock-footer">
-            <details>
-              <summary>策略明细与风险</summary>
+          <details class="pick-details">
+            <summary>查看详情</summary>
+            <p v-if="pick.intent" class="agent-intent" :class="intentTone(pick.intent)">
+              <template v-if="pick.intent.action !== '未评估'">
+                优先级 {{ pick.intent.priority }} · {{ pick.intent.reason }}
+                <span v-if="pick.intent.evidence.length" class="muted">（引用 {{ pick.intent.evidence.join('、') }}）</span>
+                <span v-if="pick.intent.invalid" class="muted"> · 失效条件：{{ pick.intent.invalid }}</span>
+              </template>
+              <template v-else>{{ pick.intent.reason }}</template>
+            </p>
+            <p>
+              <b>推荐理由：</b>
+              <template v-if="primarySource(pick)">
+                主策略「{{ primarySource(pick)?.name }}」
+                <span v-if="pick.sources.length > 1" class="muted"> · 另有 {{ pick.sources.length - 1 }} 条策略命中</span>
+              </template>
+              <span v-else class="muted">未记录策略来源</span>
+            </p>
+            <ul v-if="primarySource(pick)?.matches.length" class="evidence">
+              <li v-for="(condition, index) in primarySource(pick)?.matches.slice(0, 2)" :key="index">{{ conditionText(condition) }}</li>
+            </ul>
+            <div class="operation">
+              <p><b>入场建议：</b>只看目标交易日开盘</p>
+              <p>入场区间 <strong>{{ entryRange(pick) }}</strong> · 参考仓位上限 <strong>{{ pick.max_position_pct }}%</strong></p>
+              <p class="muted">开盘价在区间内（含边界）且可买入时，可考虑按策略入场；否则跳过，不追价，不等盘中回落。</p>
+            </div>
+            <div class="strategy-detail">
+              <h5>策略明细与风险</h5>
               <ul v-if="pick.sources.length" class="evidence">
                 <li v-for="source in pick.sources" :key="source.strategy_id">
                   <b>{{ source.name }}</b>（{{ groupLabels[source.horizon] }}）
@@ -199,9 +194,8 @@ onActivated(() => { void sync(); void loadFields() })
               </ul>
               <p v-else class="muted">未记录策略来源。</p>
               <p v-if="pick.risk" class="muted">{{ pick.risk }}</p>
-            </details>
-            <button class="btn ghost" :aria-label="`查看个股：${pick.name} ${pick.symbol}`" @click="emit('select', pick.symbol)">查看个股</button>
-          </div>
+            </div>
+          </details>
         </article>
       </div>
       <footer v-if="current" class="picks-footnote">
@@ -218,56 +212,98 @@ onActivated(() => { void sync(); void loadFields() })
     </section>
 
     <section class="picks-card">
-      <h3>前 5 个推荐日</h3>
-      <p class="muted">不包含上方当前清单。按信号交易日排列，展示当时保存的推荐清单。</p>
+      <div class="history-head">
+        <div>
+          <h3>前 5 个推荐日</h3>
+          <p class="muted">不包含上方当前清单。按信号交易日排列，展示当时保存的推荐清单。</p>
+        </div>
+        <button class="btn ghost" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+          {{ historyOpen ? '收起表格' : '展开表格' }}
+        </button>
+      </div>
       <p v-if="historyError" role="alert" class="picks-error">
         历史清单加载失败：{{ historyError }}<template v-if="history">（下方为上次加载的历史）</template>
       </p>
       <p v-else-if="hasLoaded && !history?.days.length" class="muted">暂无历史交易日。</p>
-      <details v-for="day in history?.days" :key="day.trade_date" class="history-day">
-        <summary>
-          <b>{{ day.trade_date }} → {{ day.for_date ?? '目标日期待确认' }}</b>
-          <span class="muted">{{ batchLabel(day) }}</span>
-        </summary>
-        <p v-if="!day.picks.length && day.reason" class="muted">{{ day.reason }}</p>
-        <div v-for="pick in day.picks" :key="pick.id" class="history-row">
-          <button class="btn ghost" @click="emit('select', pick.symbol)">{{ pick.name }} {{ pick.symbol }}</button>
-          <span class="mode">{{ operationMode(pick) }}</span>
-          <span v-if="pick.intent" class="intent-badge" :class="intentTone(pick.intent)">{{ pick.intent.action }}</span>
-          <span>主策略：{{ primarySource(pick)?.name ?? '未记录' }}</span>
-          <span>入场区间 {{ entryRange(pick) }}</span>
-        </div>
-      </details>
+      <div v-if="historyOpen && history?.days.length" class="history-table-wrap">
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th v-for="day in history.days" :key="day.trade_date">{{ day.trade_date }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td v-for="day in history.days" :key="day.trade_date" class="history-date-cell">
+                <div class="history-target">目标 {{ day.for_date || '—' }}</div>
+                <div v-if="day.picks.length" class="history-picks">
+                  <div v-for="pick in day.picks" :key="pick.id" class="history-pick">
+                    <button class="history-stock" @click="emit('select', pick.symbol)">
+                      {{ pick.name }} <span class="muted">{{ pick.symbol }}</span>
+                    </button>
+                    <div class="history-pick-meta">
+                      <span class="muted">{{ historyAction(pick) }}</span>
+                      <span class="since-return" :class="pick.since_return_pct == null ? '' : pick.since_return_pct >= 0 ? 'up' : 'down'"
+                            :title="`按推荐日收盘价到 ${day.since_as_of || '最新收盘'} 计算`">
+                        {{ pct(pick.since_return_pct) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="history-empty">{{ day.reason || '未生成' }}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-if="historyOpen && !history?.days.length && hasLoaded" class="muted">暂无可展示的推荐明细。</p>
     </section>
   </section>
 </template>
 
 <style scoped>
-.picks-panel { display: grid; gap: 1rem; padding: 1rem; }
-.batch-header, .stock-header, .history-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .85rem; }
+.picks-panel { display: grid; gap: .7rem; padding: .75rem; }
+.batch-header, .stock-header { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; }
 .batch-header { justify-content: space-between; align-items: start; }
 .batch-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
-.picks-header h2, .picks-card h3 { margin: 0 0 .4rem; }
-.picks-header p, .picks-card p { margin: .4rem 0; }
+.picks-header h2, .picks-card h3 { margin: 0 0 .3rem; }
+.picks-header p, .picks-card p { margin: .3rem 0; }
 .picks-header p, .muted { color: var(--muted); }
-.picks-card, .stock-card { min-width: 0; padding: 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
+.picks-card, .stock-card { min-width: 0; padding: .8rem; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow-wrap: anywhere; }
 .target-date { display: inline-block; margin-inline-start: .35rem; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 .batch-status { color: var(--text-soft); font-weight: 600; }
-.stock-list { display: grid; gap: .75rem; margin-top: .8rem; }
-.stock-card { background: var(--panel-2); }
-.stock-header h4 { margin: 0; font-size: 1rem; }
+.stock-list { display: grid; gap: .45rem; margin-top: .55rem; }
+.stock-card { background: var(--panel-2); padding: .7rem .8rem; }
+.stock-header h4 { margin: 0; font-size: .98rem; }
 .stock-header h4 span { margin-inline-start: .2rem; font-size: .85em; font-weight: normal; }
 .mode { border: 1px solid var(--accent-line); border-radius: .4rem; padding: .1rem .4rem; color: var(--accent-text); background: var(--accent-soft); white-space: nowrap; }
 .operation { margin: .65rem 0; padding: .35rem .75rem; background: var(--bg-soft); border-inline-start: 2px solid var(--accent); border-radius: .35rem; }
-.exit-guidance { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: .65rem 1rem; margin: .6rem 0 .4rem; padding-top: .6rem; border-top: 1px solid var(--border); }
-.exit-guidance dt { font-weight: 600; margin-bottom: .25rem; }
-.exit-guidance dd { margin: 0; color: var(--text-soft); }
-.stock-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem; }
-.stock-footer summary, .history-day summary { cursor: pointer; padding: .35rem 0; }
-.stock-footer summary { color: var(--accent-text); }
-.history-day { border-top: 1px solid var(--border); padding: .35rem 0; }
-.history-day summary .muted { margin-inline-start: .75rem; }
-.history-row { margin: .4rem 0 0 1rem; }
+.since-return { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.since-return.up { color: var(--up, #16a34a); }
+.since-return.down { color: var(--down, #dc2626); }
+.pick-details { margin: .15rem 0 .25rem; }
+.pick-details summary { cursor: pointer; color: var(--accent-text); padding: .2rem 0; }
+.strategy-detail { margin-top: .5rem; padding-top: .4rem; border-top: 1px dashed var(--border); }
+.strategy-detail h5 { margin: .2rem 0 .35rem; font-size: .92rem; }
+.stock-open { margin-inline-start: auto; }
+.history-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .8rem; }
+.history-head h3 { margin-bottom: .2rem; }
+.history-table-wrap { margin-top: .55rem; overflow: auto; border: 1px solid var(--border); border-radius: .45rem; }
+.history-table { width: 100%; border-collapse: collapse; font-size: .9em; table-layout: fixed; }
+.history-table th, .history-table td { padding: .45rem .6rem; border-bottom: 1px solid var(--border); text-align: left; }
+.history-table th { color: var(--muted); font-weight: 600; background: var(--bg-soft); white-space: nowrap; width: 20%; }
+.history-table td { vertical-align: top; white-space: normal; }
+.history-table tbody tr:last-child td { border-bottom: 0; }
+.history-table tbody tr:hover { background: var(--bg-soft); }
+.history-date-cell { min-width: 160px; }
+.history-target { margin-bottom: .35rem; color: var(--muted); font-size: .85em; }
+.history-picks { display: grid; gap: .3rem; }
+.history-pick { padding-top: .3rem; border-top: 1px dashed var(--border); }
+.history-pick:first-child { padding-top: 0; border-top: 0; }
+.history-pick-meta { display: flex; justify-content: space-between; gap: .4rem; margin-top: .15rem; font-size: .85em; }
+.history-empty { color: var(--muted); font-size: .85em; }
+.history-stock { border: 0; background: none; padding: 0; color: var(--accent-text); font: inherit; cursor: pointer; text-align: left; }
+.history-stock .muted { font-size: .9em; }
 .evidence { margin: .35rem 0 .65rem; padding-left: 1.3rem; overflow-wrap: anywhere; }
 .evidence li + li { margin-top: .35rem; }
 .agent-summary { margin: .5rem 0; padding: .4rem .7rem; background: var(--bg-soft); border-inline-start: 2px solid var(--accent); border-radius: .35rem; }

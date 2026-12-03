@@ -316,7 +316,7 @@ def _build_batch(day, target, past, force: bool = False):
             and prior_agent.get("status") in ("ok", "disabled")
         )
         if cacheable and not force:
-            return dict(existing, cached=True)
+            return _attach_since_returns(dict(existing, cached=True))
         # 上一次是「没拿到判断」（没 key、调用失败、部分失败）时允许重试，
         # 否则当天就再也不会有机会问模型。
         retry = bool(existing) and prior_agent.get("status") not in (None, "ok", "disabled")
@@ -339,15 +339,57 @@ def _build_batch(day, target, past, force: bool = False):
     saved = store.save(day, target, "generated", reason, version=VERSION,
                        fingerprint=identity, gate=gate, picks=picks, agent=agent_meta,
                        refresh_selection=True, force=force or retry)
-    return dict(saved, cached=False)
+    return _attach_since_returns(dict(saved, cached=False))
 
 
 PANEL_DOWN = "市场数据库被其他进程占用（可能正在同步），先显示最近一次保存的清单"
 
 
+def _attach_since_returns(batch):
+    """按推荐日收盘价 → 最新收盘价，给每只推荐补一个「推荐日至今」涨幅。"""
+    if not batch or not batch.get("picks"):
+        return batch
+    symbols = [str(pick.get("symbol")) for pick in batch["picks"] if pick.get("symbol")]
+    if not symbols:
+        return batch
+    try:
+        with panel.session(read_only=True) as conn:
+            latest = conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()
+            latest_day = latest[0] if latest else None
+            if latest_day is None:
+                return batch
+            rows = conn.execute(
+                f"SELECT symbol, close FROM daily WHERE trade_date = ? "
+                f"AND symbol IN ({', '.join('?' for _ in symbols)})",
+                [latest_day, *symbols],
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - 涨幅只是附加信息，不能拖垮清单
+        LOG.warning("推荐日至今涨幅读取失败：%s", exc)
+        return batch
+    closes = {str(symbol): close for symbol, close in rows}
+    output = dict(batch)
+    output["since_as_of"] = latest_day.isoformat()
+    output["picks"] = []
+    for pick in batch["picks"]:
+        enriched = dict(pick)
+        latest_close = closes.get(str(pick.get("symbol")))
+        base = pick.get("close")
+        try:
+            base_value = float(base)
+            latest_value = float(latest_close)
+            enriched["since_return_pct"] = (
+                round((latest_value / base_value - 1) * 100, 2)
+                if latest_close is not None and base_value > 0 else None
+            )
+        except (TypeError, ValueError):
+            enriched["since_return_pct"] = None
+        output["picks"].append(enriched)
+    return output
+
+
 def current(day=None):
     if day:
-        return store.get(day)
+        return _attach_since_returns(store.get(day))
     now = clock()
     try:
         past, target = _recommendation_window(now)
@@ -358,8 +400,10 @@ def current(day=None):
             return {"trade_date": None, "status": "not_generated",
                     "reason": PANEL_DOWN, "picks": [], "degraded": PANEL_DOWN}
         for_date = latest.get("for_date")
-        return {**latest, "target_is_today": for_date == now.date().isoformat(),
-                "degraded": PANEL_DOWN}
+        return _attach_since_returns(
+            {**latest, "target_is_today": for_date == now.date().isoformat(),
+             "degraded": PANEL_DOWN}
+        )
     if not past:
         return None
     latest = past[-1]
@@ -367,7 +411,9 @@ def current(day=None):
         "trade_date": latest.isoformat(), "status": "not_generated", "reason": "该信号日尚未生成", "picks": [],
     }
     target_date = batch["for_date"] if batch["status"] == "generated" else (target.isoformat() if target else None)
-    return {**batch, "for_date": target_date, "target_is_today": target_date == now.date().isoformat()}
+    return _attach_since_returns(
+        {**batch, "for_date": target_date, "target_is_today": target_date == now.date().isoformat()}
+    )
 
 
 def history():
@@ -376,7 +422,7 @@ def history():
     except Exception as exc:  # noqa: BLE001 - 面板被占用时用库里已有的批次撑住页面
         LOG.warning("今日推荐历史读取面板失败，回退到最近批次：%s", exc)
         rows = store.recent(6)
-        return {"days": [{**row, "target_is_today": False} for row in rows],
+        return {"days": [_attach_since_returns({**row, "target_is_today": False}) for row in rows],
                 "degraded": PANEL_DOWN}
     window = past[-6:]
     # The latest closed signal day belongs to the current card, even before generation.
@@ -385,9 +431,9 @@ def history():
         return {"days": []}
     saved = {row["trade_date"]: row for row in store.records(recent[0][0], recent[-1][0])}
     return {"days": [
-        saved.get(day.isoformat()) or {
+        _attach_since_returns(saved.get(day.isoformat()) or {
             "trade_date": day.isoformat(), "for_date": target.isoformat() if target else None,
             "status": "not_generated", "reason": "该交易日尚未生成", "picks": [],
-        }
+        })
         for day, target in reversed(recent)
     ]}
