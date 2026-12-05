@@ -1899,6 +1899,7 @@ export interface ExperienceItem {
   last_feedback_at: string | null
   as_of: string | null
   evidence_count: number
+  mature_evidence: number
   can_activate: boolean
   created_at: string
   updated_at: string

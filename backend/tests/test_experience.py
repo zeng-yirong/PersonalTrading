@@ -275,6 +275,99 @@ def test_feedback_updates_hits_and_auto_retires(app_db):
     ) == []
 
 
+def test_t5_candidate_matures_into_t20_without_double_counting(app_db):
+    with connection() as conn:
+        for run_id, day in ((1, "2026-11-20"), (2, "2026-11-21"), (3, "2026-11-22")):
+            _seed(
+                conn,
+                run_id,
+                f"60000{run_id}",
+                day,
+                position=30,
+                ret20=-5,
+                outcome="看多/错误",
+                ctx=_context(day),
+            )
+        conn.execute(
+            "UPDATE agent_reviews SET d20_date=NULL, d20_return=NULL, d20_excess=NULL, "
+            "outcome='待验证', d5_date='2026-12-04', d5_return=-5, d5_excess=-3"
+        )
+    experience.extract(horizon=5)
+    card = experience.list_experiences()[0]
+    assert card["evidence_count"] == 3
+    assert card["mature_evidence"] == 0
+    assert card["can_activate"] is False
+    with pytest.raises(ValueError, match="T\\+20 证据不足"):
+        experience.change_status(card["id"], "active", "T+5 还不能确认")
+
+    with connection() as conn:
+        conn.execute(
+            "UPDATE agent_reviews SET d20_date='2026-12-18', d20_return=-5, "
+            "d20_excess=-4, outcome='看多/错误'"
+        )
+    experience.extract(horizon=20)
+    card = experience.list_experiences()[0]
+    assert card["evidence_count"] == 3
+    assert card["mature_evidence"] == 3
+    assert card["can_activate"] is True
+
+
+def test_strategy_and_factor_failures_become_archive_cards(app_db):
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO strategies(id,name,query_json,params_json,source,status,created_at,horizon) "
+            "VALUES('s1','测试弱势策略','{}','{}','preset','watch','2026-12-05','mid')"
+        )
+        conn.execute(
+            "INSERT INTO strategy_runs(strategy_id,window,start,end,metrics_json,created_at) "
+            "VALUES('s1','2y','2024-12-04','2026-12-04',?,'2026-12-05')",
+            (
+                json.dumps(
+                    {
+                        "trades": 30,
+                        "excess_cagr_pct": -5.0,
+                        "max_drawdown_pct": -35.0,
+                        "hit_rate_pct": 40.0,
+                    }
+                ),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO factor_runs(created_at,spec_json,summary_json) "
+            "VALUES('2026-12-05',?,?)",
+            (
+                json.dumps({"end": "2026-12-05"}),
+                json.dumps(
+                    {
+                        "out_of_sample_period": {"end": "2026-12-05"},
+                        "factors": [
+                            {
+                                "name": "fd_test",
+                                "label": "测试因子",
+                                "ic_mean": 0.10,
+                                "out_of_sample": {"ic_mean": -0.06, "passed": False},
+                            }
+                        ],
+                    }
+                ),
+            ),
+        )
+
+    strategy = experience.extract_strategy()
+    factor = experience.extract_factors()
+    assert strategy["created"] == 1
+    assert factor["created"] == 1
+    cards = {item["source"]: item for item in experience.list_experiences()}
+    assert cards["strategy"]["status"] == "candidate"
+    assert cards["factor"]["status"] == "candidate"
+    assert "策略" in cards["strategy"]["lesson"]
+    assert "样本外" in cards["factor"]["lesson"]
+    # Archive cards intentionally use a trigger that decision features cannot match.
+    assert experience.recall(
+        experience.features_from_context(_context("2026-12-20")), as_of="2026-12-20"
+    ) == []
+
+
 def test_details_include_evidence(app_db):
     with connection() as conn:
         _seed(conn, 1, "600519", "2026-11-20", position=30, ret20=-5, outcome="看多/错误", ctx=_context("2026-11-20"))

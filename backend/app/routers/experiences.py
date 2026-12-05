@@ -51,7 +51,7 @@ async def experience_recalls(
 
 @router.post("/extract")
 async def extract_experiences() -> dict:
-    return experience.extract()
+    return experience.extract_all()
 
 
 @router.post("/feedback")

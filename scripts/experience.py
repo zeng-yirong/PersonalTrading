@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     init_db()
 
     if args.command == "extract":
-        print(json.dumps(experience.extract(), ensure_ascii=False, indent=2))
+        print(json.dumps(experience.extract_all(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "stats":
         print(json.dumps(experience.stats(), ensure_ascii=False, indent=2))

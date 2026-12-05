@@ -232,6 +232,7 @@ onActivated(load)
             <th>经验</th>
             <th>触发</th>
             <th>证据</th>
+            <th>T+20</th>
             <th>置信</th>
             <th>命中/误报</th>
             <th>学习日</th>
@@ -245,6 +246,7 @@ onActivated(load)
             <td>{{ item.lesson }}</td>
             <td class="mono">{{ triggerText(item) }}</td>
             <td class="mono">{{ item.evidence_count }}</td>
+            <td class="mono">{{ item.mature_evidence }}</td>
             <td class="mono">{{ item.confidence }}</td>
             <td class="mono">{{ item.hits }}/{{ item.misses }}</td>
             <td class="mono">{{ item.as_of || '—' }}</td>

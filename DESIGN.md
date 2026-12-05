@@ -263,9 +263,9 @@ Skill 版本进化统一遵循 [spec §3.0.1](spec.md#301-技能进化)。`strat
 
 这条措辞是必要的：模型很容易把历史价格当今日价格。
 
-### 5.3 经验记忆（P8-0 ~ P8-4）
+### 5.3 经验记忆（P8-0 ~ P8-5）
 
-`agents/experience.py` 把复盘里的可复用教训抽成结构化卡片：`scope`（market / industry / decision / role）、`trigger`（决策前可判定的条件）、`lesson`、`action`、`evidence`、`confidence`、`status`。P8-0 只从 `agent_reviews` 抽候选（逆风加仓 / 强市空仓 / 超买追多），按 fingerprint 去重合并证据；推演开始时只写 `experience_recalls`（`injected=0`）。P8-1 加证据门槛与人工确认：≥3 条独立证据且写了 reason 才能升 active，退役同样要 reason；candidate / retired 都不进召回。P8-2 把 active 卡按决策前特征召回 top 2，作为独立块「经验（不是事实）」注入交易员 / 风控负责人，报告头显示条数。P8-3 用 `evaluation()` 算影子召回精确率（只有失败型卡计命中），`paired` 固定 3.1 记忆、只切 active 经验做 on/off 配对；经验稳定后 `graduate()` 固化到 skill / guard / manual 并退役，卡片留档。P8-4 把闭环补上：`feedback()` 按复盘结果回写命中/误报，重算置信度；active 卡误报 ≥2 且不低于命中时自动退役，重复调用靠 `judged` 标记不重复计数。
+`agents/experience.py` 把复盘里的可复用教训抽成结构化卡片：`scope`（market / industry / decision / role）、`trigger`（决策前可判定的条件）、`lesson`、`action`、`evidence`、`confidence`、`status`。P8-0 只从 `agent_reviews` 抽候选（逆风加仓 / 强市空仓 / 超买追多），按 fingerprint 去重合并证据；推演开始时只写 `experience_recalls`（`injected=0`）。P8-1 加证据门槛与人工确认：≥3 条独立证据且写了 reason 才能升 active，退役同样要 reason；candidate / retired 都不进召回。P8-2 把 active 卡按决策前特征召回 top 2，作为独立块「经验（不是事实）」注入交易员 / 风控负责人，报告头显示条数。P8-3 用 `evaluation()` 算影子召回精确率（只有失败型卡计命中），`paired` 固定 3.1 记忆、只切 active 经验做 on/off 配对；经验稳定后 `graduate()` 固化到 skill / guard / manual 并退役，卡片留档。P8-4 把闭环补上：`feedback()` 按复盘结果回写命中/误报，重算置信度；active 卡误报 ≥2 且不低于命中时自动退役，重复调用靠 `judged` 标记不重复计数。P8-5 补早筛与来源：T+5 先出候选（置信度封顶 55、不能晋级），T+20 原地升级且不重复计数；`extract_strategy()` / `extract_factors()` 把失败策略与样本外翻转因子写成 candidate 归档卡，触发条件刻意不匹配决策特征，只供人审核、不自动注入。
 
 ---
 

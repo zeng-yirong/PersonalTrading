@@ -207,6 +207,17 @@ def _recency(as_of: Optional[str], today: Optional[str]) -> float:
     return math.exp(-max(0, days) / 90.0)
 
 
+def _horizon(item: dict[str, Any]) -> int:
+    try:
+        return int(item.get("horizon") or 20)
+    except (TypeError, ValueError):
+        return 20
+
+
+def _mature_count(items: list[dict[str, Any]]) -> int:
+    return sum(1 for item in items if _horizon(item) >= 20)
+
+
 def _item(row: Any) -> dict[str, Any]:
     evidence = json.loads(row["evidence_json"] or "[]")
     return {
@@ -233,7 +244,11 @@ def _item(row: Any) -> dict[str, Any]:
         ),
         "as_of": row["as_of"],
         "evidence_count": len(evidence),
-        "can_activate": row["status"] == "candidate" and len(evidence) >= ACTIVE_MIN_EVIDENCE,
+        "mature_evidence": _mature_count(evidence),
+        "can_activate": (
+            row["status"] == "candidate"
+            and _mature_count(evidence) >= ACTIVE_MIN_EVIDENCE
+        ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "version": row["version"],
@@ -251,12 +266,13 @@ def upsert_card(
     evidence: dict[str, Any],
     source: str = "paper",
     as_of: Optional[str] = None,
+    confidence_cap: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Create/merge a candidate card from a non-review source (e.g. paper books).
+    """Create/merge a candidate card from any non-review source.
 
-    Evidence is deduplicated by ``(kind, ref_id)`` so replaying the same book day
-    cannot inflate the count. Cards stay ``candidate``; injecting them is a
-    separate, deliberate step.
+    Evidence is deduplicated by ``(kind, ref_id)`` so replaying the same source
+    cannot inflate the count. A T+5 observation may later be upgraded in place by
+    the same run's T+20 evidence; the count does not double.
     """
     ensure_schema()
     fingerprint = _fingerprint(scope, scope_key, trigger, lesson)
@@ -265,6 +281,9 @@ def upsert_card(
             "SELECT * FROM experiences WHERE fingerprint = ?", (fingerprint,)
         ).fetchone()
         if row is None:
+            confidence = _confidence(1)
+            if confidence_cap is not None:
+                confidence = min(confidence, confidence_cap)
             conn.execute(
                 "INSERT INTO experiences(fingerprint, scope, scope_key, source, trigger_json, "
                 "lesson, action_json, evidence_json, confidence, status, as_of, created_at, "
@@ -274,26 +293,40 @@ def upsert_card(
                     json.dumps(trigger, ensure_ascii=False), lesson,
                     json.dumps(action, ensure_ascii=False),
                     json.dumps([evidence], ensure_ascii=False),
-                    _confidence(1), _iso(as_of), now_iso(), now_iso(),
+                    confidence, _iso(as_of), now_iso(), now_iso(),
                 ),
             )
             return {"created": True, "status": "candidate", "fingerprint": fingerprint}
         items = json.loads(row["evidence_json"] or "[]")
         key = (evidence.get("kind"), evidence.get("ref_id"))
-        if any((item.get("kind"), item.get("ref_id")) == key for item in items):
-            return {"created": False, "merged": False, "status": row["status"],
-                    "fingerprint": fingerprint}
-        items.append(evidence)
+        index = next(
+            (i for i, item in enumerate(items)
+             if (item.get("kind"), item.get("ref_id")) == key),
+            None,
+        )
+        if index is not None:
+            old = items[index]
+            if _horizon(evidence) <= _horizon(old):
+                return {"created": False, "merged": False, "status": row["status"],
+                        "fingerprint": fingerprint}
+            items[index] = evidence
+            upgraded = True
+        else:
+            items.append(evidence)
+            upgraded = False
         payload = json.dumps(items[-80:], ensure_ascii=False)
         confidence = _confidence(len(items))
+        if confidence_cap is not None:
+            confidence = min(confidence, confidence_cap)
         latest = max(filter(None, [_iso(row["as_of"]), _iso(as_of)]), default=None)
         conn.execute(
             "UPDATE experiences SET evidence_json = ?, confidence = ?, as_of = ?, "
             "updated_at = ?, version = version + 1 WHERE id = ?",
             (payload, confidence, latest, now_iso(), row["id"]),
         )
-        return {"created": False, "merged": True, "status": row["status"],
-                "fingerprint": fingerprint, "evidence_count": len(items)}
+        return {"created": False, "merged": True, "upgraded": upgraded,
+                "status": row["status"], "fingerprint": fingerprint,
+                "evidence_count": len(items)}
 
 
 def _patterns(features: dict[str, Any], position: float, outcome: str) -> list[dict]:
@@ -337,23 +370,59 @@ def _patterns(features: dict[str, Any], position: float, outcome: str) -> list[d
                 "scope": "decision",
                 "scope_key": "chase_overbought",
                 "trigger": {"rsi14_gte": 65, "close_vs_ma20_gte": 3},
-                "lesson": "RSI14 ≥65 且偏离 MA20 ≥3% 时追多，20 日事后错误率偏高；等回踩再建仓",
+                "lesson": "RSI14 ≥65 且偏离 MA20 ≥3% 时追多，事后错误率偏高；等回踩再建仓",
                 "action": {"entry": "wait_pullback"},
             }
         )
     return cards
 
 
-def extract(limit: Optional[int] = None) -> dict[str, int]:
-    """Build/merge candidate cards from judged reviews. Idempotent."""
+def _review_stance(action: Any, position: float) -> str:
+    text = str(action or "")
+    if "批准" in text and position > 0:
+        return "看多"
+    if "否决" in text:
+        return "否决"
+    if position <= 0:
+        return "空仓"
+    return "未定"
+
+
+def _review_judge(stance: str, ret: Optional[float]) -> str:
+    if ret is None:
+        return "待验证"
+    if abs(ret) < 1.0:
+        return "中性区间"
+    if stance == "看多":
+        return "正确" if ret > 0 else "错误"
+    if stance in {"否决", "空仓"}:
+        return "正确" if ret < 0 else "错误"
+    return "未定"
+
+
+def extract(limit: Optional[int] = None, horizon: int = 20) -> dict[str, int]:
+    """Build/merge candidate cards from reviews at T+5 or T+20. Idempotent."""
     ensure_schema()
-    sql = (
-        "SELECT v.run_id, v.symbol, v.position_pct, v.d20_return, v.d20_excess, "
-        "v.outcome, v.entry_date, v.d20_date, r.context_json, r.verdict "
-        "FROM agent_reviews v JOIN agent_runs r ON r.id = v.run_id "
-        "WHERE v.d20_return IS NOT NULL AND r.context_json IS NOT NULL "
-        "ORDER BY v.run_id"
-    )
+    if horizon not in (5, 20):
+        raise ValueError("horizon 只能是 5 或 20")
+    if horizon == 20:
+        sql = (
+            "SELECT v.run_id, v.symbol, v.action, v.position_pct, "
+            "v.d20_return AS ret, v.d20_excess AS excess, v.d20_date AS outcome_date, "
+            "v.outcome AS stored_outcome, v.entry_date, r.context_json, r.verdict "
+            "FROM agent_reviews v JOIN agent_runs r ON r.id = v.run_id "
+            "WHERE v.d20_return IS NOT NULL AND r.context_json IS NOT NULL "
+            "ORDER BY v.run_id"
+        )
+    else:
+        sql = (
+            "SELECT v.run_id, v.symbol, v.action, v.position_pct, "
+            "v.d5_return AS ret, v.d5_excess AS excess, v.d5_date AS outcome_date, "
+            "NULL AS stored_outcome, v.entry_date, r.context_json, r.verdict "
+            "FROM agent_reviews v JOIN agent_runs r ON r.id = v.run_id "
+            "WHERE v.d5_return IS NOT NULL AND r.context_json IS NOT NULL "
+            "ORDER BY v.run_id"
+        )
     params: list[Any] = []
     if limit:
         sql += " LIMIT ?"
@@ -362,75 +431,226 @@ def extract(limit: Optional[int] = None) -> dict[str, int]:
         rows = conn.execute(sql, params).fetchall()
 
     created = merged = skipped = 0
-    with connection() as conn:
-        for row in rows:
-            try:
-                ctx = json.loads(row["context_json"] or "{}")
-            except (TypeError, ValueError):
+    for row in rows:
+        try:
+            ctx = json.loads(row["context_json"] or "{}")
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        verdict = json.loads(row["verdict"]) if row["verdict"] else {}
+        position = _as_float(row["position_pct"])
+        if position is None:
+            position = _as_float(verdict.get("final_position_pct")) or 0.0
+        features = features_from_context(ctx)
+        outcome = str(row["stored_outcome"] or "")
+        if "正确" not in outcome and "错误" not in outcome:
+            outcome = _review_judge(
+                _review_stance(row["action"], position), _as_float(row["ret"])
+            )
+        if "正确" not in outcome and "错误" not in outcome:
+            skipped += 1
+            continue
+        learned_at = _iso(row["outcome_date"]) or _iso(row["entry_date"])
+        evidence = {
+            "kind": "review",
+            "ref_id": int(row["run_id"]),
+            "symbol": row["symbol"],
+            "date": _iso(row["entry_date"]),
+            "outcome_date": learned_at,
+            "metric": row["ret"],
+            "excess": row["excess"],
+            "outcome": outcome,
+            "horizon": horizon,
+        }
+        for card in _patterns(features, position, outcome):
+            result = upsert_card(
+                scope=card["scope"],
+                scope_key=card["scope_key"],
+                trigger=card["trigger"],
+                lesson=card["lesson"],
+                action=card["action"],
+                evidence=evidence,
+                source="review",
+                as_of=learned_at,
+                confidence_cap=55 if horizon == 5 else None,
+            )
+            if result.get("created"):
+                created += 1
+            elif result.get("merged"):
+                merged += 1
+            else:
                 skipped += 1
-                continue
-            verdict = json.loads(row["verdict"]) if row["verdict"] else {}
-            position = _as_float(row["position_pct"])
-            if position is None:
-                position = _as_float(verdict.get("final_position_pct")) or 0.0
-            features = features_from_context(ctx)
-            outcome = str(row["outcome"] or "")
-            learned_at = _iso(row["d20_date"]) or _iso(row["entry_date"])
-            evidence = {
-                "kind": "review",
-                "ref_id": int(row["run_id"]),
-                "symbol": row["symbol"],
-                "date": _iso(row["entry_date"]),
-                "metric": row["d20_return"],
-                "excess": row["d20_excess"],
-                "outcome": outcome,
-            }
-            for card in _patterns(features, position, outcome):
-                fp = _fingerprint(
-                    card["scope"], card["scope_key"], card["trigger"], card["lesson"]
-                )
-                existing = conn.execute(
-                    "SELECT * FROM experiences WHERE fingerprint = ?", (fp,)
-                ).fetchone()
-                if existing:
-                    items = json.loads(existing["evidence_json"] or "[]")
-                    if any(int(item.get("ref_id") or -1) == evidence["ref_id"] for item in items):
-                        skipped += 1
-                        continue
-                    items.append(evidence)
-                    payload = json.dumps(items[-80:], ensure_ascii=False)
-                    if len(payload) > MAX_EVIDENCE_JSON:
-                        payload = json.dumps(items[-40:], ensure_ascii=False)
-                    confidence = _confidence(len(items))
-                    as_of = max(filter(None, [_iso(existing["as_of"]), learned_at]), default=None)
-                    conn.execute(
-                        "UPDATE experiences SET evidence_json = ?, confidence = ?, "
-                        "as_of = ?, updated_at = ?, version = version + 1 WHERE id = ?",
-                        (payload, confidence, as_of, now_iso(), existing["id"]),
-                    )
-                    merged += 1
-                else:
-                    conn.execute(
-                        "INSERT INTO experiences(fingerprint, scope, scope_key, source, "
-                        "trigger_json, lesson, action_json, evidence_json, confidence, "
-                        "status, as_of, created_at, updated_at) "
-                        "VALUES(?, ?, ?, 'review', ?, ?, ?, ?, ?, 'candidate', ?, ?, ?)",
-                        (
-                            fp,
-                            card["scope"],
-                            card["scope_key"],
-                            json.dumps(card["trigger"], ensure_ascii=False),
-                            card["lesson"],
-                            json.dumps(card["action"], ensure_ascii=False),
-                            json.dumps([evidence], ensure_ascii=False),
-                            _confidence(1),
-                            learned_at,
-                            now_iso(),
-                            now_iso(),
-                        ),
-                    )
-                    created += 1
     return {"created": created, "merged": merged, "skipped": skipped}
+
+
+def extract_strategy(limit: int = 20) -> dict[str, int]:
+    """Archive decision-scope cards for strategies that failed 2-year validation.
+
+    These cards deliberately use a trigger that decision-time features cannot
+    match. They are human-review knowledge, not auto-injected advice.
+    """
+    ensure_schema()
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT r.*, s.name AS strategy_name, s.horizon, s.status AS strategy_status "
+            "FROM strategy_runs r JOIN strategies s ON s.id = r.strategy_id "
+            "WHERE r.window = '2y' AND s.status IN ('candidate', 'watch', 'champion') "
+            "AND r.id = (SELECT MAX(r2.id) FROM strategy_runs r2 "
+            "            WHERE r2.strategy_id = r.strategy_id AND r2.window = '2y') "
+            "ORDER BY r.id DESC LIMIT ?",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+    created = merged = skipped = 0
+    for row in rows:
+        try:
+            metrics = json.loads(row["metrics_json"] or "{}")
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        trades = _as_float(metrics.get("trades")) or 0
+        excess = _as_float(metrics.get("excess_cagr_pct"))
+        drawdown = _as_float(metrics.get("max_drawdown_pct"))
+        hit = _as_float(metrics.get("hit_rate_pct"))
+        failed = (
+            trades >= 20
+            and (
+                (excess is not None and excess <= -2)
+                or (drawdown is not None and drawdown <= -30)
+                or (hit is not None and hit < 45)
+            )
+        )
+        if not failed:
+            continue
+        lesson = (
+            f"策略「{row['strategy_name']}」2 年验证未过："
+            f"超额 {excess:.1f}% / 回撤 {drawdown:.1f}% / 胜率 {hit:.1f}%；"
+            "不要复用其选股方向，先回观察池"
+            if None not in (excess, drawdown, hit)
+            else f"策略「{row['strategy_name']}」2 年验证未过；不要复用其选股方向"
+        )
+        evidence = {
+            "kind": "strategy_run",
+            "ref_id": int(row["id"]),
+            "strategy_id": row["strategy_id"],
+            "date": _iso(row["end"]),
+            "metric": excess,
+            "excess": excess,
+            "outcome": "验证失败",
+            "horizon": 20,
+            "window": row["window"],
+        }
+        result = upsert_card(
+            scope="decision",
+            scope_key="strategy_validation",
+            trigger={"strategy_validation_failed": 1},
+            lesson=lesson,
+            action={
+                "target": "strategy",
+                "strategy_id": row["strategy_id"],
+                "action": "observe_only",
+            },
+            evidence=evidence,
+            source="strategy",
+            as_of=_iso(row["end"]),
+            confidence_cap=55,
+        )
+        if result.get("created"):
+            created += 1
+        elif result.get("merged"):
+            merged += 1
+        else:
+            skipped += 1
+    return {"created": created, "merged": merged, "skipped": skipped}
+
+
+def extract_factors(limit: int = 5) -> dict[str, int]:
+    """Archive cards for factors whose out-of-sample IC flipped or failed.
+
+    Same rule as strategy cards: trigger is intentionally non-matching, so these
+    stay review material instead of leaking into every decision prompt.
+    """
+    ensure_schema()
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM factor_runs ORDER BY id DESC LIMIT ?",
+            (max(1, min(int(limit), 50)),),
+        ).fetchall()
+    created = merged = skipped = 0
+    for row in rows:
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        period = summary.get("out_of_sample_period") or {}
+        day = _iso(period.get("end")) or _iso((summary.get("config") or {}).get("end"))
+        for factor in summary.get("factors") or []:
+            if not isinstance(factor, dict):
+                continue
+            name = factor.get("name")
+            full_ic = _as_float(factor.get("ic_mean"))
+            oos = factor.get("out_of_sample") or {}
+            oos_ic = _as_float(oos.get("ic_mean"))
+            flipped = (
+                full_ic is not None and oos_ic is not None
+                and full_ic * oos_ic < 0
+                and abs(full_ic) >= 0.01 and abs(oos_ic) >= 0.01
+            )
+            oos_failed = oos.get("passed") is False
+            if not name or not (flipped or oos_failed):
+                continue
+            lesson = (
+                f"因子「{factor.get('label') or name}」样本外 IC 符号翻转"
+                f"（全样本 {full_ic:+.4f} / 样本外 {oos_ic:+.4f}），"
+                "方向不稳，不能单独作为买卖依据"
+                if flipped
+                else f"因子「{factor.get('label') or name}」样本外复核未过，先停用或观察"
+            )
+            evidence = {
+                "kind": "factor_run",
+                "ref_id": int(row["id"]),
+                "factor": name,
+                "date": day,
+                "metric": oos_ic,
+                "excess": None,
+                "outcome": "样本外失败",
+                "horizon": 20,
+            }
+            result = upsert_card(
+                scope="decision",
+                scope_key=f"factor:{name}",
+                trigger={"factor_oos_failed": 1},
+                lesson=lesson,
+                action={"target": "factor", "factor": name, "action": "observe_only"},
+                evidence=evidence,
+                source="factor",
+                as_of=day,
+                confidence_cap=55,
+            )
+            if result.get("created"):
+                created += 1
+            elif result.get("merged"):
+                merged += 1
+            else:
+                skipped += 1
+    return {"created": created, "merged": merged, "skipped": skipped}
+
+
+def extract_all(limit: Optional[int] = None) -> dict[str, Any]:
+    """Full write path: T+5 early candidates, T+20 maturity, strategy, factor."""
+    early = extract(limit=limit, horizon=5)
+    review = extract(limit=limit, horizon=20)
+    strategy = extract_strategy()
+    factor = extract_factors()
+    return {
+        "created": sum(x["created"] for x in (early, review, strategy, factor)),
+        "merged": sum(x["merged"] for x in (early, review, strategy, factor)),
+        "skipped": sum(x["skipped"] for x in (early, review, strategy, factor)),
+        "review_t5": early,
+        "review_t20": review,
+        "strategy": strategy,
+        "factor": factor,
+    }
 
 
 # -------------------------------------------------------------------- recall
@@ -543,9 +763,10 @@ def change_status(
             raise ValueError(f"不允许 {current} → {target}")
         if target == "active":
             evidence = json.loads(row["evidence_json"] or "[]")
-            if len(evidence) < ACTIVE_MIN_EVIDENCE:
+            mature = _mature_count(evidence)
+            if mature < ACTIVE_MIN_EVIDENCE:
                 raise ValueError(
-                    f"证据不足：{len(evidence)}/{ACTIVE_MIN_EVIDENCE}，先积累独立复盘"
+                    f"T+20 证据不足：{mature}/{ACTIVE_MIN_EVIDENCE}，T+5 候选不能升 active"
                 )
         if not note:
             raise ValueError("状态变更必须写理由")
