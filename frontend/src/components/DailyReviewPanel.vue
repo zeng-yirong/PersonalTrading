@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import type { DailyReport, DailySentiment, DailyToday, TopicReportSummary } from '../types'
+import MarketBudgetPanel from './MarketBudgetPanel.vue'
 
 const day = ref<DailyToday | null>(null)
 const selected = ref<DailyReport | null>(null)
@@ -17,9 +18,14 @@ let ticker: ReturnType<typeof setInterval> | null = null
 let startedAt = 0
 
 const report = computed(() => selected.value ?? day.value?.report ?? null)
-const marketBudget = computed(() => selected.value
-  ? selected.value.market_budget
-  : day.value?.market_budget)
+const marketBudget = computed(() => (
+  selected.value?.market_budget ?? day.value?.market_budget
+) ?? null)
+const marketBudgetSeries = computed(() => {
+  const selectedSeries = selected.value?.market_budget_series
+  if (selectedSeries?.length) return selectedSeries
+  return day.value?.market_budget_series ?? []
+})
 const history = computed<TopicReportSummary[]>(() => day.value?.history ?? [])
 const audit = computed(() => report.value?.number_audit ?? null)
 const review = computed(() => report.value?.yesterday_review ?? day.value?.yesterday_review ?? null)
@@ -226,32 +232,6 @@ function shortState(value?: string | null) {
     <div v-if="error" class="error-bar">{{ error }}</div>
     <div v-if="loading" class="sub-meta">读取日报中…</div>
 
-    <section v-if="marketBudget" class="daily-chart-card daily-budget" aria-label="市场仓位控制">
-      <div class="daily-chart-head">
-        <div>
-          <h3>市场仓位控制 <span class="badge">{{ marketBudget.label }}</span></h3>
-          <div v-if="marketBudget.as_of" class="sub-meta">行情日期：{{ marketBudget.as_of }}</div>
-        </div>
-        <div>
-          <span class="sub-meta">总仓位上限：</span>
-          <strong class="daily-position">
-            {{ marketBudget.cap_pct == null ? '无法判定' : `${marketBudget.cap_pct}%` }}
-          </strong>
-        </div>
-      </div>
-      <p v-if="marketBudget.raw_caps" class="sub-meta">
-        确认前 v5 上限：上一交易日 {{ marketBudget.raw_caps[0] }}% · 当日 {{ marketBudget.raw_caps[1] }}%
-      </p>
-      <p v-if="marketBudget.state === 'unavailable'" class="sub-meta">
-        {{ marketBudget.reasons.join('；') }}
-      </p>
-      <details v-else-if="marketBudget.reasons.length" class="daily-risks">
-        <summary>判定依据</summary>
-        <p v-for="(reason, index) in marketBudget.reasons" :key="index">{{ reason }}</p>
-      </details>
-      <p class="sub-meta">这是策略给出的市场风险上限，不是账户实际仓位，也不代表当日必然调仓。</p>
-    </section>
-
     <template v-if="report">
       <div class="daily-hero">
         <div class="daily-hero-top">
@@ -452,6 +432,8 @@ function shortState(value?: string | null) {
       <p>生成后会得到：今日总结、大盘/情绪/风格三块状态、板块分析、操作建议、明日观察；昨日观察对照放在最后。</p>
       <button class="btn primary" @click="start">生成今日复盘</button>
     </div>
+
+    <MarketBudgetPanel :budget="marketBudget" :series="marketBudgetSeries" />
   </section>
 </template>
 
@@ -484,8 +466,6 @@ function shortState(value?: string | null) {
 .daily-chart-card { margin-top: 10px; padding: 10px 14px 6px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--panel); }
 .daily-chart-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
 .daily-chart-head h3 { margin: 0 0 2px; font-size: 14px; }
-.daily-budget { padding-bottom: 10px; }
-.daily-budget p.sub-meta { margin: 6px 0 0; }
 .daily-chart-now { display: flex; gap: 7px; align-items: baseline; }
 .daily-chart-now strong { font-size: 22px; }
 .daily-chart-now span { color: var(--muted); font-size: 11px; }

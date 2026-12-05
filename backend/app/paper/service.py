@@ -43,6 +43,10 @@ class PaperError(RuntimeError):
     pass
 
 
+class PaperGateBlocked(PaperError):
+    """Research gate forbids new risk; HTTP maps this to 409."""
+
+
 def market_now() -> datetime:
     """Wall clock in the A-share timezone. Tests freeze this to stay deterministic."""
     return datetime.now(MARKET_TZ)
@@ -151,8 +155,17 @@ def _forget_book_memories(conn, ref_ids: list[int]) -> None:
 
 
 # ------------------------------------------------------------------ trading
-def _buy_budget(day: date) -> float:
+def _buy_budget(day: date, symbol: str) -> float:
     from app.backtest import budget
+    from app.overall import gate as gate_engine
+    from app.overall import store as gate_store
+
+    gate = gate_store.latest_gate()
+    if gate and gate.get("as_of") == day.isoformat():
+        industry = (store.get_symbol(symbol) or {}).get("industry")
+        ok, why = gate_engine.industry_allowed(gate, industry)
+        if not ok:
+            raise PaperGateBlocked(f"研究闸门：{why}；卖出不受限制")
 
     with store.session(read_only=True) as market:
         latest = market.execute("SELECT max(trade_date) FROM daily").fetchone()[0]
@@ -197,7 +210,7 @@ def trade(
     gross = round(shares * price, 2)
     fee = _fees(side, gross)
     name = (store.get_symbol(symbol) or {}).get("name") or symbol
-    buy_cap = _buy_budget(day) if side == "buy" else None
+    buy_cap = _buy_budget(day, symbol) if side == "buy" else None
 
     post_buy_adj = None
     with connection() as conn:

@@ -37,9 +37,11 @@ def returns_of(nav: list[list[Any]]) -> dict[str, float]:
     return out
 
 
-def correlation(a: dict[str, float], b: dict[str, float]) -> Optional[float]:
+def correlation(
+    a: dict[str, float], b: dict[str, float], min_overlap: int = MIN_OVERLAP,
+) -> Optional[float]:
     common = sorted(set(a) & set(b))
-    if len(common) < MIN_OVERLAP:
+    if len(common) < min_overlap:
         return None
     xs = [a[day] for day in common]
     ys = [b[day] for day in common]

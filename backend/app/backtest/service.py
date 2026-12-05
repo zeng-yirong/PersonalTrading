@@ -10,6 +10,7 @@ snapshot of the database. The simulation itself is pure Python.
 from __future__ import annotations
 
 import threading
+import time
 from datetime import date
 from typing import Any, Optional
 
@@ -23,6 +24,7 @@ from app.screener import query as screen_query
 # DuckDB allows a single writer; two simultaneous backtests from the UI would
 # otherwise collide on the temporary feature table.
 RUN_LOCK = threading.Lock()
+_BUDGET_CURVES_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
 MIN_SIGNALS = 3
 
@@ -62,11 +64,132 @@ def meta() -> dict[str, Any]:
     return described
 
 
-def run(payload: dict[str, Any]) -> dict[str, Any]:
+def run(payload: dict[str, Any], *, context: Optional["Batch"] = None,
+        with_comparisons: bool = True) -> dict[str, Any]:
     first, last, _ = panel_bounds()
     spec, warnings = spec_module.from_dict(payload, first, last)
     source_run_id = _source_run(payload.get("source_run_id"))
-    result = execute(spec, warnings, source_run_id=source_run_id)
+    result = execute(spec, warnings, source_run_id=source_run_id,
+                     context=context, with_comparisons=with_comparisons)
+    return result
+
+
+class Batch:
+    """批量回测里复用"与策略无关"的重活：特征物化、市场预算、基准。
+
+    这三样只取决于 ``(窗口起点, 终点, 调仓周期, 预算模式)``，而一批 80 条策略
+    通常只有 3 个调仓周期 × 2 个窗口。以前每条策略都重算一遍，整批 60–75 分钟；
+    共享后特征只建 6 次左右。
+
+    用法::
+
+        with Batch() as batch:
+            for payload in payloads:
+                run(payload, context=batch, with_comparisons=False)
+    """
+
+    def __init__(self) -> None:
+        self._session = None
+        self.conn = None
+        self._features: Optional[tuple] = None
+        self._budgets: dict[tuple, dict] = {}
+        self._benchmark: dict[tuple, tuple] = {}
+
+    def __enter__(self) -> "Batch":
+        self._session = panel.session(read_only=True)
+        self.conn = self._session.__enter__()
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        result = self._session.__exit__(*exc_info) if self._session else False
+        self._session = self.conn = None
+        return bool(result)
+
+    def prepare(self, spec, days, signals):
+        """确保当前窗口的特征与预算就绪；返回 ``(budgets, benchmark, endpoints)``。"""
+        key = (spec.start, spec.end, spec.rebalance)
+        if self._features != key:
+            # 临时表在同一连接里只能有一份，所以调用方要把同键的策略排在一起
+            features.build(self.conn, signals, spec.end)
+            self._features = key
+        bkey = (spec.start, spec.end, spec.rebalance, spec.budget_mode, spec.fixed_cap_pct)
+        if bkey not in self._budgets:
+            self._budgets[bkey] = (
+                budget.historical(self.conn, signals, spec.budget_mode)
+                if spec.budget_mode != "fixed" else budget.fixed(signals, spec.fixed_cap_pct)
+            )
+        kkey = (spec.benchmark, days[0], days[-1])
+        if kkey not in self._benchmark:
+            bench = data.load_benchmark(self.conn, spec.benchmark, days)
+            endpoints = self.conn.execute(
+                "SELECT COUNT(DISTINCT trade_date) FROM index_daily "
+                "WHERE ts_code = ? AND trade_date IN (?, ?) AND close > 0",
+                [spec.benchmark, days[0], days[-1]],
+            ).fetchone()[0] == 2
+            self._benchmark[kkey] = (bench, endpoints)
+        bench, endpoints = self._benchmark[kkey]
+        return self._budgets[bkey], bench, endpoints
+
+
+def compare_budgets(payload: dict[str, Any]) -> dict[str, Any]:
+    """Daily position-cap curves for v4 / v5 / v5-two-day confirmation.
+
+    This does not run a stock strategy. It only answers how the market-level
+    position budget changed day by day, so no query/picks/bars are needed.
+    """
+    first, last, _ = panel_bounds()
+    start = payload.get("start")
+    end = payload.get("end")
+    end_day = date.fromisoformat(str(end)) if end else last
+    start_day = date.fromisoformat(str(start)) if start else end_day.replace(
+        year=end_day.year - 2
+    )
+    if start_day >= end_day:
+        raise BacktestError("仓位曲线区间为空")
+    cache_key = (start_day.isoformat(), end_day.isoformat())
+    cached = _BUDGET_CURVES_CACHE.get(cache_key)
+    if cached and time.time() - cached[0] < 3600:
+        return cached[1]
+    days = panel.get_trade_days(start_day, end_day)
+    if len(days) < 20:
+        raise BacktestError("区间内交易日太少，无法计算仓位曲线")
+    modes = [
+        ("market_v4", "v4 · 趋势优先、量能确认"),
+        ("market_v5", "v5 · 量能优先"),
+        ("market_v5_2d", "v5 · 升仓两日确认"),
+    ]
+    with panel.session(read_only=True) as conn:
+        raw = budget.historical_many(
+            conn,
+            days,
+            {mode: budget.VERSION_WEIGHTS[mode] for mode, _ in modes},
+            budget.CAPS["market_v5"],
+        )
+    curves = []
+    for key, label in modes:
+        snapshots = raw.get(key, {})
+        curves.append(
+            {
+                "key": key,
+                "label": label,
+                "caps": [
+                    {
+                        "date": day.isoformat(),
+                        "cap_pct": None if snapshots.get(day, {}).get("state") == "unavailable"
+                        else snapshots.get(day, {}).get("cap_pct"),
+                        "state": snapshots.get(day, {}).get("state"),
+                    }
+                    for day in days
+                ],
+            }
+        )
+    result = {
+        "start": days[0].isoformat(),
+        "end": days[-1].isoformat(),
+        "dates": [day.isoformat() for day in days],
+        "curves": curves,
+    }
+    _BUDGET_CURVES_CACHE[cache_key] = (time.time(), result)
     return result
 
 
@@ -85,8 +208,9 @@ def _source_run(raw: Any) -> Optional[int]:
     return run_id
 
 
-def execute(spec, warnings: list[str],
-            source_run_id: Optional[int] = None) -> dict[str, Any]:
+def execute(spec, warnings: list[str], source_run_id: Optional[int] = None, *,
+            context: Optional[Batch] = None,
+            with_comparisons: bool = True) -> dict[str, Any]:
     days = panel.get_trade_days(spec.start, spec.end)
     if len(days) < 20:
         raise BacktestError("区间内交易日太少，无法回测")
@@ -98,32 +222,36 @@ def execute(spec, warnings: list[str],
         )
 
     with RUN_LOCK:
-        with panel.session() as conn:
-            features.build(conn, signals, spec.end)
-            picks = features.select_picks(conn, spec.query, spec.top_n)
-            if spec.empty_signal_policy == "rebalance":
-                if len(picks) < len(signals):
-                    warnings.append("本次按全部调仓日回放：空名单也调仓；旧版固定回测会跳过这些日期。")
-                picks = {d: picks.get(d, []) for d in signals}
-            budgets = (budget.historical(conn, signals, spec.budget_mode) if spec.budget_mode != "fixed"
-                       else budget.fixed(signals, spec.fixed_cap_pct))
+        if context is not None:
+            # 批量：特征/预算/基准按 (窗口, 调仓周期, 预算模式) 复用，读取走只读连接
+            conn = context.conn
+            budgets, benchmark, benchmark_endpoints = context.prepare(spec, days, signals)
+            picks = _pick_rows(conn, spec, signals, warnings)
             coverage = features.coverage(conn)
-            symbols = {item["symbol"] for rows in picks.values() for item in rows}
-            ts_codes = {item["ts_code"] for rows in picks.values() for item in rows}
-            bars = data.load_bars(conn, symbols, days[0], spec.end)
-            limits = data.load_limits(conn, ts_codes, days[0], spec.end)
-            benchmark = data.load_benchmark(conn, spec.benchmark, days)
-            benchmark_endpoints = conn.execute(
-                "SELECT COUNT(DISTINCT trade_date) FROM index_daily "
-                "WHERE ts_code = ? AND trade_date IN (?, ?) AND close > 0",
-                [spec.benchmark, days[0], days[-1]],
-            ).fetchone()[0] == 2
+            bars, limits = _load_quotes(conn, picks, days, spec.end)
+        else:
+            # 单次：只读连接（DuckDB 允许临时表），不再独占写锁
+            with panel.session(read_only=True) as conn:
+                features.build(conn, signals, spec.end)
+                budgets = (budget.historical(conn, signals, spec.budget_mode)
+                           if spec.budget_mode != "fixed"
+                           else budget.fixed(signals, spec.fixed_cap_pct))
+                picks = _pick_rows(conn, spec, signals, warnings)
+                coverage = features.coverage(conn)
+                bars, limits = _load_quotes(conn, picks, days, spec.end)
+                benchmark = data.load_benchmark(conn, spec.benchmark, days)
+                benchmark_endpoints = conn.execute(
+                    "SELECT COUNT(DISTINCT trade_date) FROM index_daily "
+                    "WHERE ts_code = ? AND trade_date IN (?, ?) AND close > 0",
+                    [spec.benchmark, days[0], days[-1]],
+                ).fetchone()[0] == 2
 
     _add_warnings(warnings, spec, picks, coverage, benchmark)
     inputs = (spec, days, picks, bars, limits, benchmark)
     simulated = engine.simulate(*inputs, warnings, budgets)
     comparisons = []
-    if spec.budget_mode != "fixed":
+    # 批量打分只要 metrics；固定/等仓位对照是给手动回测看的，跳过能省 13 次回放。
+    if with_comparisons and spec.budget_mode != "fixed":
         missing = sum(b["state"] == "unavailable" for b in budgets.values())
         if missing:
             warnings.append(f"{missing}/{len(signals)} 期市场数据不足，按零预算回放，不计作主动避险。")
@@ -169,6 +297,22 @@ def execute(spec, warnings: list[str],
         "fingerprint": fingerprint.window(spec.start, spec.end)["digest"],
     }
     return result
+
+
+def _pick_rows(conn, spec, signals, warnings: list[str]):
+    picks = features.select_picks(conn, spec.query, spec.top_n)
+    if spec.empty_signal_policy == "rebalance":
+        if len(picks) < len(signals):
+            warnings.append("本次按全部调仓日回放：空名单也调仓；旧版固定回测会跳过这些日期。")
+        picks = {d: picks.get(d, []) for d in signals}
+    return picks
+
+
+def _load_quotes(conn, picks, days, end):
+    symbols = {item["symbol"] for rows in picks.values() for item in rows}
+    ts_codes = {item["ts_code"] for rows in picks.values() for item in rows}
+    return (data.load_bars(conn, symbols, days[0], end),
+            data.load_limits(conn, ts_codes, days[0], end))
 
 
 def _add_warnings(

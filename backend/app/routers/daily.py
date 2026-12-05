@@ -43,6 +43,30 @@ async def daily_context() -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"日报扫描失败：{exc}") from exc
 
 
+@router.get("/market-budget")
+async def daily_market_budget(
+    as_of: str | None = None,
+    days: int = Query(60, ge=2, le=1200),
+    step: int = Query(1, ge=1, le=20),
+) -> dict[str, Any]:
+    """Lightweight budget endpoint; ``days=500&step=5`` gives a two-year weekly view."""
+    try:
+        if as_of is None:
+            from app.data import store as market_store
+
+            latest = await run_in_threadpool(market_store.latest_trade_date)
+            as_of = latest.isoformat() if latest else None
+        return {
+            "as_of": as_of,
+            "market_budget": await run_in_threadpool(context.market_budget, as_of),
+            "market_budget_series": await run_in_threadpool(
+                context.market_budget_series, as_of, days, step
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"仓位预算读取失败：{exc}") from exc
+
+
 @router.get("/today")
 async def daily_today() -> dict[str, Any]:
     try:
@@ -53,6 +77,9 @@ async def daily_today() -> dict[str, Any]:
             "as_of": as_of,
             "report": report,
             "market_budget": await run_in_threadpool(context.market_budget, as_of),
+            "market_budget_series": await run_in_threadpool(
+                context.market_budget_series, as_of
+            ),
             "sentiment": _chart_sentiment(ctx.get("sentiment")),
             "history": await run_in_threadpool(service.history, 12),
             "yesterday_review": await run_in_threadpool(
@@ -101,6 +128,9 @@ async def daily_report(report_id: int) -> dict[str, Any]:
     return {
         **item,
         "market_budget": await run_in_threadpool(context.market_budget, item.get("as_of")),
+        "market_budget_series": await run_in_threadpool(
+            context.market_budget_series, item.get("as_of")
+        ),
     }
 
 

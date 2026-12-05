@@ -26,7 +26,7 @@ def save_gate(
                 gate.get("status") or "closed",
                 int(round(float(gate.get("score") or 0))),
                 json.dumps(gate.get("allowed") or [], ensure_ascii=False),
-                int(gate.get("position_cap_pct") or 0),
+                0,  # legacy 列：仓位上限已统一由市场预算决定
                 json.dumps(gate.get("reasons") or [], ensure_ascii=False),
                 snapshot_digest,
                 report_id,

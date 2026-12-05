@@ -60,6 +60,10 @@ def check_proposal(
     if action == "观望" and (position or 0) >= 50:
         issues.append("观望却给了 50% 以上仓位")
 
+    conviction = _num(proposal.get("conviction"))
+    if conviction is not None and conviction < 50 and (position or 0) > 20:
+        issues.append(f"信心 {conviction:g}/100 低于 50，却给了 {position:g}% 仓位")
+
     risk_budget = _num(proposal.get("risk_budget_pct"))
     if risk_budget is not None:
         if risk_budget < 0 or risk_budget > POSITION_MAX:

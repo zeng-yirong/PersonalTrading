@@ -16,7 +16,7 @@ from app.data import store
 from app.db import init_db
 from app.main import app
 from app.market import sentiment as sentiment_series
-from app.overall import gate, scan, service
+from app.overall import gate, scan, service, store as overall_store
 
 
 @pytest.fixture(autouse=True)
@@ -227,8 +227,26 @@ def test_gate_is_deterministic_and_has_whitelist(panel):
     assert first["status"] in {"open", "selective", "closed"}
     assert first["status"] == second["status"]
     assert first["score"] == second["score"]
-    assert first["position_cap_pct"] in {0, 50, 80}
     assert isinstance(first["allowed"], list)
+
+
+def test_gate_industry_rule_and_history(panel):
+    closed = {"status": "closed", "allowed": []}
+    assert gate.industry_allowed(closed, "白酒")[0] is False
+    stale = {"status": "open", "stale": True, "allowed": []}
+    assert gate.industry_allowed(stale, "白酒")[0] is False
+    opened = {"status": "open", "allowed": [{"kind": "industry", "key": "白酒"}]}
+    assert gate.industry_allowed(opened, "白酒")[0] is True
+    assert gate.industry_allowed(opened, "银行")[0] is False
+    assert gate.industry_allowed(None, "银行")[0] is True
+
+    saved = overall_store.save_gate({
+        "as_of": panel[-1].isoformat(), "status": "closed", "score": 0,
+        "allowed": [], "reasons": [],
+    })
+    history = TestClient(app).get("/api/research/gate/history?limit=5").json()
+    assert history["count"] >= 1
+    assert history["gates"][0]["id"] == saved["id"]
 
 
 def test_historical_budget_uses_signal_clock_and_trailing_inputs(panel):
@@ -241,7 +259,7 @@ def test_historical_budget_uses_signal_clock_and_trailing_inputs(panel):
         assert current["state"] == "open" and current["cap_pct"] == 100
         assert current["version"] == "market_v2" and current["score"] == today["score"]
         old = historical(conn, [panel[-1]], "market_v1")[panel[-1]]
-        assert old["cap_pct"] == today["position_cap_pct"] == 80
+        assert old["cap_pct"] == 80
         assert old["version"] == "market_v1" and old["state"] == current["state"]
         assert current["components"] == today["components"]
         assert budgets[panel[-2]]["state"] == "unavailable"  # no limit data
@@ -406,6 +424,7 @@ def test_daily_today_returns_chart_sentiment(panel):
     data = response.json()
     assert "sentiment" in data
     assert len(data["sentiment"]["points"]) >= 1
+    assert len(data["market_budget_series"]) >= 1
     point = data["sentiment"]["points"][-1]
     assert {"date", "score", "up_ratio"} <= set(point)
 
@@ -443,7 +462,7 @@ def test_daily_budget_uses_default_for_each_report_date(panel, monkeypatch):
     assert current_budget["state"] == "closed"
     assert current_budget["cap_pct"] == 0
     assert current_budget["raw_caps"] == [0, 100]
-    assert calls[-1] == ([previous, today], [budget.DEFAULT_MARKET_BUDGET])
+    assert calls[0] == ([previous, today], [budget.DEFAULT_MARKET_BUDGET])
 
     historical = client.get(f"/api/daily/reports/{report_id}")
     assert historical.status_code == 200
@@ -451,7 +470,8 @@ def test_daily_budget_uses_default_for_each_report_date(panel, monkeypatch):
     assert historical_budget["as_of"] == previous.isoformat()
     assert historical_budget["state"] == "closed"
     assert historical_budget["cap_pct"] == 0
-    assert calls[-1] == ([panel[-3], previous], [budget.DEFAULT_MARKET_BUDGET])
+    assert calls[2][1] == [budget.DEFAULT_MARKET_BUDGET]
+    assert previous in calls[2][0] and calls[2][0][-1] == previous
 
     def unavailable(_conn, days, profiles, _caps):
         return {version: {

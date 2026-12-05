@@ -11,6 +11,7 @@ from typing import Any
 
 from app.backtest import service
 from app.screener import ranking
+from app import exits as exit_rules
 from app.strategy import horizon as horizon_mod
 from app.strategy import stability, store, top_presets
 
@@ -27,8 +28,10 @@ def backtest_one(strategy: dict[str, Any]) -> dict[str, Any]:
             "rebalance": params["rebalance"],
             "top_n": params["top_n"],
             "title": strategy["name"],
+            # 与全量回测同一口径：批量成绩按周期套退出规则
+            "exits": exit_rules.recommended(strategy.get("horizon") or "long").to_dict(),
         },
-        persist=False,
+        with_comparisons=False,
     )
     metrics = ranking._metrics_of(result)
     # 长线胜率看 2 年窗口（1 年只有 12 期）。这里不重跑 2 年，用最近一次已有成绩，

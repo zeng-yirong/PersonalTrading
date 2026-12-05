@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.agents import calibration, memory, runner, store as agent_store
+from app.agents import memory, runner, store as agent_store
 from app.agents.llm import ChatClient
 from app.agents.nodes import normalise_trader
 from app import skills
@@ -90,11 +90,6 @@ async def analyze_once(
     if final.get("type") == "error":
         raise HTTPException(status_code=502, detail=final.get("message"))
     return final
-
-
-@router.get("/calibration")
-async def role_calibration(days: int = Query(365, ge=30, le=1825)) -> dict:
-    return await run_in_threadpool(calibration.role_calibration, days)
 
 
 @router.get("/runs")

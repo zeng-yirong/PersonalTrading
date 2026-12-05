@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../api'
 import type {
-  AgentCalibration,
   AgentEvent,
   AgentEvidence,
   AgentNodeState,
@@ -33,7 +32,6 @@ const runId = ref<number | null>(null)
 const skillVersion = ref('')
 const history = ref<AgentRunSummary[]>([])
 const previous = ref<AgentRunSummary | null>(null)
-const calibration = ref<AgentCalibration | null>(null)
 const stageText = ref('')
 
 const REPORT_GROUPS = [
@@ -295,14 +293,6 @@ async function loadPrevious(currentId: number) {
   }
 }
 
-async function loadCalibration() {
-  try {
-    calibration.value = await api.agentCalibration(365)
-  } catch {
-    calibration.value = null
-  }
-}
-
 async function openRun(id: number) {
   try {
     const item = await api.agentRun(id)
@@ -355,10 +345,6 @@ watch(
   },
   { immediate: true },
 )
-
-onMounted(() => {
-  void loadCalibration()
-})
 
 onBeforeUnmount(close)
 </script>
@@ -581,26 +567,6 @@ onBeforeUnmount(close)
         </span>
       </div>
     </details>
-
-    <details v-if="calibration?.roles.length" class="agent-calibration">
-      <summary>角色置信度校准（近 {{ calibration.days }} 天）</summary>
-      <div class="sub-meta" style="margin: 4px 0 6px">{{ calibration.note }}</div>
-      <div class="agent-calibration-row head">
-        <span>角色</span>
-        <span>样本</span>
-        <span>平均置信</span>
-        <span>方向命中</span>
-        <span>Brier</span>
-      </div>
-      <div v-for="row in calibration.roles" :key="row.role" class="agent-calibration-row">
-        <span>{{ row.label }}</span>
-        <span>{{ row.n }}</span>
-        <span>{{ row.avg_confidence }}%</span>
-        <span>{{ row.hit_rate }}%</span>
-        <span>{{ row.brier }}</span>
-        <span v-if="!row.reliable" class="sub-meta" style="margin: 0">样本少</span>
-      </div>
-    </details>
   </section>
 </template>
 
@@ -699,16 +665,6 @@ onBeforeUnmount(close)
 }
 .agent-diff-label { color: var(--muted); }
 .agent-diff-arrow { color: var(--muted); text-align: center; }
-.agent-calibration { margin-top: 10px; font-size: 12px; }
-.agent-calibration summary { cursor: pointer; color: var(--muted); }
-.agent-calibration-row {
-  display: grid;
-  grid-template-columns: minmax(100px, 1.5fr) 50px 70px 80px 60px auto;
-  gap: 8px;
-  padding: 4px 0;
-  border-bottom: 1px dashed var(--border-soft);
-}
-.agent-calibration-row.head { color: var(--muted); font-size: 11px; }
 .agent-report-tabs {
   display: flex;
   gap: 8px;

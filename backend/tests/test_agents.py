@@ -7,10 +7,10 @@ from typing import Any, Optional
 
 import pytest
 
-from app.agents import prompts
+from app.agents import guards, prompts
 from app.agents.graph import build_graph
 from app.agents.llm import ChatClient, _extract_json
-from app.agents.runner import build_evidence, build_report
+from app.agents.runner import build_evidence, build_report, final_confidence
 
 
 # ------------------------------------------------------------------ parsing
@@ -559,4 +559,31 @@ def test_json_retry_when_completion_was_truncated():
     result = asyncio.run(client.complete_json("system", "user", max_tokens=1600))
     assert result == {"ok": True}
     assert client.calls == 2
+
+
+# ------------------------------------------------------------ final confidence
+def test_final_confidence_prefers_risk_manager_then_trader():
+    assert final_confidence({"conviction": 55}, {"confidence": 72}) == (72, "风控负责人")
+    assert final_confidence({"conviction": 55}, {}) == (55, "交易员")
+    assert final_confidence({}, {}) == (None, None)
+    assert final_confidence({"conviction": 0}, {}) == (0, "交易员")   # 0 是模型明确给的，不当缺省
+
+
+def test_report_prints_final_confidence_with_source():
+    state = {
+        "consensus": {}, "proposal": {"conviction": 55},
+        "verdict": {"confidence": 72, "decision": "批准", "final_position_pct": 20,
+                    "rationale": "测试"},
+        "analyses": {}, "debate": [], "risk_reviews": [], "errors": [],
+        "model": "m", "rounds": 1,
+    }
+    report = build_report(state, _fake_context(), {"calls": 1, "total_tokens": 10})
+    assert "最终置信度：72/100（来源：风控负责人）" in report
+
+
+def test_guard_flags_large_position_on_low_conviction():
+    low = guards.check_proposal({"action": "买入", "position_pct": 30, "conviction": 40}, 10.0)
+    assert any("信心" in issue for issue in low)
+    high = guards.check_proposal({"action": "买入", "position_pct": 30, "conviction": 70}, 10.0)
+    assert not any("信心" in issue for issue in high)
 

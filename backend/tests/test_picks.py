@@ -151,6 +151,34 @@ def test_picks_generation_and_five_day_history(scenario, monkeypatch):
     assert client.post("/api/picks/review/refresh").status_code == 404
 
 
+def test_gate_closed_blocks_generation(scenario, monkeypatch):
+    client, signal, *_ = scenario
+    monkeypatch.setattr(
+        service.overall, "latest_gate",
+        lambda: {"as_of": signal.isoformat(), "status": "closed", "allowed": [], "reasons": []},
+    )
+    batch = client.post("/api/picks/generate").json()
+    assert batch["picks"] == []
+    assert "闸门" in batch["reason"]
+
+
+def test_gate_whitelist_filters_candidates(scenario, monkeypatch):
+    client, signal, *_ = scenario
+
+    def gate_state(keys):
+        return {"as_of": signal.isoformat(), "status": "selective",
+                "allowed": [{"kind": "industry", "key": key} for key in keys]}
+
+    monkeypatch.setattr(service.overall, "latest_gate", lambda: gate_state(["其他行业"]))
+    blocked = client.post("/api/picks/generate").json()
+    assert blocked["picks"] == []
+    assert "白名单" in blocked["reason"]
+
+    monkeypatch.setattr(service.overall, "latest_gate", lambda: gate_state(["测试行业"]))
+    allowed = client.post("/api/picks/generate").json()
+    assert len(allowed["picks"]) == 2
+
+
 def test_generation_refreshes_to_new_library_winner_and_does_not_backfill(scenario, monkeypatch):
     client, signal, entry, _, _, one, _ = scenario
     assert len(client.post("/api/picks/generate").json()["picks"]) == 2

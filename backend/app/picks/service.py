@@ -7,6 +7,7 @@ from math import isfinite
 
 from app.config import settings
 from app.data import fingerprint, store as panel
+from app.overall import gate as gate_engine
 from app.overall import store as overall
 from app.picks import agent as picks_agent
 from app.picks import store
@@ -291,8 +292,16 @@ def _build_batch(day, target, past, force: bool = False):
     gate = overall.latest_gate()
     if gate and gate["as_of"] != day.isoformat():
         gate = None
+    if gate and gate.get("status") == "closed":
+        identity["selection"] = None
+        return _attach_since_returns(store.save(
+            day, target, "generated",
+            "研究闸门 closed：禁止新开仓（卖出不受限制），今日不生成买入清单",
+            version=VERSION, fingerprint=identity, gate=gate, picks=[], agent=None, force=True,
+        ))
     selected, reason = qualified(stability.latest(through=day), day, strategies.list_strategies())
     picks = []
+    gate_reason = ""
     selection = None
     agent_meta = None
     retry = False
@@ -330,10 +339,19 @@ def _build_batch(day, target, past, force: bool = False):
             if snap_day != day or panel_day != day:
                 return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
             pool = candidates(conn, day, past, strategy, grade)
+        if pool and gate:
+            kept = []
+            for item in pool:
+                ok, why = gate_engine.industry_allowed(gate, item.get("industry"))
+                if ok:
+                    kept.append(item)
+                else:
+                    gate_reason = gate_reason or why
+            pool = kept
         if pool:
             picks, agent_meta = review(pool, day, strategy)
         if not picks:
-            reason = (agent_meta or {}).get("reason") or (
+            reason = gate_reason or (agent_meta or {}).get("reason") or (
                 f"榜首策略「{strategy['name']}」没有命中可推荐标的，不用其他策略补位")
     identity["selection"] = selection
     saved = store.save(day, target, "generated", reason, version=VERSION,

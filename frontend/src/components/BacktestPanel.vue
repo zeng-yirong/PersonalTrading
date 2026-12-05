@@ -3,6 +3,7 @@ import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
 import type {
+  BacktestBudgetCompare,
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
@@ -13,6 +14,7 @@ import type {
 
 const root = ref<HTMLElement | null>(null)
 const chartEl = ref<HTMLDivElement | null>(null)
+const budgetCompareEl = ref<HTMLDivElement | null>(null)
 const resultHead = ref<HTMLElement | null>(null)
 
 const meta = ref<BacktestMeta | null>(null)
@@ -39,6 +41,17 @@ function applyExitPreset() {
   trailingStop.value = preset.rule.trailing_stop_pct
   maxHold.value = preset.rule.max_holding_days
 }
+
+/** 每次选中策略都按它的周期预填退出参数；周期缺失按长线处理。 */
+function applyHorizonExit(horizon?: string | null) {
+  const key = (horizon || '').trim().toLowerCase()
+  const preset = exitPresets.value.find(item => item.key === key)
+    ?? exitPresets.value.find(item => item.key === 'long')
+  if (!preset) return false
+  exitPreset.value = preset.key as typeof exitPreset.value
+  applyExitPreset()
+  return true
+}
 const initialCash = ref<number | null>(null)
 const benchmark = ref('')
 const budgetMode = ref<BudgetMode>()
@@ -53,6 +66,9 @@ const loading = ref(false)
 const loadingText = ref('')
 const error = ref('')
 const result = ref<BacktestResult | null>(null)
+const budgetCompare = ref<BacktestBudgetCompare | null>(null)
+const budgetCompareLoading = ref(false)
+const budgetCompareError = ref('')
 const budgetCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const p of result.value?.periods ?? []) {
@@ -77,7 +93,9 @@ const exitSummary = computed(() => {
 })
 
 let chart: echarts.ECharts | null = null
+let budgetChart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
+let budgetObserver: ResizeObserver | null = null
 let metaReady: Promise<void> | null = null
 
 const rebalanceChoices = computed<number[]>(
@@ -177,6 +195,89 @@ function disposeChart() {
   observer = null
   chart?.dispose()
   chart = null
+}
+
+function disposeBudgetChart() {
+  budgetObserver?.disconnect()
+  budgetObserver = null
+  budgetChart?.dispose()
+  budgetChart = null
+}
+
+function renderBudgetCompare() {
+  const data = budgetCompare.value
+  if (!budgetCompareEl.value || !data?.curves.length) return
+  if (budgetChart && budgetChart.getDom() !== budgetCompareEl.value) disposeBudgetChart()
+  if (!budgetChart) {
+    budgetChart = echarts.init(budgetCompareEl.value, undefined, { renderer: 'canvas' })
+  }
+  budgetChart.setOption(
+    {
+      backgroundColor: 'transparent',
+      animation: false,
+      legend: { top: 0, textStyle: { color: '#9aa7b8', fontSize: 11 } },
+      tooltip: {
+        trigger: 'axis',
+        valueFormatter: (value: unknown) => `${value ?? '—'}%`,
+      },
+      grid: { left: 48, right: 18, top: 34, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        data: data.dates,
+        axisLabel: { color: '#8a97a8', fontSize: 10 },
+        axisLine: { lineStyle: { color: '#334155' } },
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        interval: 25,
+        axisLabel: { color: '#8a97a8', fontSize: 10, formatter: '{value}%' },
+        splitLine: { lineStyle: { color: 'rgba(148, 163, 184, .18)' } },
+      },
+      series: data.curves.map((curve, index) => ({
+        name: curve.label,
+        type: 'line' as const,
+        data: curve.caps.map(item => item.cap_pct),
+        showSymbol: false,
+        step: 'end' as const,
+        lineStyle: { width: index === 2 ? 2.4 : 1.6 },
+      })),
+    },
+    true,
+  )
+  if (!budgetObserver && budgetCompareEl.value) {
+    budgetObserver = new ResizeObserver(() => budgetChart?.resize())
+    budgetObserver.observe(budgetCompareEl.value)
+  }
+}
+
+async function runBudgetCompare() {
+  if (budgetCompareLoading.value) return
+  budgetCompareLoading.value = true
+  budgetCompareError.value = ''
+  try {
+    const end = meta.value?.panel.end ?? endDate.value
+    const start = shiftYears(end, 2)
+    budgetCompare.value = await api.backtestBudgetCompare(start, end)
+    await nextTick()
+    renderBudgetCompare()
+  } catch (exc) {
+    budgetCompareError.value = messageOf(exc)
+  } finally {
+    budgetCompareLoading.value = false
+  }
+}
+
+function toggleBudgetCompare() {
+  if (budgetCompareLoading.value) return
+  if (budgetCompare.value) {
+    budgetCompare.value = null
+    budgetCompareError.value = ''
+    disposeBudgetChart()
+    return
+  }
+  void runBudgetCompare()
 }
 
 function clearResult() {
@@ -403,6 +504,7 @@ async function selectStrategy(id: string) {
   try {
     const detail = await api.strategyDetail(id)
     applyRecommendation(detail.recommended)
+    applyHorizonExit(detail.horizon)
     pendingQuery.value = detail.query
     title.value = detail.name
   } catch (exc) {
@@ -474,15 +576,19 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposeChart()
+  disposeBudgetChart()
 })
 
 defineExpose({ runWith, playStrategy })
 onDeactivated(() => {
-  chart?.dispose()
-  chart = null
+  disposeChart()
+  disposeBudgetChart()
 })
 onActivated(() => {
-  void nextTick(renderChart)
+  void nextTick(() => {
+    renderChart()
+    renderBudgetCompare()
+  })
 })
 </script>
 
@@ -590,23 +696,23 @@ onActivated(() => {
       </div>
       <div class="backtest-field">
         <label for="backtest-stop">止损（%）</label>
-        <input id="backtest-stop" v-model.number="stopLoss" type="number" min="0" max="50" step="0.5" />
+        <input id="backtest-stop" v-model.number="stopLoss" type="number" min="0" max="50" step="0.5" @input="exitPreset = ''" />
       </div>
       <div class="backtest-field">
         <label for="backtest-take">止盈（%）</label>
-        <input id="backtest-take" v-model.number="takeProfit" type="number" min="0" max="200" step="0.5" />
+        <input id="backtest-take" v-model.number="takeProfit" type="number" min="0" max="200" step="0.5" @input="exitPreset = ''" />
       </div>
       <div class="backtest-field">
         <label for="backtest-trail">移动止损（%）</label>
-        <input id="backtest-trail" v-model.number="trailingStop" type="number" min="0" max="50" step="0.5" />
+        <input id="backtest-trail" v-model.number="trailingStop" type="number" min="0" max="50" step="0.5" @input="exitPreset = ''" />
       </div>
       <div class="backtest-field">
         <label for="backtest-hold">最长持有（日）</label>
-        <input id="backtest-hold" v-model.number="maxHold" type="number" min="0" max="250" step="1" />
+        <input id="backtest-hold" v-model.number="maxHold" type="number" min="0" max="250" step="1" @input="exitPreset = ''" />
       </div>
       <div v-if="exitPresets.length" class="backtest-field">
         <label for="backtest-exit-preset">按周期预设</label>
-        <select id="backtest-exit-preset" v-model="exitPreset" @change="applyExitPreset">
+        <select id="backtest-exit-preset" v-model="exitPreset" @change="applyExitPreset()">
           <option value="">手动</option>
           <option v-for="preset in exitPresets" :key="preset.key" :value="preset.key">
             {{ preset.label }}
@@ -823,5 +929,50 @@ onActivated(() => {
         <pre>{{ JSON.stringify(result.spec, null, 2) }}</pre>
       </details>
     </template>
+
+    <section class="backtest-budget-compare">
+      <div class="backtest-budget-head">
+        <div>
+          <h3>仓位策略对比</h3>
+          <p class="sub-meta">
+            不跑股票策略，只看市场层每日仓位上限变化；对比 v4、v5、v5 升仓两日确认，近 2 年。
+          </p>
+          <p v-if="budgetCompareLoading" class="sub-meta">
+            首次计算需要读取约 500 个交易日的市场数据，约 1–2 分钟；结果缓存 1 小时。
+          </p>
+        </div>
+        <button class="btn" :disabled="budgetCompareLoading" @click="toggleBudgetCompare">
+          {{ budgetCompareLoading ? '计算中…' : budgetCompare ? '收起' : '查看近 2 年仓位变化' }}
+        </button>
+      </div>
+      <div v-if="budgetCompareError" class="error-bar">{{ budgetCompareError }}</div>
+      <template v-if="budgetCompare">
+        <div class="sub-meta" style="margin: 6px 0 0">
+          {{ budgetCompare.start }} → {{ budgetCompare.end }} ·
+          {{ budgetCompare.curves.length }} 条仓位曲线 · 0% / 50% / 100% 三档
+        </div>
+        <div ref="budgetCompareEl" class="backtest-budget-chart"></div>
+      </template>
+    </section>
   </section>
 </template>
+
+<style scoped>
+.backtest-budget-compare {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.backtest-budget-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.backtest-budget-head h3 { margin: 0 0 .3rem; }
+.backtest-budget-head p { margin: 0; max-width: 720px; }
+.backtest-budget-chart { height: 320px; margin-top: .6rem; }
+</style>

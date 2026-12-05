@@ -125,10 +125,27 @@ async def _execute(parsed: screen_query.ScreenQuery) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 前端「用这些条件回测」要拿回解析后的条件，不能只给行。
     result["query"] = parsed.to_dict()
-    result["gate"] = _gate_context()
-    result["executable"] = bool(
-        result["gate"] and result["gate"].get("status") != "closed"
-    )
+    gate = _gate_context()
+    result["gate"] = gate
+    rows = result.get("rows") or []
+    allowed = 0
+    first_reason = ""
+    for row in rows:
+        ok, why = gate_engine.industry_allowed(gate, row.get("industry"))
+        row["executable"] = ok
+        row["gate_reason"] = why
+        if ok:
+            allowed += 1
+        else:
+            first_reason = first_reason or why
+    if gate is None:
+        result["executable"] = True
+        result["gate_reason"] = ""
+    else:
+        result["executable"] = bool(gate.get("status") != "closed" and (allowed > 0 or not rows))
+        result["gate_reason"] = (
+            first_reason if not result["executable"] else ""
+        ) or ("闸门 closed：结果只研究，不可执行" if not result["executable"] else "")
     return result
 
 

@@ -21,8 +21,6 @@ GATE_WEIGHTS = {
 }
 GATE_SELECTIVE_SCORE = 45
 GATE_OPEN_SCORE = 65
-GATE_SELECTIVE_CAP_PCT = 50
-GATE_OPEN_CAP_PCT = 80
 GATE_INDUSTRY_MIN_SCORE = 60
 GATE_MAX_INDUSTRIES = 5
 GATE_MAX_STYLES = 1
@@ -161,13 +159,6 @@ def evaluate_at(scan: dict[str, Any], latest: Optional[str], expires_at: str, *,
         reasons.append("selective 白名单为空，按 closed 处理")
         status = "closed"
 
-    cap = (
-        GATE_OPEN_CAP_PCT
-        if status == "open"
-        else GATE_SELECTIVE_CAP_PCT
-        if status == "selective"
-        else 0
-    )
     reasons = hard + reasons + [
         f"trend={scores['trend']}",
         f"breadth={scores['breadth']}",
@@ -183,7 +174,6 @@ def evaluate_at(scan: dict[str, Any], latest: Optional[str], expires_at: str, *,
         "components": scores,
         "reasons": reasons,
         "allowed": allowed,
-        "position_cap_pct": cap,
         "expires_at": expires_at,
         "stale": bool(latest and as_of and as_of != latest),
     }
@@ -232,6 +222,30 @@ def _latest_trade_date() -> Optional[str]:
         return None
 
 
+def industry_allowed(gate: Optional[dict[str, Any]], industry: Any) -> tuple[bool, str]:
+    """Whether a stock's industry passes an existing gate.
+
+    The gate only grants/denies permission; it never sizes the position.
+    No gate (never computed) means no restriction.
+    """
+    if not gate:
+        return True, ""
+    if gate.get("stale"):
+        return False, "闸门已过期，按 closed 处理"
+    if gate.get("status") == "closed":
+        return False, "闸门 closed，禁止新开/加仓"
+    allowed = gate.get("allowed") or []
+    industries = {
+        str(item.get("key")) for item in allowed if item.get("kind") == "industry"
+    }
+    if not industries:
+        return True, ""
+    name = str(industry or "").strip()
+    if name and name in industries:
+        return True, f"行业「{name}」在白名单"
+    return False, f"行业「{name or '未知'}」不在闸门白名单"
+
+
 def check(gate: dict[str, Any], kind: str, key: str, action: str = "buy") -> dict[str, Any]:
     """Check one theme against an existing gate; sells always pass."""
     if action in {"sell", "reduce"}:
@@ -241,7 +255,6 @@ def check(gate: dict[str, Any], kind: str, key: str, action: str = "buy") -> dic
             "reason": "卖出/减仓不受主题闸门限制",
             "gate_id": gate.get("id"),
             "as_of": gate.get("as_of"),
-            "position_cap_pct": gate.get("position_cap_pct"),
             "stale": gate.get("stale", False),
         }
     if gate.get("stale"):
@@ -257,7 +270,6 @@ def check(gate: dict[str, Any], kind: str, key: str, action: str = "buy") -> dic
             "reason": f"{wanted} 在白名单内",
             "gate_id": gate.get("id"),
             "as_of": gate.get("as_of"),
-            "position_cap_pct": gate.get("position_cap_pct"),
             "stale": False,
         }
     return _deny(gate, f"{wanted} 不在白名单")
@@ -270,6 +282,5 @@ def _deny(gate: dict[str, Any], reason: str) -> dict[str, Any]:
         "reason": reason,
         "gate_id": gate.get("id"),
         "as_of": gate.get("as_of"),
-        "position_cap_pct": 0,
         "stale": gate.get("stale", False),
     }

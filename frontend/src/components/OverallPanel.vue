@@ -14,6 +14,7 @@ import type {
 const scan = ref<OverallScan | null>(null)
 const report = ref<OverallReport | null>(null)
 const gate = ref<OverallGate | null>(null)
+const gateHistory = ref<OverallGate[]>([])
 const history = ref<OverallReportSummary[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -275,8 +276,16 @@ async function loadContext() {
   }
 }
 
-async function loadHistory() {
+async function loadGateHistory() {
   try {
+    const data = await api.overallGateHistory(5, true)
+    gateHistory.value = data.gates || []
+  } catch {
+    gateHistory.value = []
+  }
+}
+
+async function loadHistory() {  try {
     const data = await api.overallReports(10)
     history.value = data.reports
   } catch {
@@ -381,6 +390,7 @@ function generate() {
 onMounted(() => {
   void loadContext()
   void loadHistory()
+  void loadGateHistory()
 })
 
 onBeforeUnmount(closeSource)
@@ -420,7 +430,7 @@ onBeforeUnmount(closeSource)
       <div class="overall-gate-main">
         <span class="overall-gate-status">{{ gateLabel }}</span>
         <strong>{{ gate.score }} 分</strong>
-        <span>仓位上限 {{ gate.position_cap_pct }}%</span>
+        <span>仓位上限由市场预算决定</span>
         <span class="sub-meta" style="margin: 0">有效期至 {{ gate.expires_at || '下一交易日' }}</span>
         <span v-if="gate.stale" class="badge down">已过期 → 按关闭</span>
       </div>
@@ -435,6 +445,26 @@ onBeforeUnmount(closeSource)
         白名单为空：只研究，不允许新开多头；卖出/止损不受影响。
       </div>
     </div>
+
+    <details v-if="gateHistory.length" class="overall-gate-history">
+      <summary>闸门复盘（最近 {{ gateHistory.length }} 次）</summary>
+      <table>
+        <thead>
+          <tr><th>日期</th><th>状态</th><th>T+5</th><th>T+20</th><th>误开</th><th>误关</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in gateHistory" :key="item.id || item.as_of">
+            <td>{{ item.as_of }}</td>
+            <td>{{ item.status }}</td>
+            <td>{{ item.review?.t5_return == null ? '待验证' : item.review.t5_return + '%' }}</td>
+            <td>{{ item.review?.t20_return == null ? '待验证' : item.review.t20_return + '%' }}</td>
+            <td>{{ item.review?.false_open ? '是' : '—' }}</td>
+            <td>{{ item.review?.false_closed ? '是' : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="sub-meta">只展示，不自动改阈值；样本 &lt;20 不下结论。</p>
+    </details>
 
     <template v-if="report">
       <div ref="resultHead" class="overall-report-head">
@@ -803,6 +833,18 @@ onBeforeUnmount(closeSource)
   flex-wrap: wrap;
   align-items: baseline;
   font-size: 11px;
+}
+.overall-gate-history {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.overall-gate-history summary { cursor: pointer; color: var(--muted); }
+.overall-gate-history table { margin-top: 6px; border-collapse: collapse; }
+.overall-gate-history th,
+.overall-gate-history td {
+  padding: 2px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  text-align: left;
 }
 .overall-report-head {
   display: flex;

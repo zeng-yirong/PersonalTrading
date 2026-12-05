@@ -730,8 +730,8 @@ def render(report: dict[str, Any], current_scan: dict[str, Any], current_gate: d
     lines = [f"# 整体研究 · {report['as_of']}", ""]
     lines.append(
         f"> 闸门：**{current_gate.get('status')}**（{current_gate.get('score')} 分）｜"
-        f"仓位上限 {current_gate.get('position_cap_pct')}%｜"
-        f"白名单 {len(current_gate.get('allowed') or [])} 项"
+        f"白名单 {len(current_gate.get('allowed') or [])} 项｜"
+        f"仓位上限由市场预算决定"
     )
     lines.append("")
     regime = report.get("regime") or {}

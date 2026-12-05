@@ -163,12 +163,22 @@ def risk_snapshot(day, *, version=None):
         budgets = historical(market, [day]) if version is None else historical(market, [day], version)
         snap = budgets[day]
     with connection() as c:
-        gate = c.execute('SELECT id,status FROM gate_states WHERE as_of=? ORDER BY id DESC LIMIT 1',
+        gate = c.execute('SELECT id,status,allowed_json FROM gate_states WHERE as_of=? ORDER BY id DESC LIMIT 1',
                          (str(day),)).fetchone()
+    gate_industries = []
+    if gate:
+        try:
+            gate_industries = [
+                str(item.get('key')) for item in json.loads(gate['allowed_json'] or '[]')
+                if item.get('kind') == 'industry'
+            ]
+        except (TypeError, ValueError):
+            gate_industries = []
     available = snap['state'] != 'unavailable'
     return dict(snap, cap_pct=snap['cap_pct'] if available else None,
                 allow_add=available and snap['cap_pct'] > 0 and not (gate and gate['status']=='closed'),
-                gate_status=gate['status'] if gate else None, gate_id=gate['id'] if gate else None)
+                gate_status=gate['status'] if gate else None, gate_id=gate['id'] if gate else None,
+                gate_industries=gate_industries)
 
 def policy_cap(policy):
     spec = policy.get('spec') or {}
@@ -379,6 +389,8 @@ def simulate(prev, policy, day, days, risk=None, *, frozen_rows=None, capture=Fa
             weight, reason = 0, reason or '总仓位上限为零，目标清仓'
         elif not allow_add and weight > current:
             weight, reason = current, '禁止新增风险'
+        elif (risk or {}).get('gate_industries') and industry not in risk['gate_industries'] and weight > current:
+            weight, reason = current, f'闸门白名单不含行业「{industry}」'
         elif not held and len(occupied) >= params['top_n']:
             weight, reason = 0, '旧仓保留，无空余持仓席位'
         if not reason and suggested is None and selection is not None:

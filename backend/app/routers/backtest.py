@@ -48,6 +48,28 @@ async def meta() -> dict[str, Any]:
     return await run_in_threadpool(service.meta)
 
 
+class BudgetCurveModel(BaseModel):
+    start: Optional[date] = None
+    end: Optional[date] = None
+
+
+@router.post("/budget-compare")
+async def compare_budgets(payload: BudgetCurveModel) -> dict[str, Any]:
+    """Read-only daily position-cap curves; no stock query or trades."""
+    body = payload.model_dump(exclude_unset=True)
+    try:
+        return await run_in_threadpool(service.compare_budgets, body)
+    except BacktestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except StoreError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"市场数据库正被占用（可能正在同步），请稍后重试：{exc}",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/run")
 async def run_backtest(payload: RunModel) -> dict[str, Any]:
     body = payload.model_dump(exclude_unset=True)

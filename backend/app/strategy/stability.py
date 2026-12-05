@@ -5,6 +5,7 @@ import json
 from statistics import median
 
 from app.db import connection, now_iso
+from app import exits as exit_rules
 from app.backtest import budget, data, engine, features, spec
 from app.data import fingerprint, store as panel
 from app.screener.query import ScreenQuery
@@ -50,7 +51,8 @@ def calculate(start, end, strategies, secondary=None, *, slippage_bps=spec.DEFAU
             query = ScreenQuery.from_dict(s["query"])
             spec._reject_unsupported(query)
             settings = spec.Spec(query, start, end, **configs[s["id"]], budget_mode=version,
-                                 slippage_bps=slippage_bps)
+                                 slippage_bps=slippage_bps,
+                                 exits=exit_rules.recommended(s["horizon"]))
             raw = features.select_picks(conn, query, settings.top_n)
             names = {p["symbol"]: p["ts_code"] for ps in raw.values() for p in ps}
             bars = data.load_bars(conn, names, days[0], days[-1])
@@ -107,6 +109,7 @@ def rebuild():
         grades[r["id"]] = {
             "definition": [cfg["query"], {k: cfg[k] for k in ("rebalance", "top_n")}],
             "start": cfg["start"], "end": cfg["end"], "budget_mode": cfg["budget_mode"],
+            "exits": cfg.get("exits"), "exits_version": exit_rules.VERSION,
             "window_digest": report["window"]["digest"],
             "median_return_pct": r["median"], "default_return_pct": r["default"],
             "median_excess_cagr_pct": r["median_excess"],

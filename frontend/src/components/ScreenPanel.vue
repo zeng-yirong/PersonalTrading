@@ -262,6 +262,10 @@ function pct(value: number | null | undefined, digits = 2): string {
         </div>
       </div>
 
+      <div v-if="result.executable === false" class="error-bar" style="margin-top: 8px">
+        研究闸门：{{ result.gate_reason || '只研究，不可执行' }}。这份结果仅供研究，不能作为买入依据。
+      </div>
+
       <div class="screen-table-wrap">
         <table class="screen-table">
           <thead>

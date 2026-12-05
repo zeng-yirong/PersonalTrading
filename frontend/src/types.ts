@@ -534,32 +534,6 @@ export interface AgentEvidence {
   as_of: string
 }
 
-export interface AgentCalibrationBin {
-  bucket: string
-  n: number
-  avg_confidence: number
-  hit_rate: number
-  brier: number
-}
-
-export interface AgentCalibrationRole {
-  role: string
-  label: string
-  n: number
-  avg_confidence: number
-  hit_rate: number
-  brier: number
-  reliable: boolean
-  bins: AgentCalibrationBin[]
-}
-
-export interface AgentCalibration {
-  days: number
-  min_sample: number
-  roles: AgentCalibrationRole[]
-  note: string
-}
-
 export interface AgentEvent {
   type: AgentEventType
   node?: string
@@ -764,6 +738,7 @@ export interface ScreenResult {
   query?: ScreenQueryPayload
   gate?: OverallGate
   executable?: boolean
+  gate_reason?: string
 }
 
 export interface BacktestDefaults {
@@ -1038,6 +1013,19 @@ export interface BacktestResult {
   warnings: string[]
 }
 
+export interface BacktestBudgetCurve {
+  key: string
+  label: string
+  caps: { date: string; cap_pct: number | null; state: string }[]
+}
+
+export interface BacktestBudgetCompare {
+  start: string
+  end: string
+  dates: string[]
+  curves: BacktestBudgetCurve[]
+}
+
 export type TopicScope = '大盘' | '行业' | '题材' | '情绪' | '其他'
 export type TopicVerdict = '看多' | '中性' | '看空' | '无法评估'
 
@@ -1282,9 +1270,20 @@ export interface OverallGate {
   components?: Record<string, number>
   reasons: string[]
   allowed: Array<{ kind: string; key: string; id: string; rating?: string; score?: number }>
-  position_cap_pct: number
   expires_at: string
   stale: boolean
+  review?: OverallGateReview | null
+}
+
+export interface OverallGateReview {
+  gate_id: number
+  as_of: string
+  status: string
+  t5_return: number | null
+  t5_drawdown: number | null
+  t20_return: number | null
+  false_open: boolean | null
+  false_closed: boolean | null
 }
 
 export interface OverallTheme {
@@ -1554,6 +1553,12 @@ export interface DailyMarketBudget {
   reasons: string[]
 }
 
+export interface DailyMarketBudgetPoint {
+  date: string
+  cap_pct: number | null
+  state: 'closed' | 'selective' | 'open' | 'unavailable'
+}
+
 export interface DailyReport {
   id: number
   as_of: string
@@ -1578,6 +1583,7 @@ export interface DailyReport {
   created_at?: string
   snapshot?: { sentiment?: DailySentiment }
   market_budget?: DailyMarketBudget
+  market_budget_series?: DailyMarketBudgetPoint[]
   usage?: { total_tokens: number }
 }
 
@@ -1585,6 +1591,7 @@ export interface DailyToday {
   as_of: string | null
   report: DailyReport | null
   market_budget?: DailyMarketBudget
+  market_budget_series?: DailyMarketBudgetPoint[]
   sentiment?: DailySentiment | null
   history: TopicReportSummary[]
   yesterday_review: DailyYesterdayReview

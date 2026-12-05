@@ -17,6 +17,7 @@ from contextlib import nullcontext
 from datetime import date, timedelta
 from typing import Any, Optional
 
+from app import exits as exit_rules
 from app.db import connection, now_iso
 from app.strategy import store as strategy_store
 
@@ -44,7 +45,9 @@ def _metrics_of(result: Optional[dict[str, Any]]) -> dict[str, Any]:
         "skipped_buys",
     )
     return {**{key: metrics.get(key) for key in keys},
-            "budget_mode": ((result or {}).get("spec") or {}).get("budget_mode")}
+            "budget_mode": ((result or {}).get("spec") or {}).get("budget_mode"),
+            "exits": ((result or {}).get("spec") or {}).get("exits"),
+            "exits_version": exit_rules.VERSION}
 
 
 def _sort_key(row: dict[str, Any]) -> tuple:
@@ -70,37 +73,66 @@ def run_all(
     """跑全部 champion（两个窗口），**按 horizon 分组**用各自的参数与门槛。
 
     ``rebalance`` / ``top_n`` 只在策略自己的 params 与分类默认值都缺时兜底。
+
+    批量效率：特征物化、市场预算、基准只跟 (窗口, 调仓周期) 有关，用
+    ``service.Batch`` 每个键只算一次；按调仓周期排序让同键策略连在一起。
+    对照回放（固定 100% / 等平均仓位）批量用不上，直接跳过。
     """
     from app.backtest import service as backtest_service
     from app.strategy import horizon as horizon_mod
 
     strategies = strategy_store.list_testable()
-    rows: list[dict[str, Any]] = []
     end = _panel_end()
-
+    plans = []
     for strategy in strategies:
         horizon = horizon_mod.normalise(strategy.get("horizon") or "long")
         params = horizon_mod.params_for(horizon, strategy.get("params") or {})
-        base = {
-            "query": strategy["query"],
-            "rebalance": int(params["rebalance"]),
-            "top_n": int(params["top_n"]),
-            "title": strategy["name"],
-        }
-        result: Optional[dict[str, Any]] = None
-        error = ""
-        try:
-            result = backtest_service.run({**base, "end": end.isoformat()} if end else base)
-        except Exception as exc:  # noqa: BLE001 - 一条策略失败不打断整批
-            error = f"{type(exc).__name__}: {exc}"
+        rule = exit_rules.recommended(horizon)
+        plans.append({
+            "strategy": strategy, "horizon": horizon, "params": params,
+            "base": {
+                "query": strategy["query"],
+                "rebalance": int(params["rebalance"]),
+                "top_n": int(params["top_n"]),
+                "title": strategy["name"],
+                # 批量成绩按周期套退出规则（短线不设、中线止损 10%、长线移动止损 15%）
+                "exits": rule.to_dict(),
+            },
+        })
+    # 同调仓周期连在一起，才不会把临时特征表反复重建
+    ordered = sorted(plans, key=lambda item: (item["base"]["rebalance"], item["horizon"]))
+    windows = [("1y", None)]
+    if end:
+        windows.append(("2y", (end - timedelta(days=WINDOWS["2y"])).isoformat()))
 
+    runs: dict[tuple[str, str], tuple[Optional[dict[str, Any]], str]] = {}
+    with backtest_service.Batch() as batch:
+        for label, start in windows:
+            for plan in ordered:
+                payload = dict(plan["base"])
+                if start:
+                    payload["start"] = start
+                if end:
+                    payload["end"] = end.isoformat()
+                try:
+                    runs[(plan["strategy"]["id"], label)] = (
+                        backtest_service.run(payload, context=batch, with_comparisons=False), "")
+                except Exception as exc:  # noqa: BLE001 - 一条策略失败不打断整批
+                    runs[(plan["strategy"]["id"], label)] = (
+                        None, f"{type(exc).__name__}: {exc}")
+
+    rows: list[dict[str, Any]] = []
+    for plan in plans:
+        strategy = plan["strategy"]
+        horizon = plan["horizon"]
+        result, error = runs[(strategy["id"], "1y")]
         metrics = _metrics_of(result)
         spec = (result or {}).get("spec") or {}
         row = {
             "id": strategy["id"],
             "label": strategy["name"],
             "horizon": horizon,
-            "params": params,
+            "params": plan["params"],
             "query": strategy["query"],
             "benchmark_endpoints": bool((result or {}).get("benchmark_endpoints")),
             "status": "ok" if result else "failed",
@@ -109,22 +141,22 @@ def run_all(
             "end": spec.get("end"),
             **metrics,
         }
-
         long_metrics: dict[str, Any] = {}
         if result and end:
-            start_2y = (end - timedelta(days=WINDOWS["2y"])).isoformat()
-            try:
-                long_result = backtest_service.run(
-                    {**base, "start": start_2y, "end": end.isoformat()}
-                )
+            long_result, long_error = runs[(strategy["id"], "2y")]
+            if long_result:
                 long_metrics = _metrics_of(long_result)
                 long_spec = long_result.get("spec") or {}
                 long_metrics.update(
                     start=long_spec.get("start"), end=long_spec.get("end"),
                     benchmark_endpoints=bool(long_result.get("benchmark_endpoints")),
                 )
-            except Exception as exc:  # noqa: BLE001
-                long_metrics = {"error": f"{type(exc).__name__}: {exc}"}
+                row["_year2_periods"] = long_result.get("periods")
+                row["_year2_nav"] = [
+                    (item["trade_date"], item["nav"]) for item in long_result.get("nav") or []
+                ]
+            else:
+                long_metrics = {"error": long_error}
 
         row["year2"] = long_metrics
         # 长线胜率用同批次的 2 年窗口（24 期），不是 1 年的 12 期
@@ -181,6 +213,7 @@ def _persist_runs(batch: dict[str, Any], conn=None) -> None:
                     "max_drawdown_pct", "hit_rate_pct", "exposure_pct", "trades",
                     "empty_periods", "avg_holding_days", "turnover_pct", "fee_drag_pct",
                     "win_loss_ratio", "skipped_buys", "horizon", "params", "gate", "budget_mode",
+                    "exits", "exits_version",
                 )
             },
             batch_id=batch.get("id"),
@@ -201,11 +234,19 @@ def _persist_runs(batch: dict[str, Any], conn=None) -> None:
                 rank=row.get("rank"),
                 start=long_metrics.get("start") or "",
                 end=long_metrics.get("end") or "",
+                periods=row.get("_year2_periods") or None,
+                nav=row.get("_year2_nav") or None,
                 conn=conn,
             )
 
 
 def save(batch: dict[str, Any], conn=None) -> int:
+    # 净值/持仓只进 strategy_runs；把 _nav、_periods 一起写进 preset_batches 会让
+    # 批次 JSON 膨胀数倍，而且没有任何读取方需要。
+    rows = [
+        {key: value for key, value in row.items() if not key.startswith("_")}
+        for row in batch.get("rows") or []
+    ]
     with (connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             "INSERT INTO preset_batches(created_at, as_of, start, end, rebalance, top_n, "
@@ -217,7 +258,7 @@ def save(batch: dict[str, Any], conn=None) -> int:
                 batch.get("end"),
                 batch.get("rebalance"),
                 batch.get("top_n"),
-                json.dumps(batch.get("rows") or [], ensure_ascii=False),
+                json.dumps(rows, ensure_ascii=False),
             ),
         )
         batch_id = int(cursor.lastrowid)

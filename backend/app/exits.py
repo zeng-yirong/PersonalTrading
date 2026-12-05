@@ -21,6 +21,10 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from typing import Any, Optional
 
+# 批量成绩（策略库、稳定性、预设）从这一版起按周期套退出规则；写进成绩里做版本标记，
+# 旧的无退出成绩因此可以被识别、不被混在一起比较。
+VERSION = "exits-2026-12-05"
+
 FIELDS = ("stop_loss_pct", "take_profit_pct", "trailing_stop_pct", "max_holding_days")
 BOUNDS = {
     "stop_loss_pct": (0.0, 50.0),

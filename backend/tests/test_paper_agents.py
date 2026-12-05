@@ -494,9 +494,47 @@ def test_dated_market_cap_independent_from_research_veto(panel, monkeypatch):
     with connection() as c:
         for d,status in [(day,'closed'), (panel[1],'open')]:
             c.execute("INSERT INTO gate_states(as_of,status,score,allowed_json,position_cap_pct,reasons_json,created_at,expires_at) VALUES(?,?,0,'[]',0,'[]',?,?)", (str(d),status,str(d),str(d)))
+        c.execute("INSERT INTO gate_states(as_of,status,score,allowed_json,position_cap_pct,reasons_json,created_at,expires_at) VALUES(?,?,0,?,0,'[]',?,?)",
+                  (str(panel[2]), 'selective', '[{"kind":"industry","key":"银行"}]', str(panel[2]), str(panel[2])))
     frozen=books.risk_snapshot(day)
     assert frozen['gate_status']=='closed' and not frozen['allow_add'] and frozen['cap_pct']==100
     assert books.risk_snapshot(panel[1])['allow_add']
+    assert books.risk_snapshot(panel[2])['gate_industries'] == ['银行']
+
+
+def test_manual_buy_is_blocked_by_closed_gate(monkeypatch):
+    from contextlib import contextmanager
+
+    from app.backtest import budget
+    from app.data import store as data_store
+    from app.overall import store as gate_store
+    from app.paper import service as paper_service
+
+    day = date(2026, 9, 30)
+
+    class FakeConn:
+        def execute(self, *args):
+            return self
+
+        def fetchone(self):
+            return (day,)
+
+    @contextmanager
+    def fake_session(read_only=True):
+        yield FakeConn()
+
+    monkeypatch.setattr(data_store, "session", fake_session)
+    monkeypatch.setattr(data_store, "get_symbol", lambda symbol: {"symbol": symbol, "industry": "银行"})
+    monkeypatch.setattr(budget, "historical", lambda conn, days: {
+        item: {"state": "open", "cap_pct": 100} for item in days
+    })
+    monkeypatch.setattr(gate_store, "latest_gate", lambda: {
+        "as_of": day.isoformat(), "status": "closed", "allowed": [],
+    })
+
+    with pytest.raises(paper_service.PaperError) as exc:
+        paper_service._buy_budget(day, "600000")
+    assert "闸门" in str(exc.value)
 
 
 def test_confirmed_budget_only_sizes_auto_book_on_rebalance(panel, monkeypatch):

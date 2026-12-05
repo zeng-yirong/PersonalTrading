@@ -100,6 +100,7 @@ async def detail(strategy_id: str) -> dict[str, Any]:
 @router.post("/{strategy_id}/scan")
 async def scan_params(strategy_id: str) -> dict[str, Any]:
     """跑 15 个网格点（3×5=15 次回测，约 3–5 分钟），落库并给出稳健区间推荐。"""
+    from app import exits as exit_rules
     from app.backtest import service as backtest_service
 
     item = await run_in_threadpool(store.get, strategy_id)
@@ -113,8 +114,9 @@ async def scan_params(strategy_id: str) -> dict[str, Any]:
                 "rebalance": rebalance,
                 "top_n": top_n,
                 "title": item["name"],
+                "exits": exit_rules.recommended(item.get("horizon")).to_dict(),
             },
-            persist=False,
+            with_comparisons=False,
         )
         return result.get("metrics") or {}
 

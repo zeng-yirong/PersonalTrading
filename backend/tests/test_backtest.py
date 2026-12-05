@@ -70,6 +70,25 @@ def _picks(day: date, symbol: str) -> dict[date, list[dict]]:
     }
 
 
+def test_rebalance_uses_signal_close_budget_not_fill_day():
+    """Budget is known at signal close and applied on the next day's fill.
+
+    If the engine mistakenly read the fill day's budget, a cap that changes from
+    0% at signal close to 100% on the fill day would leak same-day information.
+    """
+    from app.backtest import budget
+
+    days = [date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7)]
+    picks = _picks(days[0], "600001")
+    bars = _bars({"600001": [10.0, 10.0, 10.0]}, days)
+    budgets = budget.fixed(picks, 100)
+    budgets[days[0]]["cap_pct"] = 0
+    budgets[days[1]] = {"as_of": days[1].isoformat(), "version": "test",
+                        "state": "open", "cap_pct": 100, "reasons": []}
+    result = engine.simulate(_spec(rebalance=5), days, picks, bars, {}, {}, [], budgets)
+    assert [trade for trade in result["trades"] if trade["side"] == "buy"] == []
+
+
 def test_daily_trim_uses_yesterdays_cap_retries_and_does_not_refill():
     from app.backtest import budget
     days = [date(2026, 1, 5) + timedelta(days=i) for i in range(8)]

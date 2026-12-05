@@ -192,6 +192,33 @@ def build_evidence(ctx: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
+def _as_confidence(value: Any) -> Optional[int]:
+    """把模型给的 0–100 把握程度收成整数；缺省/非法一律 None（不写 0）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(round(max(0.0, min(100.0, number))))
+
+
+def final_confidence(
+    proposal: dict[str, Any], verdict: dict[str, Any]
+) -> tuple[Optional[int], Optional[str]]:
+    """最终置信度：风控负责人 confidence → 交易员 conviction → 未给出。"""
+    for source, value in (
+        ("风控负责人", (verdict or {}).get("confidence")),
+        ("交易员", (proposal or {}).get("conviction")),
+    ):
+        number = _as_confidence(value)
+        if number is not None:
+            return number, source
+    return None, None
+
+
 def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, int]) -> str:
     profile = ctx["profile"]
     price = ctx["price"]
@@ -234,6 +261,12 @@ def build_report(state: dict[str, Any], ctx: dict[str, Any], usage: dict[str, in
                 f"{verdict.get('final_position_pct', '—')}%；{verdict.get('rationale', '')}",
             ]
         )
+    confidence, confidence_source = final_confidence(proposal, verdict)
+    lines.append("")
+    if confidence is None:
+        lines.append("**最终置信度：未给出**")
+    else:
+        lines.append(f"**最终置信度：{confidence}/100（来源：{confidence_source}）**")
 
     lines.extend(["", "## 分析师观点", "", "| 角色 | 立场 | 评分 | 置信 | 核心判断 |", "|---|---|---:|---:|---|"])
     for role, payload in analyses.items():

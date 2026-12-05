@@ -97,6 +97,17 @@ async def gate_latest(refresh: bool = True) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"闸门计算失败：{exc}") from exc
 
 
+@router.get("/gate/history")
+async def gate_history(limit: int = Query(20, ge=1, le=100), review: bool = False) -> dict[str, Any]:
+    rows = await run_in_threadpool(store.gate_history, limit)
+    for row in rows:
+        row["review"] = (
+            await run_in_threadpool(store.review_gate, row["id"])
+            if review else await run_in_threadpool(store.gate_review, row["id"])
+        )
+    return {"count": len(rows), "gates": rows}
+
+
 @router.post("/gate/check")
 async def gate_check(payload: GateCheck) -> dict[str, Any]:
     current = await run_in_threadpool(store.latest_gate)

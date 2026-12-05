@@ -7,7 +7,7 @@ import json
 import pytest
 
 from app.config import settings
-from app.db import init_db
+from app.db import connection, init_db
 from app.screener import presets as presets_module
 from app.screener import ranking
 
@@ -83,7 +83,8 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
 
     excess = {"低波动": 12.0, "高成长": -8.0}
 
-    def fake_run(payload):
+    def fake_run(payload, **kwargs):
+        assert kwargs.get("with_comparisons") is False
         label = payload["title"]
         if label == "涨停回踩":
             raise RuntimeError("命中太少")
@@ -101,6 +102,11 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
                 "empty_periods": 0,
             },
             "warnings": [],
+            "nav": [
+                {"trade_date": "2025-11-27", "nav": 1.0},
+                {"trade_date": "2025-11-28", "nav": 1.01},
+            ],
+            "periods": [{"index": 1, "return_pct": 1.0}],
         }
 
     monkeypatch.setattr(backtest_service, "run", fake_run)
@@ -134,9 +140,18 @@ def test_run_all_ranks_and_persists(app_db, monkeypatch):
     latest = ranking.latest()
     assert latest and latest["id"] == batch["id"]
     assert len(latest["rows"]) == 12
+    assert all("_nav" not in row and "_periods" not in row for row in latest["rows"])
     good = next(r for r in latest["rows"] if r["status"] == "ok")
     for window in ("1y", "2y"):
         saved = ranking.strategy_store.latest_run(good["id"], window)
         assert saved["batch_id"] == batch["id"] and saved["end"] == "2026-11-27"
         assert saved["metrics"]["budget_mode"] == "market_v4"
+        with connection() as conn:
+            raw = conn.execute(
+                "SELECT nav_json, periods_json FROM strategy_runs "
+                "WHERE strategy_id = ? AND window = ? ORDER BY id DESC LIMIT 1",
+                (good["id"], window),
+            ).fetchone()
+        assert len(json.loads(raw["nav_json"])) == 2    # 2y 也要落净值，P9 组合才能用
+        assert json.loads(raw["periods_json"])
     assert ranking.describe()["rank_field"] == "excess_cagr_pct"

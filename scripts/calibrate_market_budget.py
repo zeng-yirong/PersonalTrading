@@ -39,7 +39,7 @@ def add_pe(conn, dates):
 
 
 def run_window(conn, lib, start, end, profiles, match_to=None, legacy_v1=False, *,
-               metric_keys=METRICS, caps=None):
+               metric_keys=METRICS, caps=None, series_keys=()):
     days = panel.get_trade_days(start, end)
     configs = {s["id"]: horizon.params_for(s["horizon"], s["params"]) for s in lib}
     schedules = {p["rebalance"]: engine.schedule(days, p["rebalance"]) for p in configs.values()}
@@ -71,9 +71,16 @@ def run_window(conn, lib, start, end, profiles, match_to=None, legacy_v1=False, 
         bars = data.load_bars(conn, names, days[0], days[-1])
         limits = data.load_limits(conn, set(names.values()), days[0], days[-1])
         results = {}
+        series = {}
         for k, bs in budgets.items():
-            met = engine.simulate(settings, days, picks, bars, limits, bench, [], bs)["metrics"]
+            sim = engine.simulate(settings, days, picks, bars, limits, bench, [], bs)
+            met = sim["metrics"]
             results[k] = met if metric_keys is None else {m: met[m] for m in metric_keys}
+            if k in series_keys:
+                series[k] = {
+                    "nav": sim.get("nav") or [],
+                    "periods": sim.get("periods") or [],
+                }
         if match_to:
             # Diagnostic only, NOT part of selection. Scale v2's exposure down;
             # never exceed 100% and preserve each historical zero signal.
@@ -93,9 +100,12 @@ def run_window(conn, lib, start, end, profiles, match_to=None, legacy_v1=False, 
                 else:
                     hi = mid
             results["matched_v2"] = {**{m: best[m] for m in METRICS}, "scale": scale}
-        rows.append(dict(id=s["id"], name=s["name"], status=s["status"], horizon=s["horizon"],
-                         params=conf, candidate_periods=sum(bool(x) for x in picks.values()),
-                         periods=len(picks), metrics=results))
+        entry = dict(id=s["id"], name=s["name"], status=s["status"], horizon=s["horizon"],
+                     params=conf, candidate_periods=sum(bool(x) for x in picks.values()),
+                     periods=len(picks), metrics=results)
+        if series:
+            entry["series"] = series
+        rows.append(entry)
     return dict(start=str(days[0]), end=str(days[-1]), coverage=coverage, rows=rows)
 
 

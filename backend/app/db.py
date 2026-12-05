@@ -486,6 +486,49 @@ CREATE TABLE IF NOT EXISTS paper_profiles (
     created_at TEXT NOT NULL
 );
 
+-- 手动账户的持仓顾问：固定三档，只允许选档；建议只读，不产生订单。
+CREATE TABLE IF NOT EXISTS manual_profile (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    risk_level TEXT NOT NULL DEFAULT 'balanced',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS manual_advice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL,
+    as_of TEXT,
+    snapshot_hash TEXT NOT NULL UNIQUE,
+    profile_version TEXT NOT NULL,
+    risk_level TEXT NOT NULL,
+    market_json TEXT NOT NULL,
+    context_json TEXT NOT NULL,
+    advice_json TEXT NOT NULL,
+    model TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    degraded INTEGER NOT NULL DEFAULT 0,
+    skill TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_manual_advice_day ON manual_advice(day, id DESC);
+
+-- 只读建议的事后打分：T+1/T+5 走势与判定；不涉及成交。
+CREATE TABLE IF NOT EXISTS manual_advice_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    advice_id INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    action TEXT NOT NULL,
+    entry_price REAL,
+    d1_return REAL,
+    d5_return REAL,
+    bench_d1 REAL,
+    bench_d5 REAL,
+    verdict TEXT NOT NULL DEFAULT '待验证',
+    updated_at TEXT NOT NULL,
+    UNIQUE(advice_id, symbol)
+);
+CREATE INDEX IF NOT EXISTS idx_manual_outcomes_advice ON manual_advice_outcomes(advice_id);
+
 CREATE TABLE IF NOT EXISTS agent_reviews (
     run_id INTEGER PRIMARY KEY,
     symbol TEXT NOT NULL,

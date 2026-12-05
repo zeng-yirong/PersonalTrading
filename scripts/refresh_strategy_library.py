@@ -39,26 +39,44 @@ def main():
             if first > start:
                 raise ValueError(f"Insufficient panel history for {key}")
             w = run_window(conn, lib, start, end, profiles,
-                           metric_keys=None, caps=budget.CAPS[budgets])
+                           metric_keys=None, caps=budget.CAPS[budgets],
+                           series_keys=(budgets,))
             endpoints = conn.execute(
                 "SELECT count(DISTINCT trade_date) FROM index_daily WHERE ts_code='000300.SH' "
                 "AND trade_date IN (?,?) AND close>0", [w["start"], w["end"]]
             ).fetchone()[0] == 2
             if not endpoints or w["coverage"][budgets].get("unavailable", 0):
                 raise ValueError(f"Incomplete benchmark or budget coverage in {key}: {w['coverage']}")
-            windows[key] = {r["id"]: dict(
-                **ranking._metrics_of({"metrics": r["metrics"][budgets], "spec": {"budget_mode": budgets}}),
-                benchmark_endpoints=endpoints, start=start.isoformat(), end=end.isoformat(),
-                params=r["params"], horizon=r["horizon"],
-            ) for r in w["rows"]}
+            windows[key] = {
+                r["id"]: {
+                    "metrics": dict(
+                        **ranking._metrics_of({"metrics": r["metrics"][budgets],
+                                               "spec": {"budget_mode": budgets}}),
+                        benchmark_endpoints=endpoints, start=start.isoformat(),
+                        end=end.isoformat(), params=r["params"], horizon=r["horizon"],
+                    ),
+                    "nav": [
+                        (item["trade_date"], item["nav"])
+                        for item in (r.get("series", {}).get(budgets) or {}).get("nav") or []
+                    ],
+                    "periods": (r.get("series", {}).get(budgets) or {}).get("periods") or [],
+                }
+                for r in w["rows"]
+            }
             if windows[key].keys() != lookup.keys():
                 raise ValueError(f"Incomplete library coverage in {key}")
     rows = []
     for sid, s in lookup.items():
-        metrics = windows["1y"][sid]
-        rows.append(dict(id=sid, label=s["name"], query=s["query"], status="ok", error="",
-                         **metrics, gate=horizon.gate_check(s["horizon"], metrics),
-                         year2=windows["2y"][sid]))
+        one = windows["1y"][sid]
+        two = windows["2y"][sid]
+        metrics = one["metrics"]
+        rows.append(dict(
+            id=sid, label=s["name"], query=s["query"], status="ok", error="",
+            **metrics, gate=horizon.gate_check(s["horizon"], metrics),
+            year2=two["metrics"],
+            _nav=one["nav"], _periods=one["periods"],
+            _year2_nav=two["nav"], _year2_periods=two["periods"],
+        ))
     ranking.rank_rows(rows)
     presets = [dict(r) for r in rows if r["id"] in eligible]
     ranking.rank_rows(presets)

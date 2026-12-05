@@ -73,6 +73,13 @@ function historyAction(pick: PickItem | null) {
   const action = pick.intent?.action
   return action && action !== '未评估' ? `${action} · ${operationMode(pick)}` : operationMode(pick)
 }
+function dayAverageReturn(day: PickBatch) {
+  const values = day.picks
+    .map(pick => pick.since_return_pct)
+    .filter((value): value is number => value !== null && value !== undefined && Number.isFinite(value))
+  if (!values.length) return null
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+}
 async function sync(action: 'load' | 'generate' | 'force' = 'load') {
   if (pending.value) return
   pending.value = action === 'load' ? 'load' : 'generate'
@@ -235,7 +242,12 @@ onActivated(() => { void sync(); void loadFields() })
           <tbody>
             <tr>
               <td v-for="day in history.days" :key="day.trade_date" class="history-date-cell">
-                <div class="history-target">目标 {{ day.for_date || '—' }}</div>
+                <div class="history-target">
+                  目标 {{ day.for_date || '—' }}
+                  <span v-if="day.picks.length" class="history-avg">
+                    等权推荐至今 {{ pct(dayAverageReturn(day)) }}
+                  </span>
+                </div>
                 <div v-if="day.picks.length" class="history-picks">
                   <div v-for="pick in day.picks" :key="pick.id" class="history-pick">
                     <button class="history-stock" @click="emit('select', pick.symbol)">
@@ -245,7 +257,7 @@ onActivated(() => { void sync(); void loadFields() })
                       <span class="muted">{{ historyAction(pick) }}</span>
                       <span class="since-return" :class="pick.since_return_pct == null ? '' : pick.since_return_pct >= 0 ? 'up' : 'down'"
                             :title="`按推荐日收盘价到 ${day.since_as_of || '最新收盘'} 计算`">
-                        {{ pct(pick.since_return_pct) }}
+                        推荐至今 {{ pct(pick.since_return_pct) }}
                       </span>
                     </div>
                   </div>
@@ -297,6 +309,7 @@ onActivated(() => { void sync(); void loadFields() })
 .history-table tbody tr:hover { background: var(--bg-soft); }
 .history-date-cell { min-width: 160px; }
 .history-target { margin-bottom: .35rem; color: var(--muted); font-size: .85em; }
+.history-avg { display: block; margin-top: .15rem; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 .history-picks { display: grid; gap: .3rem; }
 .history-pick { padding-top: .3rem; border-top: 1px dashed var(--border); }
 .history-pick:first-child { padding-top: 0; border-top: 0; }

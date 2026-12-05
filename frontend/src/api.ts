@@ -1,10 +1,10 @@
 import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
 import type {
-  AgentCalibration,
   AgentRunSummary,
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
+  BacktestBudgetCompare,
   ChartData,
   ExperienceDetail,
   ExperienceEvaluation,
@@ -158,8 +158,6 @@ export const api = {
       `/agents/runs?symbol=${encodeURIComponent(symbol)}&limit=10`,
     ),
   agentRun: (id: number) => request<AgentRunSummary>(`/agents/runs/${id}`),
-  agentCalibration: (days = 365) =>
-    request<AgentCalibration>(`/agents/calibration?days=${days}`),
   agentStreamUrl: (symbol: string, rounds: number) =>
     `${BASE}/agents/analyze/${encodeURIComponent(symbol)}?rounds=${rounds}`,
 
@@ -249,6 +247,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  backtestBudgetCompare: (start?: string, end?: string) =>
+    request<BacktestBudgetCompare>('/backtest/budget-compare', {
+      method: 'POST',
+      body: JSON.stringify({ start, end }),
+    }),
 
   factorLibrary: () => request<FactorMeta>('/factors/library'),
   factorRun: (payload: FactorRequest) =>
@@ -289,6 +292,10 @@ export const api = {
   overallContext: () => request<OverallScan>('/research/overall/context'),
   overallGate: (refresh = false) =>
     request<OverallGate>(`/research/gate/latest?refresh=${refresh ? 'true' : 'false'}`),
+  overallGateHistory: (limit = 5, review = false) =>
+    request<{ count: number; gates: OverallGate[] }>(
+      `/research/gate/history?limit=${limit}&review=${review ? 'true' : 'false'}`,
+    ),
   overallGateCheck: (kind: string, key: string, action = 'buy') =>
     request<Record<string, any>>('/research/gate/check', {
       method: 'POST',

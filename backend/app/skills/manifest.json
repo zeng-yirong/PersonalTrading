@@ -47,6 +47,14 @@
       "roles": ["review"],
       "file": "review-desk.md",
       "summary": "复盘与归因：只评预测不评触发、归因落到指标、命中率分级怎么读、规则违规单独计数。"
+    },
+    {
+      "id": "manual-advisor",
+      "version": "v0.1",
+      "status": "champion",
+      "roles": ["manual"],
+      "file": "manual-advisor.md",
+      "summary": "手动持仓顾问：只针对已持仓，先硬约束、再看市场状态、最后看个股；加仓亏损票必须全部条件满足。"
     }
   ]
 }

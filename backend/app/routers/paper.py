@@ -12,6 +12,8 @@ from starlette.concurrency import run_in_threadpool
 from app.paper import adapt, agents, compare, runtime
 from app.paper import review as review_module
 from app.paper import books, service
+from app.paper.advice import service as advice_service
+from app.paper.advice import store as advice_store
 
 router = APIRouter(prefix="/api/paper", tags=["paper"])
 
@@ -36,6 +38,56 @@ async def paper_catchup():
         return await run_in_threadpool(runtime.catch_up, attempts=1)
     except service.PaperError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+# ------------------------------------------------------ manual advisor
+class ManualProfileModel(BaseModel):
+    risk_level: str
+
+
+class AdviceRequest(BaseModel):
+    force: bool = False
+
+
+@router.get("/manual-profile")
+async def manual_profile():
+    return await run_in_threadpool(advice_store.get_profile)
+
+
+@router.put("/manual-profile")
+async def set_manual_profile(payload: ManualProfileModel):
+    try:
+        return await run_in_threadpool(advice_store.set_profile, payload.risk_level)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/advice")
+async def manual_advice(payload: AdviceRequest):
+    try:
+        return await advice_service.generate(payload.force)
+    except service.PaperError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/advice/latest")
+async def manual_advice_latest():
+    return await run_in_threadpool(advice_service.latest)
+
+
+@router.get("/advice")
+async def manual_advice_history(limit: int = Query(20, ge=1, le=100)):
+    return {"items": await run_in_threadpool(advice_service.history, limit)}
+
+
+@router.post("/advice/refresh")
+async def manual_advice_refresh():
+    return {"written": await run_in_threadpool(advice_service.refresh_outcomes)}
+
+
+@router.get("/advice/stats")
+async def manual_advice_stats():
+    return await run_in_threadpool(advice_service.stats)
 
 
 # ------------------------------------------------------------- agent layer
@@ -165,6 +217,8 @@ async def trade(payload: TradeModel) -> dict:
             None,
             payload.note,
         )
+    except service.PaperGateBlocked as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except service.PaperError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

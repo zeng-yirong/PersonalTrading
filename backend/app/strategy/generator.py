@@ -25,6 +25,7 @@ from datetime import date
 from math import isfinite
 from typing import Any, Callable, Optional
 
+from app import exits as exit_rules
 from app.db import connection, now_iso
 from app.backtest.spec import BacktestError, _reject_unsupported
 from app.screener.fields import BY_NAME, NUMERIC_KINDS
@@ -605,11 +606,12 @@ def backtest(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "rebalance": params["rebalance"],
             "top_n": params["top_n"],
             "title": item["name"],
+            "exits": exit_rules.recommended(item["horizon"]).to_dict(),
         }
         if end:
             payload["end"] = end.isoformat()
         try:
-            result = service.run(payload, persist=False)
+            result = service.run(payload, with_comparisons=False)
         except Exception as exc:  # noqa: BLE001
             results.append({"id": item["id"], "error": str(exc)})
             continue
