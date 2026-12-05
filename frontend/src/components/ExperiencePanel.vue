@@ -84,6 +84,22 @@ async function extract() {
   }
 }
 
+async function writeFeedback() {
+  if (busy.value) return
+  busy.value = 'feedback'
+  error.value = ''
+  note.value = ''
+  try {
+    const result = await api.experienceFeedback()
+    note.value = `回写：判定 ${result.judged}｜命中 ${result.hits}｜误报 ${result.misses}｜自动退役 ${result.retired}`
+    await load()
+  } catch (exc) {
+    error.value = messageOf(exc)
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function openDetail(item: ExperienceItem) {
   busy.value = `detail-${item.id}`
   error.value = ''
@@ -199,6 +215,9 @@ onActivated(load)
       <button type="button" class="btn" :disabled="busy !== ''" @click="extract">
         {{ busy === 'extract' ? '抽取中…' : '从复盘抽取' }}
       </button>
+      <button type="button" class="btn ghost" :disabled="busy !== ''" @click="writeFeedback">
+        {{ busy === 'feedback' ? '回写中…' : '回写复盘' }}
+      </button>
     </div>
 
     <div v-if="error" class="error-bar">{{ error }}</div>
@@ -214,6 +233,7 @@ onActivated(load)
             <th>触发</th>
             <th>证据</th>
             <th>置信</th>
+            <th>命中/误报</th>
             <th>学习日</th>
             <th>操作</th>
           </tr>
@@ -226,6 +246,7 @@ onActivated(load)
             <td class="mono">{{ triggerText(item) }}</td>
             <td class="mono">{{ item.evidence_count }}</td>
             <td class="mono">{{ item.confidence }}</td>
+            <td class="mono">{{ item.hits }}/{{ item.misses }}</td>
             <td class="mono">{{ item.as_of || '—' }}</td>
             <td class="exp-actions">
               <button type="button" class="btn ghost" :disabled="busy !== ''" @click="openDetail(item)">
@@ -285,6 +306,7 @@ onActivated(load)
         <span>{{ scopeText(detail) }}</span>
         <span>状态 {{ statusText(detail.status) }}</span>
         <span>置信 {{ detail.confidence }}</span>
+        <span>命中 {{ detail.hits }} / 误报 {{ detail.misses }}</span>
         <span>来源 {{ detail.source }}</span>
       </div>
       <div v-if="detail.status_reason" class="market-card-note">

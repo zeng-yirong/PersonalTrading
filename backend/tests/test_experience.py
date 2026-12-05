@@ -236,6 +236,45 @@ def test_status_transition_whitelist(app_db):
         experience.change_status(card["id"], "active", "想复活但证据不够")
 
 
+def test_feedback_updates_hits_and_auto_retires(app_db):
+    with connection() as conn:
+        for run_id, day in ((1, "2026-11-20"), (2, "2026-11-21"), (3, "2026-11-22")):
+            _seed(
+                conn,
+                run_id,
+                f"60000{run_id}",
+                day,
+                position=30,
+                ret20=-5,
+                outcome="看多/错误",
+                ctx=_context(day),
+            )
+    experience.extract()
+    card = experience.list_experiences()[0]
+    experience.change_status(card["id"], "active", "3 条独立复盘")
+
+    experience.shadow_recall(1, _context("2026-12-20"))
+    first = experience.feedback()
+    assert first["judged"] == 1 and first["hits"] == 1 and first["misses"] == 0
+    assert experience.list_experiences()[0]["hits"] == 1
+    assert experience.feedback()["judged"] == 0
+
+    with connection() as conn:
+        _seed(conn, 4, "000001", "2026-11-23", position=30, ret20=3, outcome="看多/正确", ctx=_context("2026-11-23"))
+        _seed(conn, 5, "000858", "2026-11-24", position=30, ret20=2, outcome="看多/正确", ctx=_context("2026-11-24"))
+    experience.shadow_recall(4, _context("2026-12-20"))
+    experience.shadow_recall(5, _context("2026-12-20"))
+    second = experience.feedback()
+    assert second["judged"] == 2 and second["misses"] == 2 and second["retired"] == 1
+    retired = experience.list_experiences()[0]
+    assert retired["status"] == "retired"
+    assert retired["misses"] == 2
+    assert "自动反证" in (retired["status_reason"] or "")
+    assert experience.recall(
+        experience.features_from_context(_context("2026-12-20")), as_of="2026-12-20"
+    ) == []
+
+
 def test_details_include_evidence(app_db):
     with connection() as conn:
         _seed(conn, 1, "600519", "2026-11-20", position=30, ret20=-5, outcome="看多/错误", ctx=_context("2026-11-20"))

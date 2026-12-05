@@ -211,10 +211,12 @@ def refresh(limit: int = 200) -> dict[str, Any]:
             )
         written = len(rows)
     extracted: dict[str, Any] = {}
+    feedback: dict[str, Any] = {}
     try:
         from app.agents import experience
 
         extracted = experience.extract()
+        feedback = experience.feedback()
     except Exception as exc:  # noqa: BLE001 - 经验抽取失败不该回滚复盘
         extracted = {"error": str(exc)}
     return {
@@ -222,6 +224,7 @@ def refresh(limit: int = 200) -> dict[str, Any]:
         "written": written,
         "skipped": skipped,
         "experiences": extracted,
+        "experience_feedback": feedback,
     }
 
 

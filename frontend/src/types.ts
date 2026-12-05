@@ -1887,6 +1887,9 @@ export interface ExperienceItem {
   status_changed_at: string | null
   graduated_to: string | null
   graduated_at: string | null
+  hits: number
+  misses: number
+  last_feedback_at: string | null
   as_of: string | null
   evidence_count: number
   can_activate: boolean

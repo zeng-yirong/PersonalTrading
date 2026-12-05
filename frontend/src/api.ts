@@ -382,6 +382,7 @@ export const api = {
   },
   experienceStats: () => request<ExperienceStats>('/experiences/stats'),
   experienceExtract: () => request<{ created: number; merged: number; skipped: number }>('/experiences/extract', { method: 'POST' }),
+  experienceFeedback: () => request<{ judged: number; hits: number; misses: number; retired: number }>('/experiences/feedback', { method: 'POST' }),
   experienceDetail: (id: number) => request<ExperienceDetail>(`/experiences/${id}`),
   experienceEvaluation: () => request<ExperienceEvaluation>('/experiences/evaluation'),
   experienceStatus: (id: number, status: string, reason: string) =>

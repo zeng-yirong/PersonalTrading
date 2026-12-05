@@ -49,6 +49,9 @@ _SCHEMA = (
         status_changed_at TEXT,
         graduated_to TEXT,
         graduated_at TEXT,
+        hits INTEGER NOT NULL DEFAULT 0,
+        misses INTEGER NOT NULL DEFAULT 0,
+        last_feedback_at TEXT,
         as_of TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -64,6 +67,9 @@ _SCHEMA = (
         status TEXT,
         injected INTEGER NOT NULL DEFAULT 0,
         features_json TEXT,
+        judged INTEGER NOT NULL DEFAULT 0,
+        hit INTEGER,
+        feedback_at TEXT,
         created_at TEXT NOT NULL,
         UNIQUE(run_id, experience_id)
     )""",
@@ -76,9 +82,26 @@ def ensure_schema() -> None:
         for statement in _SCHEMA:
             conn.execute(statement)
         existing = {row[1] for row in conn.execute("PRAGMA table_info(experiences)")}
-        for column in ("status_reason", "status_changed_at", "graduated_to", "graduated_at"):
+        for column in (
+            "status_reason",
+            "status_changed_at",
+            "graduated_to",
+            "graduated_at",
+            "hits",
+            "misses",
+            "last_feedback_at",
+        ):
             if column not in existing:
-                conn.execute(f"ALTER TABLE experiences ADD COLUMN {column} TEXT")
+                kind = "INTEGER NOT NULL DEFAULT 0" if column in {"hits", "misses"} else "TEXT"
+                conn.execute(f"ALTER TABLE experiences ADD COLUMN {column} {kind}")
+        recall_columns = {row[1] for row in conn.execute("PRAGMA table_info(experience_recalls)")}
+        for column, kind in (
+            ("judged", "INTEGER NOT NULL DEFAULT 0"),
+            ("hit", "INTEGER"),
+            ("feedback_at", "TEXT"),
+        ):
+            if column not in recall_columns:
+                conn.execute(f"ALTER TABLE experience_recalls ADD COLUMN {column} {kind}")
 
 
 def _iso(value: Any) -> Optional[str]:
@@ -203,6 +226,11 @@ def _item(row: Any) -> dict[str, Any]:
         ),
         "graduated_to": row["graduated_to"] if "graduated_to" in row.keys() else None,
         "graduated_at": row["graduated_at"] if "graduated_at" in row.keys() else None,
+        "hits": row["hits"] if "hits" in row.keys() else 0,
+        "misses": row["misses"] if "misses" in row.keys() else 0,
+        "last_feedback_at": (
+            row["last_feedback_at"] if "last_feedback_at" in row.keys() else None
+        ),
         "as_of": row["as_of"],
         "evidence_count": len(evidence),
         "can_activate": row["status"] == "candidate" and len(evidence) >= ACTIVE_MIN_EVIDENCE,
@@ -681,6 +709,108 @@ def evaluation(limit: int = 500) -> dict[str, Any]:
         "judged_runs": int(judged_runs or 0),
         "by_status": by_status,
         "cards": sorted(cards.values(), key=lambda item: (-item["recalls"], item["id"])),
+    }
+
+
+# ------------------------------------------------------------------- feedback
+def _confidence_with_feedback(evidence: int, hits: int, misses: int) -> int:
+    base = 40 + 10 * min(evidence, 5)
+    return max(0, min(95, base + 4 * hits - 8 * misses))
+
+
+def feedback(limit: int = 2000) -> dict[str, Any]:
+    """Join unjudged shadow recalls to review outcomes and update their cards.
+
+    A failure-type card is a *hit* when the recalled run was later judged wrong,
+    and a *miss* when it was right. Cards with enough misses are demoted
+    automatically; this is what closes the read → outcome → update loop.
+    """
+    ensure_schema()
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT r.id AS recall_id, r.experience_id, r.run_id, "
+            "v.outcome, e.action_json, e.status, e.evidence_json, e.hits, e.misses "
+            "FROM experience_recalls r JOIN experiences e ON e.id = r.experience_id "
+            "LEFT JOIN agent_reviews v ON v.run_id = r.run_id "
+            "WHERE r.judged = 0 ORDER BY r.id LIMIT ?",
+            (max(1, min(int(limit), 5000)),),
+        ).fetchall()
+        if not rows:
+            return {"judged": 0, "hits": 0, "misses": 0, "retired": 0, "skipped": 0, "cards": []}
+
+        changed: dict[int, dict[str, int]] = {}
+        judged = hits = misses = skipped = 0
+        for row in rows:
+            outcome = str(row["outcome"] or "")
+            if "正确" not in outcome and "错误" not in outcome:
+                skipped += 1
+                continue
+            try:
+                action = json.loads(row["action_json"] or "{}")
+            except (TypeError, ValueError):
+                action = {}
+            warning = _warning_card(action)
+            hit = 1 if ("错误" in outcome if warning else "正确" in outcome) else 0
+            conn.execute(
+                "UPDATE experience_recalls SET judged = 1, hit = ?, feedback_at = ? WHERE id = ?",
+                (hit, now_iso(), row["recall_id"]),
+            )
+            judged += 1
+            hits += hit
+            misses += 0 if hit else 1
+            bucket = changed.setdefault(
+                int(row["experience_id"]), {"hits": 0, "misses": 0}
+            )
+            bucket["hits"] += hit
+            bucket["misses"] += 0 if hit else 1
+
+        retired = 0
+        cards: list[dict[str, Any]] = []
+        for experience_id, delta in changed.items():
+            current = conn.execute(
+                "SELECT * FROM experiences WHERE id = ?", (experience_id,)
+            ).fetchone()
+            if current is None or current["status"] == "retired":
+                continue
+            new_hits = int(current["hits"] or 0) + delta["hits"]
+            new_misses = int(current["misses"] or 0) + delta["misses"]
+            evidence = len(json.loads(current["evidence_json"] or "[]"))
+            confidence = _confidence_with_feedback(evidence, new_hits, new_misses)
+            status = current["status"]
+            reason = current["status_reason"]
+            if status == "active" and new_misses >= 2 and new_misses >= max(1, new_hits):
+                status = "retired"
+                reason = (
+                    f"自动反证：命中 {new_hits} / 误报 {new_misses}，命中率不超过 50%"
+                )
+                retired += 1
+            conn.execute(
+                "UPDATE experiences SET hits = ?, misses = ?, confidence = ?, status = ?, "
+                "status_reason = ?, status_changed_at = ?, last_feedback_at = ?, "
+                "updated_at = ?, version = version + 1 WHERE id = ?",
+                (
+                    new_hits,
+                    new_misses,
+                    confidence,
+                    status,
+                    reason,
+                    now_iso() if status != current["status"] else current["status_changed_at"],
+                    now_iso(),
+                    now_iso(),
+                    experience_id,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM experiences WHERE id = ?", (experience_id,)
+            ).fetchone()
+            cards.append(_item(updated))
+    return {
+        "judged": judged,
+        "hits": hits,
+        "misses": misses,
+        "retired": retired,
+        "skipped": skipped,
+        "cards": cards,
     }
 
 

@@ -54,6 +54,11 @@ async def extract_experiences() -> dict:
     return experience.extract()
 
 
+@router.post("/feedback")
+async def feedback_experiences() -> dict:
+    return experience.feedback()
+
+
 @router.get("/{experience_id}")
 async def experience_detail(experience_id: int) -> dict:
     item = experience.details(experience_id)

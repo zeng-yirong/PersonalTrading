@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     graduate.add_argument("--reason", required=True)
 
     sub.add_parser("evaluation", help="影子召回精确率")
+    sub.add_parser("feedback", help="把复盘结果回写到经验卡（命中/误报/降级）")
     demo = sub.add_parser("demo", help="写入 / 清除演示经验卡")
     demo.add_argument("--clear", action="store_true")
     paired = sub.add_parser("paired", help="experience on/off 配对（花钱）")
@@ -100,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
             print("失败：经验卡不存在")
             return 1
         print(f"已固化到 {item['graduated_to']} 并退役：{item['lesson']}")
+        return 0
+    if args.command == "feedback":
+        print(json.dumps(experience.feedback(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "evaluation":
         payload = {
