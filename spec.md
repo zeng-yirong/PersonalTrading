@@ -58,7 +58,7 @@
 | 2.2 回测 | `backtest/spec.py`、`features.py`、`engine.py`、`service.py` | `scripts/backtest.py` |
 | 2.3 模拟盘 + 复盘 | `paper/service.py`、`paper/review.py`、`fees.py` | `scripts/paper.py` |
 | 2.4 统一决策账本 | `ops/ledger.py`、`routers/ops.py` | `scripts/ops.py ledger` / `chain` |
-| 2.5 置信度校准 | `agents/runner.py`、`db.py`、`ops/ledger.py`、`guards.py` | `/api/ledger/calibration` |
+| 2.5 基础置信度 | `agents/runner.py`、`guards.py` | 报告「最终置信度」、决策体检 |
 | 2.6 今日推荐 | `picks/service.py`、`picks/agent.py`、`picks/store.py`、`routers/picks.py` | `/api/picks`、`/api/picks/generate`、`/api/picks/history` |
 | 2.7 主题侧出手闸门 | `overall/gate.py`、`overall/store.py`、`routers/overall.py` | `/api/research/gate/latest`、`/api/research/gate/check` |
 | 3.0 技能加载 | `app/skills/`、`agents/runner.py`、`agents/commentary.py` | `pytest`、`commentary` 接口 |
@@ -191,7 +191,7 @@
 - 置信度：分析师 `confidence`、多空 `conviction`、研究主管 `confidence`、交易员 `conviction`、风控负责人 `confidence`，统一口径为 0–100 的**把握程度**（不是涨跌概率）；交易员仓位必须与信心自洽（`equity-desk` 规则）。
 - **不接入持仓**：深度模式不读取实际账户；风控负责人按空仓（0%）/ 轻仓（1%–30%）/ 重仓（>30%）三种假设输出 `position_advice`，每个状态给动作、目标仓位与一句建议，目标仓位不得超过 `final_position_pct`；推演页不再提供直接建仓按钮。
 - **多情景与风险预算**：交易员输出 bear / base / bull 三个 `price_scenarios` 与 `risk_budget_pct`；`build_plan` 用收盘价、止损距与仓位计算 `max_loss_pct`，超过预算写入决策体检；报告与前端决策卡展示。
-- **历史 diff 与角色校准**：前端对比同一标的上一轮推演的结论/裁定/仓位/目标价/止损/置信；`GET /api/agents/calibration` 按角色统计方向命中率、平均置信与 Brier（T+20，样本 <30 只展示）。
+- **历史 diff**：前端对比同一标的上一轮推演的结论/裁定/仓位/目标价/止损/置信；不做角色级校准统计。
 - **技术口径复用**：`agents/context.py` 调 `quick.service.diagnose(persist=False)`，把技术阶段、关键位、T+5/T+20 情景与多周期共振作为所有分析师/辩论/交易员/风控的紧凑输入，避免深度模式与快速模式各算一套。
 
 **验收**
@@ -633,22 +633,23 @@ GET  /api/research/overall/reports/{id}
 - 带 `--source-run 10` 的回测 / 主题，在 `chain 10` 里能查到。
 - `GET /api/ledger/summary` 的计数与各表 `COUNT(*)` 一致。
 
-### 2.5 置信度校准
+### 2.5 基础置信度（不做统计校准）
 
 **实现**
 
-- **输出**：交易员 `conviction` 与风控负责人 `confidence` 已在 schema 里；报告「结论」增加**最终置信度**，来源优先级为 风控负责人 `confidence` → 交易员 `conviction` → 「未给出」（不写 0）。
-- **落库**：`agent_runs` 加 `confidence INTEGER` 与 `confidence_source TEXT`（`PRAGMA table_info` 补列）；`agent_reviews` 加 `confidence`（裁定置信度），保留 `conviction`（交易员信心）。
-- **校准**：`ops/ledger.py` 新增 `calibration(days)`：按 10 分档统计 n / 命中率 / 平均 T+20 超额 / Brier。事件 `y`：看多（批准或调整后批准且仓位 > 0）记 1，否决 / 0% 记 0；`p = confidence / 100`；`Brier = mean((p − y)²)`，基线为全样本命中率的常数预测。样本 < 30 条只展示、不写结论。
-- **体检**：`guards.check_proposal` 增「信心 < 50 却给 > 20% 仓位」（与 `equity-desk` 一致），命中写进决策体检。
-- **展示**：报告头、`GET /api/ledger/calibration?days=365`、前端运维面板的分档表（只展示，不改判定）。
+- 各角色输出 `confidence` / `conviction`，统一为 0–100 的**把握程度**，不是涨跌概率。
+- 报告「结论」增加**最终置信度**：来源优先级 风控负责人 `confidence` → 交易员 `conviction` → 「未给出」（缺省不写 0）。只渲染，不落库。
+- `guards.check_proposal` 增「信心 < 50 却给 > 20% 仓位」，命中写进决策体检。
+
+**不做**
+
+- 不新增 `confidence` / `confidence_source` 列，不落库最终值（报告与 `agent_messages` 已可追溯）。
+- 不做 10 分档、Brier、常数基线、角色校准接口 `/api/agents/calibration` 与前端分档表；样本与口径都不支持，等以后有样本再议。
 
 **验收**
 
-- `python scripts/research.py 600519` 报告头出现「最终置信度 xx/100（来源：风控负责人）」；模型未给时显示「未给出」。
-- `agent_runs.confidence`、`agent_reviews.confidence` 与报告一致；旧数据回填为 NULL，不是 0。
-- fixture 造 12 条已判定样本 → `GET /api/ledger/calibration` 返回 ≥ 3 档，各档 n 之和 = 12，Brier 与基线可比较。
-- 新增 pytest：来源降级、Brier 手算、信心-仓位体检各 1 条。
+- `python scripts/research.py 600519` 报告「结论」出现「最终置信度 xx/100（来源：风控负责人 / 交易员）」；模型未给时显示「未给出」。
+- pytest：来源优先级与降级、信心-仓位体检各 1 条。
 
 ### 2.6 今日推荐
 
@@ -690,13 +691,14 @@ GET  /api/research/overall/reports/{id}
 - 闸门是「整体研究（1.4）→ 个股策略操作」之间的**硬前置**：只有主题侧允许，个股策略才能产生新的买入动作。
 - 闸门本身是**确定性规则**，不依赖模型。整体研究报告只解释它，不能修改它；模型失败时闸门仍然可用。
 - 不阻塞研究、回测、观察、卖出/减仓/止损；只阻塞**新开多头仓位**。
+- **闸门只管资格，不管仓位**：输出只有状态与主题白名单，没有 `position_cap_pct`；总仓位上限统一由市场预算（§2.2 / 1.4）决定，最终可买 = `min(预算上限, 策略/组合约束)` 且闸门不是 `closed`。
 
 **状态与语义**
 
 | 状态 | 语义 | 新开多头 | 卖出/减仓 | 研究/回测 |
 |---|---|---|---|---|
 | `open` | 主题侧通过，可正常进攻 | 允许（仍需逐主题检查） | 允许 | 允许 |
-| `selective` | 只允许指定主题/风格，仓位受限 | 仅白名单 + 仓位上限 | 允许 | 允许 |
+| `selective` | 只允许指定主题/风格 | 仅白名单 | 允许 | 允许 |
 | `closed` | 主题侧不通过 | 禁止 | 允许 | 允许 |
 
 - `selective` 必须带 `allowed` 白名单；白名单为空时等同 `closed`。
@@ -715,8 +717,6 @@ GATE_WEIGHTS = {
 }
 GATE_SELECTIVE_SCORE = 45
 GATE_OPEN_SCORE = 65
-GATE_SELECTIVE_CAP_PCT = 50
-GATE_OPEN_CAP_PCT = 80
 ```
 
 - `trend`：沪深300 相对 MA20/MA60、20 日收益、5 日收益；
@@ -751,7 +751,7 @@ gate_states(
   status TEXT NOT NULL,             -- open | selective | closed
   score INTEGER NOT NULL,
   allowed_json TEXT NOT NULL,       -- [{kind,key,rating,score}]
-  position_cap_pct INTEGER NOT NULL,
+  position_cap_pct INTEGER NOT NULL,   -- legacy：固定 0，仓位由市场预算决定
   reasons_json TEXT NOT NULL,       -- 逐项分数/硬否决/缺口
   snapshot_digest TEXT,
   report_id INTEGER,                -- 可为空：模型失败也有闸门
@@ -798,7 +798,6 @@ GET  /api/research/gate/history
   "reason": "白酒不在本周白名单",
   "gate_id": 12,
   "as_of": "2026-11-27",
-  "position_cap_pct": 50,
   "stale": false
 }
 ```
@@ -806,23 +805,24 @@ GET  /api/research/gate/history
 - `refresh=true` 用当前面板重算，0 模型调用；无面板/数据缺口时返回 `closed`，不返回“未知”。
 - `check` 必须落 `gate_checks`；`action` 为 `sell/reduce` 时永远 `allowed=true`，只记录不拦截。
 
-**与个股策略的接入点**
+**与个股策略的接入点**（2026-12-05 已接入；回测除外）
 
 | 入口 | 行为 |
 |---|---|
-| 今日推荐 `picks` | 生成前检查闸门；`closed` 返回空清单 + 原因；`selective` 只保留白名单主题；不满足的写入 `skipped` |
-| 模拟盘 `paper/service.py` | 新开仓/加仓调用 `check`；`closed` 或主题不在白名单 → 409；卖出/减仓放行 |
-| 选股器 `screener` | 不拦截查询；结果增加 `executable` / `gate_reason`，前端标“只研究，不可执行” |
+| 今日推荐 `picks` | 生成前读取当日闸门；`closed` 直接返回空清单 + 原因（不调用模型）；`open/selective` 按行业白名单过滤候选，全部被挡也返回空清单 + 原因 |
+| 模拟盘 `paper` | 手动买入：`closed` 或行业不在白名单 → **409**；自动组合 `closed` 时禁止加仓；卖出/减仓放行 |
+| 选股器 `screener` | 查询不拦截；每行带 `executable` / `gate_reason`，前端提示“只研究，不可执行” |
 | 个股深度/技术快诊 | 不拦截研究；报告头显示闸门状态；不产生自动买入 |
 | 回测 | 不接入闸门，避免用未来闸门污染历史；只在报告里注明“回测未模拟闸门” |
 
 **展示**
 
-- 主题页「整体研究」顶部固定闸门横幅：`open/selective/closed`、分数、仓位上限、白名单、过期时间、硬否决原因。
+- 主题页「整体研究」顶部固定闸门横幅：`open/selective/closed`、分数、白名单、过期时间、硬否决原因；仓位上限显示市场预算的值，不取自闸门。
+- 横幅下方「闸门复盘」折叠表：最近 5 次闸门的 T+5 / T+20、误开/误关，只展示、不自动改阈值。
 - 选股页、个股页、今日推荐、模拟盘显示同一枚闸门徽章；点击回到整体研究。
 - `closed` 时按钮文案改为「禁止新开仓（可卖出）」，不要只把按钮置灰而不解释。
 
-**复盘与校准**
+**复盘与阈值复核**
 
 - 每个交易日保存闸门快照；T+5 / T+20 计算：
   - `open/selective` 后 5 日沪深300 收益、最大回撤；
@@ -1035,6 +1035,9 @@ GET  /api/research/gate/history
 - 回测引擎新增五个指标：`avg_holding_days`、`turnover_pct`（年化单边换手）、`fee_drag_pct`（年化费用占净资产）、`win_loss_ratio`、`skipped_buys`（涨停买不进次数）。
 - **淘汰建议**（2026-12-02）：淘汰开关保持关闭，但每周自动判定并列出建议——连续 12 周跑输沪深300、最近回撤 ≤-30%、连续 12 个批次后 25%；回撤规则只对 champion/watch 生效（候选回撤大只说明不够格晋升）；少于 8 周且少于 3 批时不下结论。接口 `GET /api/strategies/retire-suggestions`，只读不改状态。\n- **自动更新**（2026-12-03 起由 `strategy/ladder.py` 统一裁决）：每周读最近一期稳定性批次，按周期分组排名后写入 `strategy_decisions`（每策略一行，含 `reason_code` 与证据）。规则：候选「过门槛且中位超额 >10%」单期进观察；观察满 4 周且过门槛按名额升正式（短 6 / 中 6 / 长 4），名额满时只有领先现任最弱正式 ≥2pp 的挑战者能顶替；观察/正式「门槛连续两期不过」才降一级（正式另有排名连续两期掉出名额×2）。缺成绩记 `no_score`、成绩过期记 `stale`，都不改状态；同一批次重复跑幂等。`stability.rebuild()` 只算成绩，改状态的只有 ladder（手动回测的即时晋升是唯一例外）。`watch_since` 离开观察即清零。每次状态变化写 `strategy_events`（from/to/reason/actor/指标快照），台账可查 `GET /api/strategies/decisions`。
 - **相关性去重**（2026-12-01）：`strategy_runs.nav_json` 存日净值；`dedupe.plan()` 按日收益相关 ≥0.8 分族，每族按「状态 > 近一年超额」保留一条，其余转 `paused` 并写理由——同一份风险不能当多个独立证据。
+- **策略相关性审计（原 P9-0，只读）**：`strategy/correlation.py` 取每个策略最新一条已落 `nav_json` 的 run，只比较 `start/end/budget_mode` 相同的组；两两日收益相关（默认 ≥60 个共同交易日）与调仓期持仓重叠（`|A∩B| / min(|A|,|B|)`）。输出 `strategies/pairs/duplicates/summary/excluded`，`coverage` 显式给出该窗口有多少策略落下了净值。CLI：`python scripts/correlation.py [--window 1y|2y] [--threshold 0.8] [--all] [--json] [--markdown PATH]`。2y 回填后 1y/2y 各有 84 条策略、3486 对；相关 ≥0.8 的重复对 1y 36 对、2y 32 对，配对并不完全重合。它只做父策略筛选与去重，**不做组合权重**。
+- **策略融合 B v1**（2026-12-05，只读构建）：`strategy/fusion.py` 把两条 champion/watch 父策略按固定算子拼成一条新 `ScreenQuery`；v1 只支持 `and`（合并筛选条件，排序继承一条）与 `select_sort`（选股来自一条、排序来自另一条）。父策略 1y/2y 日收益相关必须都 <0.8，父 query 在融合时快照写入 `provenance.origin=ai_fused`；不写库、不回测、不改状态。CLI：`python scripts/fuse_strategies.py --parents A,B --operator and --sort-from A --horizon mid --hypothesis ... --invalidation ...`。
+- **跨窗口重复审计**（2026-12-05，只读）：`strategy/correlation.compare()` / `cross_window()` 取 1y、2y 两个窗口都判 `duplicate` 的配对，按连通分量成族；族内按 champion > watch > candidate、1y 超额、id 决定保留者。成员分两类：与保留者两窗口都直接 ρ≥阈值的「建议暂停」，以及只通过族内其他成员相连的「间接同族」。CLI：`python scripts/dedupe_crosswindow.py [--threshold 0.8] [--all] [--markdown PATH] [--json]`；不写库、不改状态，单窗口重复只列出作对照。
 - 排名**分组进行**：先按 short → mid → long，再在组内按超额年化；`rank` 是组内名次，不跨组混排。
 - **推荐参数**（2026-12-01）：每条策略可带自己的回测参数。解析顺序 = 策略显式 `params_json` > 参数扫描的稳健区间 > 周期默认；`POST /api/strategies/{id}/scan` 跑 15 点网格（调仓 2/3/5/10/20 × 持仓 5/8/10），只认「连续 ≥2 个点通过门槛」的区间中点，落 `strategy_scans`；回测请求带 `strategy_id` 时服务端按上述顺序解析并回显 `spec.params_source`。
 
@@ -1043,6 +1046,12 @@ GET  /api/research/gate/history
 - `pytest backend/tests/test_strategy.py -q`：`params_for` 三组参数不同、短线圈门槛能逐项列出未过项、长线圈对"低波动"这类稳态策略放行。
 - `python scripts/preset_backtest.py`：输出按 horizon 分组，短线策略用 3 日调仓（`avg_holding_days` ≈ 3）。
 - 策略库面板可按周期筛选；分组后组内 <3 条时只展示不排名（人工判读）。
+- `pytest backend/tests/test_strategy_correlation.py -q`：同序列 ρ=1、反序列 ρ=−1、不足 60 天与零方差不下结论、空仓期不计重叠、窗口不一致被排除、落库快照与覆盖口径一致、跨窗口只取两边都 duplicate 的配对。
+- `python scripts/correlation.py`：1y/2y 各输出 84 条策略 / 3486 对；`reports/portfolio-matrix-latest.md` 与 `reports/portfolio-matrix-2y.md` 可复现，2y 覆盖缺 0 条。
+- `pytest backend/tests/test_fusion.py -q`：AND 合并取更严边界、重复条件去重、相等值/区间冲突拒绝、universe 交集、超 12 条拒绝、select_sort 只取一侧选股与另一侧排序、父策略重复/状态不合格拒绝、失效条件必填、规则 id 可复现、validation 能识别重复规则。
+- `python scripts/fuse_strategies.py --parents A,B --operator and --sort-from A --horizon mid ...`：dry-run 打印 query 与 provenance；父策略 ρ≥0.8 或状态不是 champion/watch 时拒绝；不写库。
+- `pytest backend/tests/test_strategy_correlation.py -q`（追加）：跨窗口只取两边都 duplicate 的配对；形成族后区分直接可暂停与间接同族；单边重复只进 `only_1y/only_2y`。
+- `python scripts/dedupe_crosswindow.py --markdown reports/duplicate-crosswindow-2026-12-05.md`：输出 25 对 / 4 族、直接可暂停 10 条、间接同族 3 条；命令不改任何策略状态。
 - 同一策略连跑三次，五个新指标完全一致（`symbol ASC` 兜底）。
 
 ### 3.5 策略来源（A–F）
@@ -1053,7 +1062,7 @@ GET  /api/research/gate/history
 
 五个来源的统一约束：
 
-- 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `ai_composed`）；
+- 产出物必须是 `ScreenQuery` + `horizon` + **`invalidation`（失效条件）+ `provenance.origin`**（取值 `hand` / `factor_combo` / `neighbourhood` / `profile` / `ai_composed` / `ai_fused`）；
 - 都走同一条流水线：分组参数 → 回测（1 年 + 2 年，含费用/涨跌停/T+1）→ `horizon.gate_check` → candidate → 观察 4 周 → champion（人工确认）；
 - **生成类来源（B/C/D）不调模型**：必须可复现、可计多重检验（每周生成数记入 `generated_count`，门槛按 N 收紧）；
 - `invalidation` 为空时 `POST /api/strategies` 返回 400——"没有失效条件的策略"等于永远不淘汰。

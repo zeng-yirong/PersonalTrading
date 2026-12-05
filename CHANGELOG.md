@@ -4,6 +4,15 @@
 
 ## 未发布（v0.10.1）
 
+- 策略相关性审计（原 P9-0，只读）：新增 `strategy/correlation.py` 与 `scripts/correlation.py`，按 `start/end/budget_mode` 对齐每个策略最新一条已落 `nav_json` 的 run，算两两日收益相关（≥60 个共同交易日）与调仓期持仓重叠；输出 `duplicates/summary/coverage/excluded`。2y nav 回填后，1y/2y 各有 84 条 active、3486 对；相关 ≥0.8 的重复对 1y 36 对、2y 32 对，配对并不完全重合。报告 [1y](reports/portfolio-matrix-latest.md) / [2y](reports/portfolio-matrix-2y.md)。只做父策略筛选与去重，不做权重
+- 组合加权（P9-1/2/3）放弃并删除：1y 全样本 Sharpe 2.59/2.60 看似过线，但留出段组合与基准均为负；2y 组合 Sharpe 只有最好单策略的 0.97/0.96，留出段 −0.92%/−0.86% 而最好单策略 +11.66%。删除 `strategy/combine.py`、`scripts/portfolio_combine.py`、测试与 `reports/portfolio-combine-*`，P9-2 引擎、P9-3 UI 不再排期
+- 策略融合 B v1（只读构建）：新增 `strategy/fusion.py` 与 `scripts/fuse_strategies.py`，把两条 champion/watch 父策略按 `and`（合并条件、排序继承一条）或 `select_sort`（选股来自一条、排序来自另一条）拼成新 `ScreenQuery`；父策略 1y/2y 相关必须都 <0.8，query 快照写入 `provenance.origin=ai_fused`。v1 只 dry-run：不写库、不回测、不改状态
+- 2y 回测净值和持仓落库（P9 前置）：`ranking._persist_runs()` 现在给 2y run 也传 `periods/nav`，`run_all()` 保留 2y 结果序列；`refresh_strategy_library.py` 通过 `run_window(series_keys=...)` 一次回填全库 1y/2y 净值，`preset_batches.rows_json` 不再写入 `_nav/_periods` 私有字段（避免批次 JSON 重复存净值；当前库 33 MB）。回填批次 batch 10：95 条策略 × 2 窗口，2y 净值覆盖 95 条；相关性审计与融合父策略筛选的 2y 数据因此可用
+- 跨窗口重复审计（只读）：新增 `correlation.compare()/cross_window()` 与 `scripts/dedupe_crosswindow.py`，只取 1y、2y 都 ρ≥0.8 的配对，按连通分量成族，族内按状态 → 1y 超额保留；区分「与保留者两窗口都直接重复」的建议暂停与「只通过链相连」的间接同族。首份清单 25 对 / 4 族、直接可暂停 10 条、间接同族 3 条（低波红利 8 条、量价相关 4 条、破净 3 条、小盘价值 1 对）。报告 [reports/duplicate-crosswindow-2026-12-05.md](reports/duplicate-crosswindow-2026-12-05.md)；不写库、不改状态
+- 经验记忆 P8-4（反馈回写）：`experience.feedback()` 把影子召回与复盘结果 join，写 `hits/misses`、重算置信度；active 卡 ≥2 次误报且误报 ≥ 命中时自动退役并写理由；`judged` 标记保证重复调用不重复计数；复盘刷新自动执行，API/CLI 可手动重跑
+- 闸门接入个股执行：今日推荐在 `closed` 时直接返回空清单+原因（不调用模型）、`open/selective` 按行业白名单过滤；模拟盘手动买入 `closed` 或行业不在白名单返回 409，自动组合仍禁加仓；选股器每行带 `executable/gate_reason` 并提示“只研究，不可执行”；新增 `GET /api/research/gate/history` 与整体研究「闸门复盘」折叠表（T+5/T+20、误开/误关）。闸门不再输出仓位，总仓位只由市场预算决定
+- 置信度收缩为基础版：报告「结论」显示最终置信度与来源（风控负责人 → 交易员 → 未给出），决策体检新增「信心 <50 却 >20% 仓位」；移除 `/api/agents/calibration`、角色分档/Brier 与前端分档表，**校准统计不做**（T+20 样本 0/30，口径也不成立）
+- 手动账户持仓顾问（只读）：三档固定风险预设（保守/均衡/积极），结合当前市场 regime 与持仓给出逐票买卖建议；硬约束（止损/单票/行业/现金/T+1/涨跌停）与加仓亏损票条件由规则层锁定，模型只做归纳；同一快照缓存，模型不可用时降级为规则输出，不产生订单；P3 增加 T+1/T+5 事后打分、命中率与按动作统计，页面可刷新
 - 退出参数按量化结论落地：模拟盘三本账（1 短线 / 3 中线 / 5 长线）的档案改成「短线不设、中线止损 10%、长线移动止损 15%、止盈与最长持有全关」（`paper_profiles.trailing_stop_pct` 新增列；迁移只覆盖仍是旧默认值的行，手工改过的不动）；回测新增 `meta.exits_presets` 与 CLI `--exits none|short|mid|long`（回测默认仍全关）。依据：[reports/exits-verify-2026-12-03](reports/exits-verify-2026-12-03/report.md)——候选规则经不起相位检验，只有中线止损 10% 站得住
 
 - 退出规则的跨策略量化对照（`scripts/exit_study.py` + [reports/exits-2026-12-03](reports/exits-2026-12-03/report.md)）：每周期 3–4 个策略 × 16 组规则，直接回测、不经模拟盘。长线 4 个策略基线中位年化 +13.81%，全部退出都降收益（止损 15% -0.21pp、移动止损 15% -0.18pp、止盈 10% -3.41pp），回撤改善 +0.4~+2.6pp，仅 1/4 策略变好；中线窗口止盈 10% 表面 +20.4pp，拆开看是「3 个负收益策略靠空仓救成正收益」，方向不可推广；短线止损 12% 中性偏正（+0.56pp）、8% 为负（-1.05pp），组合回撤几乎不动；时间出场 = 调仓周期触发数百次但 Δ 全为 0（冗余），半个周期 -7.6~-11pp
