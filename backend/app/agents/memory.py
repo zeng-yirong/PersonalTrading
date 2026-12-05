@@ -453,8 +453,10 @@ def for_topic(
         return []
     ensure_schema()
     sql = (
-        "SELECT id, topic, title, verdict, confidence, as_of FROM topic_reports "
-        "WHERE (topic LIKE ? OR title LIKE ?)"
+        "SELECT t.id, t.topic, t.title, t.verdict, t.confidence, t.as_of, "
+        "r.outcome AS outcome FROM topic_reports t "
+        "LEFT JOIN topic_reviews r ON r.report_id = t.id "
+        "WHERE (t.topic LIKE ? OR t.title LIKE ?)"
     )
     params: list[Any] = [f"%{text}%", f"%{text}%"]
     cutoff = _iso(as_of)
@@ -477,7 +479,7 @@ def for_topic(
             "title": str(row["title"] or row["topic"] or ""),
             "as_of": _iso(row["as_of"]),
             "decision": f"{row['verdict'] or ''} {row['confidence'] or ''}".strip(),
-            "outcome": None,
+            "outcome": row["outcome"],
             "group": "历史报告",
         }
         for row in rows
@@ -535,12 +537,13 @@ def for_industry(
 
 def search(
     text: str, as_of: Optional[str] = None, limit: int = 20,
-    book_slot: Optional[int] = None,
+    book_slot: Optional[int] = None, window_days: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     """Free-text recall over stored conclusions (FTS5 trigram, LIKE fallback).
 
     ``book_slot`` restricts the recall to one paper book's own lessons, which is
     what makes each agent's memory independent instead of a shared bulletin board.
+    ``window_days`` keeps a module from reading an old playbook forever.
     """
     query = (text or "").strip()
     if not query:
@@ -548,6 +551,7 @@ def search(
     ensure_schema()
     limit = max(1, min(int(limit), 100))
     cutoff = _iso(as_of)
+    days = 0 if window_days is None else int(window_days)
     with connection() as conn:
         rows: list[Any] = []
         if len(query) >= 3:
@@ -562,6 +566,9 @@ def search(
             if cutoff:
                 sql += " AND date(m.as_of) <= date(?)"
                 params.append(cutoff)
+                if days > 0:
+                    sql += " AND date(m.as_of) >= date(?, ?)"
+                    params.extend([cutoff, f"-{days} days"])
             if book_slot is not None:
                 sql += " AND m.book_slot = ?"
                 params.append(int(book_slot))
@@ -585,6 +592,9 @@ def search(
             if cutoff:
                 sql += " AND date(m.as_of) <= date(?)"
                 params.append(cutoff)
+                if days > 0:
+                    sql += " AND date(m.as_of) >= date(?, ?)"
+                    params.extend([cutoff, f"-{days} days"])
             if book_slot is not None:
                 sql += " AND m.book_slot = ?"
                 params.append(int(book_slot))
@@ -669,7 +679,15 @@ def render_topics(items: list[dict[str, Any]]) -> str:
 
 
 def memory_ids(items: list[dict[str, Any]]) -> list[str]:
-    return [f"{item.get('kind')}:{item.get('ref_id')}" for item in items]
+    seen = set()
+    result = []
+    for item in items:
+        marker = (item.get("kind"), item.get("ref_id"))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        result.append(f"{item.get('kind')}:{item.get('ref_id')}")
+    return result
 
 
 def stats() -> dict[str, Any]:

@@ -447,6 +447,26 @@ def test_evaluation_separates_shadow_and_injected(app_db):
     assert result["injected"]["precision_pct"] == 100.0
 
 
+def test_recall_topic_matches_industry_only(app_db):
+    for ref in (1, 2, 3):
+        experience.upsert_card(
+            scope="industry",
+            scope_key="白酒",
+            trigger={"index_20d_lte": 3},
+            lesson="白酒弱扩张期优先现金流龙头",
+            action={"sector": "prefer_leader"},
+            evidence={"kind": "review", "ref_id": ref, "horizon": 20},
+            source="review",
+            as_of="2026-11-27",
+            fingerprint_key="industry:baijiu",
+        )
+    card = experience.list_experiences()[0]
+    experience.change_status(card["id"], "active", "3 条行业复盘")
+
+    assert len(experience.recall_topic("白酒行业还能拿吗", as_of="2026-12-20")) == 1
+    assert experience.recall_topic("银行", as_of="2026-12-20") == []
+
+
 def test_details_include_evidence(app_db):
     with connection() as conn:
         _seed(conn, 1, "600519", "2026-11-20", position=30, ret20=-5, outcome="看多/错误", ctx=_context("2026-11-20"))

@@ -14,7 +14,9 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from app.agents.llm import ChatClient, LLMError
+from app.agents import experience as agent_experience
 from app.agents import memory as agent_memory
+from app.config import settings
 from app.data import store as market_store
 from app.market import overview as market_overview
 from app.market import sentiment as sentiment_series
@@ -70,11 +72,22 @@ async def research(
             return existing
     payload = json.dumps(_slim(snapshot), ensure_ascii=False, separators=(",", ":"))
     user = prompts.build_user(text, payload, snapshot.get("data_gaps") or [])
-    recalled = agent_memory.for_topic(text, as_of=snapshot.get("as_of"), limit=2)
+    recalled = agent_memory.for_topic(
+        text, as_of=snapshot.get("as_of"), limit=settings.memory_topic_limit
+    )
     memory_block = agent_memory.render_topics(recalled)
     if memory_block:
         user = f"{user}\n\n{memory_block}"
-    await emit("memory", f"命中 {len(recalled)} 条历史主题，准备生成…")
+    topic_experience = agent_experience.recall_topic(
+        text, as_of=snapshot.get("as_of"), limit=settings.experience_topic_limit
+    )
+    experience_block = agent_experience.render(topic_experience)
+    if experience_block:
+        user = f"{user}\n\n{experience_block}"
+    await emit(
+        "memory",
+        f"命中 {len(recalled)} 条历史主题 / {len(topic_experience)} 条行业经验，准备生成…",
+    )
     await emit("model", f"模型 {client.model} 正在写报告（约 30–90 秒）…")
     reply = await client.complete_json(
         prompts.SYSTEM + skills.prompt_suffix("topic"),
@@ -103,6 +116,20 @@ async def research(
     await emit("validate", "检查报告结构、数字核对与数据缺口…")
     report = _normalise(reply)
     report["memory_ids"] = agent_memory.memory_ids(recalled)
+    report["experience_ids"] = agent_experience.ids(topic_experience)
+    report["memory_context"] = [
+        {
+            "id": item.get("ref_id"),
+            "title": item.get("title"),
+            "as_of": item.get("as_of"),
+            "outcome": item.get("outcome"),
+        }
+        for item in recalled
+    ]
+    report["experience_context"] = [
+        {"id": item.get("id"), "lesson": item.get("lesson"), "as_of": item.get("as_of")}
+        for item in topic_experience
+    ]
 
     report["data_gaps"] = _merge_gaps(report.get("data_gaps") or [], snapshot)
     report["number_audit"] = _audit_numbers(report, snapshot)

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.db import connection
 from app.paper import review as paper_review
+from app.topic import review as topic_review
 
 
 def status() -> dict[str, Any]:
@@ -50,4 +51,5 @@ def status() -> dict[str, Any]:
 
 def run(limit: int = 200) -> dict[str, Any]:
     refreshed = paper_review.refresh(limit)
-    return {"refreshed": refreshed, **status()}
+    topics = topic_review.refresh(limit)
+    return {"refreshed": refreshed, "topics": topics, **status()}

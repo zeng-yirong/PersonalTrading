@@ -12,6 +12,7 @@ from datetime import date, timedelta
 
 from app import exits
 from app.agents import memory
+from app.config import settings
 from app.backtest.budget import CONFIRMED_V5
 from app.data import store
 from app.db import connection
@@ -715,7 +716,11 @@ def _review_once():
                 # Raw review text is only used for attribution. Only the curated
                 # cross-book evidence in decision_context enters the model.
                 references = memory.search(
-                    '组合复盘', as_of=str(day - timedelta(days=1)), limit=3, book_slot=slot
+                    '组合复盘',
+                    as_of=str(day - timedelta(days=1)),
+                    limit=settings.memory_paper_limit,
+                    book_slot=slot,
+                    window_days=settings.memory_paper_window_days,
                 )
                 r['execution'] = execution_flags(c, day, r['fills'])
                 r['attribution'] = attribution

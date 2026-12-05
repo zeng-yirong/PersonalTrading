@@ -586,6 +586,18 @@ CREATE TABLE IF NOT EXISTS topic_reports (
 CREATE INDEX IF NOT EXISTS idx_topic_reports_created
     ON topic_reports(created_at DESC);
 
+-- ------------------------------------------------------- topic reviews (T+5/20)
+CREATE TABLE IF NOT EXISTS topic_reviews (
+    report_id INTEGER PRIMARY KEY,
+    entry_date TEXT NOT NULL,
+    d5_date TEXT,
+    d5_return REAL,
+    d20_date TEXT,
+    d20_return REAL,
+    outcome TEXT,
+    updated_at TEXT NOT NULL
+);
+
 -- ------------------------------------------------------------ overall research
 CREATE TABLE IF NOT EXISTS overall_reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

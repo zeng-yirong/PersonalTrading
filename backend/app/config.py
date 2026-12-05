@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # Memory retrieval (goat 3.1): as-of bounded, with an explicit window.
     memory_window_days: int = 180
     memory_topic_window_days: int = 365
+    memory_topic_limit: int = 2
+    memory_paper_window_days: int = 90
+    memory_paper_limit: int = 3
+    memory_strategy_limit: int = 4
     memory_block_chars: int = 900
     memory_peer_enabled: bool = False
     memory_peer_limit: int = 2
@@ -74,6 +78,9 @@ class Settings(BaseSettings):
 
     # Experience memory (P8-2): active cards only, small prompt budget.
     experience_limit: int = 2
+    experience_topic_limit: int = 1
+    experience_strategy_limit: int = 5
+    experience_max_age_days: int = 180
     experience_block_chars: int = 300
 
     http_timeout: float = 12.0

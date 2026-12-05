@@ -735,11 +735,15 @@ def extract_all(limit: Optional[int] = None) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------- recall
+SCOPE_PRIORITY = {"role": 0, "decision": 1, "industry": 2, "market": 3}
+
+
 def recall(
     features: dict[str, Any],
     as_of: Optional[str] = None,
     limit: int = 3,
     include_candidate: bool = False,
+    max_age_days: Optional[int] = None,
 ) -> list[dict[str, Any]]:
     """Match active cards (optionally candidates) against decision-time features."""
     ensure_schema()
@@ -748,9 +752,13 @@ def recall(
     sql = f"SELECT * FROM experiences WHERE status IN ({marks})"
     params: list[Any] = list(statuses)
     cutoff = _iso(as_of)
+    days = settings.experience_max_age_days if max_age_days is None else int(max_age_days)
     if cutoff:
         sql += " AND as_of IS NOT NULL AND date(as_of) <= date(?)"
         params.append(cutoff)
+        if days > 0:
+            sql += " AND date(as_of) >= date(?, ?)"
+            params.extend([cutoff, f"-{days} days"])
     with connection() as conn:
         rows = conn.execute(sql, params).fetchall()
 
@@ -768,7 +776,14 @@ def recall(
         )
         item["score"] = round(score, 4)
         scored.append(item)
-    scored.sort(key=lambda item: (-item["score"], item["as_of"] or "", -item["id"]))
+    scored.sort(
+        key=lambda item: (
+            SCOPE_PRIORITY.get(item.get("scope"), 9),
+            -item["score"],
+            item["as_of"] or "",
+            -item["id"],
+        )
+    )
     return scored[: max(1, limit)]
 
 
@@ -794,7 +809,56 @@ def render(items: list[dict[str, Any]], max_chars: Optional[int] = None) -> str:
 
 
 def ids(items: list[dict[str, Any]]) -> list[str]:
-    return [f"experience:{item['id']}" for item in items]
+    seen: set[int] = set()
+    result = []
+    for item in items:
+        marker = int(item["id"])
+        if marker in seen:
+            continue
+        seen.add(marker)
+        result.append(f"experience:{marker}")
+    return result
+
+
+def recall_topic(
+    keyword: str, as_of: Optional[str] = None, limit: int = 1
+) -> list[dict[str, Any]]:
+    """Industry-scoped experience for a thematic report.
+
+    Topic research has no single stock's RSI/MA20, so this only matches active
+    industry cards whose ``scope_key`` appears in the topic text. It is a small,
+    deliberately narrow addition to 3.1 topic memory.
+    """
+    text = (keyword or "").strip()
+    if not text:
+        return []
+    ensure_schema()
+    cutoff = _iso(as_of)
+    sql = "SELECT * FROM experiences WHERE status='active' AND scope='industry'"
+    params: list[Any] = []
+    if cutoff:
+        sql += " AND as_of IS NOT NULL AND date(as_of) <= date(?)"
+        params.append(cutoff)
+        if settings.experience_max_age_days > 0:
+            sql += " AND date(as_of) >= date(?, ?)"
+            params.extend([cutoff, f"-{settings.experience_max_age_days} days"])
+    with connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    scored = []
+    for row in rows:
+        item = _item(row)
+        key = str(item.get("scope_key") or "")
+        if not key or key not in text:
+            continue
+        item["score"] = round(
+            0.55 + 0.25 * (item["confidence"] / 100.0)
+            + 0.20 * _recency(item["as_of"], cutoff),
+            4,
+        )
+        scored.append(item)
+    scored.sort(key=lambda item: (-item["score"], item["as_of"] or "", -item["id"]))
+    return scored[: max(1, limit)]
+
 
 
 def shadow_recall(run_id: int, ctx: dict[str, Any]) -> int:

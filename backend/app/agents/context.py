@@ -26,6 +26,18 @@ from app.agents import context_events, context_market, experience, memory
 BENCHMARKS = (("000300.SH", "沪深300"), ("000001.SH", "上证指数"))
 
 
+def _unique_memory(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[Any, Any]] = set()
+    output: list[dict[str, Any]] = []
+    for item in items:
+        marker = (item.get("kind"), item.get("ref_id"))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        output.append(item)
+    return output
+
+
 def _f(value: Any, digits: int = 2) -> str:
     if value is None:
         return "数据缺失"
@@ -143,6 +155,7 @@ def build_context(symbol: str, *, bars: int = 250) -> dict[str, Any]:
             pass
 
     regime = context_market.build_market_regime()
+    memory_items = _unique_memory(memory_items)
     try:
         features = experience.features_from_context(
             {

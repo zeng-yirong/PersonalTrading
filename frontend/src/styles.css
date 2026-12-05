@@ -1204,6 +1204,18 @@ details.note summary {
   margin-top: 16px;
 }
 
+.topic-context {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.topic-context-item {
+  display: inline;
+  margin-right: 8px;
+}
+
 .topic-result-title {
   display: flex;
   align-items: center;

@@ -527,6 +527,32 @@ onBeforeUnmount(closeTopicSource)
             ｜{{ result.usage.total_tokens }} tokens（{{ result.usage.calls }} 次调用）
           </span>
         </div>
+        <div
+          v-if="result.report.memory_context?.length || result.report.experience_context?.length"
+          class="sub-meta topic-context"
+        >
+          <span v-if="result.report.memory_context?.length">
+            历史报告：
+            <span
+              v-for="item in result.report.memory_context"
+              :key="`mem-${item.id}`"
+              class="topic-context-item"
+            >
+              {{ item.title || '未命名' }}
+              <template v-if="item.outcome">（事后 {{ item.outcome }}）</template>
+            </span>
+          </span>
+          <span v-if="result.report.experience_context?.length">
+            行业经验：
+            <span
+              v-for="item in result.report.experience_context"
+              :key="`exp-${item.id}`"
+              class="topic-context-item"
+            >
+              {{ item.lesson }}
+            </span>
+          </span>
+        </div>
       </div>
 
       <div v-if="previousSameTopic" class="topic-diff">

@@ -1207,6 +1207,19 @@ export interface TopicReportBody {
   data_gaps: string[]
   sections: TopicSection[]
   number_audit?: TopicNumberAudit
+  memory_ids?: string[]
+  experience_ids?: string[]
+  memory_context?: Array<{
+    id: number | null
+    title: string | null
+    as_of: string | null
+    outcome: string | null
+  }>
+  experience_context?: Array<{
+    id: number | null
+    lesson: string | null
+    as_of: string | null
+  }>
 }
 
 export interface TopicUsage {

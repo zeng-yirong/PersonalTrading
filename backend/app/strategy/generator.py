@@ -26,6 +26,7 @@ from math import isfinite
 from typing import Any, Callable, Optional
 
 from app import exits as exit_rules
+from app.config import settings
 from app.db import connection, now_iso
 from app.backtest.spec import BacktestError, _reject_unsupported
 from app.screener.fields import BY_NAME, NUMERIC_KINDS
@@ -408,10 +409,29 @@ def ai_context() -> dict[str, Any]:
         with connection() as conn:
             recent = [str(r["summary"]) for r in conn.execute(
                 "SELECT substr(title || '：' || coalesce(decision, ''), 1, 120) AS summary "
-                "FROM memory_index ORDER BY as_of DESC, id DESC LIMIT 4"
+                "FROM memory_index ORDER BY as_of DESC, id DESC LIMIT ?",
+                (max(1, int(settings.memory_strategy_limit)),),
             )]
     except sqlite3.Error:
         recent = []
+    failures: list[dict[str, Any]] = []
+    try:
+        from app.agents import experience
+
+        for source in ("strategy", "factor"):
+            for item in experience.list_experiences(
+                source=source, limit=settings.experience_strategy_limit
+            ):
+                failures.append(
+                    {
+                        "source": source,
+                        "lesson": item["lesson"],
+                        "scope": item["scope"],
+                        "scope_key": item["scope_key"],
+                    }
+                )
+    except Exception:  # noqa: BLE001 - read-only context must not block generation
+        failures = []
     return {
         "fields": [
             {"field": name, "label": BY_NAME[name].label,
@@ -430,6 +450,7 @@ def ai_context() -> dict[str, Any]:
         ],
         "factors": list(FACTOR_CUTS),
         "memory": recent,
+        "failures": failures,
         "rule_keys": keys,
     }
 
