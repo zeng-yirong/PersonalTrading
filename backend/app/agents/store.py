@@ -70,6 +70,12 @@ def finish_run(
                 run_id,
             ),
         )
+    try:
+        from app.agents import memory
+
+        memory.index_run(run_id)
+    except Exception:  # noqa: BLE001 - a failed index must not lose the run
+        pass
 
 
 def append_message(

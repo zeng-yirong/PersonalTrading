@@ -1967,6 +1967,26 @@ export interface ExperienceEvaluation {
       precision_pct: number | null
     }>
   }
+  injected: {
+    recalls: number
+    judged: number
+    hits: number
+    false_alarm: number
+    pending: number
+    unknown: number
+    precision_pct: number | null
+    coverage_pct: number | null
+    runs_with_recall: number
+    judged_runs: number
+    cards: Array<{
+      id: number
+      lesson: string
+      recalls: number
+      judged: number
+      hits: number
+      precision_pct: number | null
+    }>
+  }
 }
 
 /** ``POST /ledger/review/refresh``：复盘状态加上本次写入统计。 */

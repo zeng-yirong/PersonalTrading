@@ -388,7 +388,7 @@ export const api = {
     return request<ExperienceItem[]>(`/experiences?${query.toString()}`)
   },
   experienceStats: () => request<ExperienceStats>('/experiences/stats'),
-  experienceExtract: () => request<{ created: number; merged: number; skipped: number }>('/experiences/extract', { method: 'POST' }),
+  experienceExtract: () => request<{ created: number; merged: number; skipped: number; reconciled?: number }>('/experiences/extract', { method: 'POST' }),
   experienceFeedback: () => request<{ judged: number; hits: number; misses: number; retired: number }>('/experiences/feedback', { method: 'POST' }),
   experienceDetail: (id: number) => request<ExperienceDetail>(`/experiences/${id}`),
   experienceEvaluation: () => request<ExperienceEvaluation>('/experiences/evaluation'),

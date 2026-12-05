@@ -98,7 +98,10 @@ def test_extract_merges_same_pattern_and_is_idempotent(app_db):
         _seed(conn, 3, "000858", "2026-11-22", position=40, ret20=-6, outcome="看多/错误", ctx=_context("2026-11-22"))
 
     result = experience.extract()
-    assert result == {"created": 1, "merged": 2, "skipped": 0}
+    assert result["created"] == 1
+    assert result["merged"] == 2
+    assert result["skipped"] == 0
+    assert result["reconciled"] == 0
 
     cards = experience.list_experiences()
     assert len(cards) == 1
@@ -110,7 +113,10 @@ def test_extract_merges_same_pattern_and_is_idempotent(app_db):
     assert card["as_of"] == "2026-12-18"
 
     again = experience.extract()
-    assert again == {"created": 0, "merged": 0, "skipped": 3}
+    assert again["created"] == 0
+    assert again["merged"] == 0
+    assert again["skipped"] == 3
+    assert again["reconciled"] == 0
     assert experience.list_experiences()[0]["evidence_count"] == 3
 
 
@@ -366,6 +372,79 @@ def test_strategy_and_factor_failures_become_archive_cards(app_db):
     assert experience.recall(
         experience.features_from_context(_context("2026-12-20")), as_of="2026-12-20"
     ) == []
+
+
+def test_strategy_card_keeps_identity_when_metrics_change(app_db):
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO strategies(id,name,query_json,params_json,source,status,created_at,horizon) "
+            "VALUES('s2','滚动策略','{}','{}','preset','watch','2026-12-05','mid')"
+        )
+        conn.execute(
+            "INSERT INTO strategy_runs(strategy_id,window,start,end,metrics_json,created_at) "
+            "VALUES('s2','2y','2024-12-04','2026-12-04',?,'2026-12-05')",
+            (json.dumps({"trades": 30, "excess_cagr_pct": -5.0,
+                         "max_drawdown_pct": -35.0, "hit_rate_pct": 40.0}),),
+        )
+    experience.extract_strategy()
+    first = experience.list_experiences(source="strategy")
+    assert len(first) == 1 and first[0]["evidence_count"] == 1
+
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO strategy_runs(strategy_id,window,start,end,metrics_json,created_at) "
+            "VALUES('s2','2y','2024-12-05','2026-12-05',?,'2026-12-06')",
+            (json.dumps({"trades": 31, "excess_cagr_pct": -8.0,
+                         "max_drawdown_pct": -40.0, "hit_rate_pct": 30.0}),),
+        )
+    result = experience.extract_strategy()
+    cards = experience.list_experiences(source="strategy")
+    assert result["merged"] == 1
+    assert len(cards) == 1
+    assert cards[0]["evidence_count"] == 2
+    assert "-8.0" not in cards[0]["lesson"]
+
+
+def test_t20_correct_retires_t5_only_candidate(app_db):
+    with connection() as conn:
+        for run_id, day in ((1, "2026-11-20"), (2, "2026-11-21"), (3, "2026-11-22")):
+            _seed(conn, run_id, f"60000{run_id}", day, position=30, ret20=-5,
+                  outcome="看多/错误", ctx=_context(day))
+        conn.execute(
+            "UPDATE agent_reviews SET d20_date=NULL, d20_return=NULL, d20_excess=NULL, "
+            "outcome='待验证', d5_date='2026-12-04', d5_return=-5, d5_excess=-3"
+        )
+    experience.extract(horizon=5)
+    assert experience.list_experiences()[0]["mature_evidence"] == 0
+
+    with connection() as conn:
+        conn.execute(
+            "UPDATE agent_reviews SET d20_date='2026-12-18', d20_return=5, "
+            "d20_excess=4, outcome='看多/正确'"
+        )
+    result = experience.extract(horizon=20)
+    card = experience.list_experiences()[0]
+    assert result["reconciled"] == 1
+    assert card["status"] == "retired"
+    assert card["evidence_count"] == 0
+    assert "T+20 证伪" in (card["status_reason"] or "")
+
+
+def test_evaluation_separates_shadow_and_injected(app_db):
+    with connection() as conn:
+        for run_id, day in ((1, "2026-11-20"), (2, "2026-11-21"), (3, "2026-11-22")):
+            _seed(conn, run_id, f"60000{run_id}", day, position=30, ret20=-5,
+                  outcome="看多/错误", ctx=_context(day))
+    experience.extract()
+    card = experience.list_experiences()[0]
+    experience.change_status(card["id"], "active", "3 条独立复盘")
+    experience.shadow_recall(1, _context("2026-12-20"))
+    with connection() as conn:
+        conn.execute("UPDATE experience_recalls SET injected = 1 WHERE run_id = 1")
+    result = experience.evaluation()
+    assert result["shadow"]["recalls"] == 0
+    assert result["injected"]["recalls"] == 1
+    assert result["injected"]["precision_pct"] == 100.0
 
 
 def test_details_include_evidence(app_db):

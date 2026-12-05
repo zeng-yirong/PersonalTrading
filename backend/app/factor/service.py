@@ -123,6 +123,12 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
     with RUN_LOCK:
         result = evaluate.run(spec)
     result["id"] = store.save(result)
+    try:
+        from app.agents import experience
+
+        experience.extract_factors()
+    except Exception:  # noqa: BLE001 - derived archive must not fail the factor run
+        pass
     result["created_at"] = _created_at(result["id"])
     return result
 

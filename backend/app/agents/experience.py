@@ -113,10 +113,19 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _fingerprint(
-    scope: str, scope_key: Optional[str], trigger: dict[str, Any], lesson: str
+    scope: str,
+    scope_key: Optional[str],
+    trigger: dict[str, Any],
+    lesson: str,
+    stable_key: Optional[str] = None,
 ) -> str:
     payload = json.dumps(
-        {"scope": scope, "key": scope_key, "trigger": trigger, "lesson": lesson},
+        {
+            "scope": scope,
+            "key": scope_key,
+            "trigger": trigger,
+            "lesson": stable_key if stable_key else lesson,
+        },
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -267,6 +276,7 @@ def upsert_card(
     source: str = "paper",
     as_of: Optional[str] = None,
     confidence_cap: Optional[int] = None,
+    fingerprint_key: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create/merge a candidate card from any non-review source.
 
@@ -275,7 +285,7 @@ def upsert_card(
     the same run's T+20 evidence; the count does not double.
     """
     ensure_schema()
-    fingerprint = _fingerprint(scope, scope_key, trigger, lesson)
+    fingerprint = _fingerprint(scope, scope_key, trigger, lesson, fingerprint_key)
     with connection() as conn:
         row = conn.execute(
             "SELECT * FROM experiences WHERE fingerprint = ?", (fingerprint,)
@@ -321,8 +331,16 @@ def upsert_card(
         latest = max(filter(None, [_iso(row["as_of"]), _iso(as_of)]), default=None)
         conn.execute(
             "UPDATE experiences SET evidence_json = ?, confidence = ?, as_of = ?, "
-            "updated_at = ?, version = version + 1 WHERE id = ?",
-            (payload, confidence, latest, now_iso(), row["id"]),
+            "lesson = ?, action_json = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+            (
+                payload,
+                confidence,
+                latest,
+                lesson,
+                json.dumps(action, ensure_ascii=False),
+                now_iso(),
+                row["id"],
+            ),
         )
         return {"created": False, "merged": True, "upgraded": upgraded,
                 "status": row["status"], "fingerprint": fingerprint,
@@ -400,6 +418,53 @@ def _review_judge(stance: str, ret: Optional[float]) -> str:
     return "未定"
 
 
+def _reconcile_t5(run_ids: set[int]) -> int:
+    """Drop T+5 evidence for runs that T+20 later judged correct."""
+    if not run_ids:
+        return 0
+    ensure_schema()
+    changed = 0
+    with connection() as conn:
+        rows = conn.execute("SELECT * FROM experiences").fetchall()
+        for row in rows:
+            items = json.loads(row["evidence_json"] or "[]")
+            kept = [
+                item
+                for item in items
+                if not (
+                    _horizon(item) == 5
+                    and int(item.get("ref_id") or -1) in run_ids
+                )
+            ]
+            if len(kept) == len(items):
+                continue
+            changed += 1
+            if not kept:
+                conn.execute(
+                    "UPDATE experiences SET evidence_json='[]', confidence=0, "
+                    "status='retired', status_reason=?, status_changed_at=?, "
+                    "updated_at=?, version=version + 1 WHERE id=?",
+                    (
+                        "T+20 证伪：T+5 候选无剩余证据",
+                        now_iso(),
+                        now_iso(),
+                        row["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE experiences SET evidence_json=?, confidence=?, "
+                    "updated_at=?, version=version + 1 WHERE id=?",
+                    (
+                        json.dumps(kept[-80:], ensure_ascii=False),
+                        _confidence(len(kept)),
+                        now_iso(),
+                        row["id"],
+                    ),
+                )
+    return changed
+
+
 def extract(limit: Optional[int] = None, horizon: int = 20) -> dict[str, int]:
     """Build/merge candidate cards from reviews at T+5 or T+20. Idempotent."""
     ensure_schema()
@@ -431,6 +496,7 @@ def extract(limit: Optional[int] = None, horizon: int = 20) -> dict[str, int]:
         rows = conn.execute(sql, params).fetchall()
 
     created = merged = skipped = 0
+    correct_runs: set[int] = set()
     for row in rows:
         try:
             ctx = json.loads(row["context_json"] or "{}")
@@ -449,6 +515,9 @@ def extract(limit: Optional[int] = None, horizon: int = 20) -> dict[str, int]:
             )
         if "正确" not in outcome and "错误" not in outcome:
             skipped += 1
+            continue
+        if "正确" in outcome:
+            correct_runs.add(int(row["run_id"]))
             continue
         learned_at = _iso(row["outcome_date"]) or _iso(row["entry_date"])
         evidence = {
@@ -480,7 +549,9 @@ def extract(limit: Optional[int] = None, horizon: int = 20) -> dict[str, int]:
                 merged += 1
             else:
                 skipped += 1
-    return {"created": created, "merged": merged, "skipped": skipped}
+    reconciled = _reconcile_t5(correct_runs) if horizon == 20 else 0
+    return {"created": created, "merged": merged, "skipped": skipped,
+            "reconciled": reconciled}
 
 
 def extract_strategy(limit: int = 20) -> dict[str, int]:
@@ -522,11 +593,7 @@ def extract_strategy(limit: int = 20) -> dict[str, int]:
         if not failed:
             continue
         lesson = (
-            f"策略「{row['strategy_name']}」2 年验证未过："
-            f"超额 {excess:.1f}% / 回撤 {drawdown:.1f}% / 胜率 {hit:.1f}%；"
-            "不要复用其选股方向，先回观察池"
-            if None not in (excess, drawdown, hit)
-            else f"策略「{row['strategy_name']}」2 年验证未过；不要复用其选股方向"
+            f"策略「{row['strategy_name']}」2 年验证未过，不要复用其选股方向；先回观察池"
         )
         evidence = {
             "kind": "strategy_run",
@@ -535,6 +602,8 @@ def extract_strategy(limit: int = 20) -> dict[str, int]:
             "date": _iso(row["end"]),
             "metric": excess,
             "excess": excess,
+            "drawdown": drawdown,
+            "hit_rate": hit,
             "outcome": "验证失败",
             "horizon": 20,
             "window": row["window"],
@@ -548,11 +617,13 @@ def extract_strategy(limit: int = 20) -> dict[str, int]:
                 "target": "strategy",
                 "strategy_id": row["strategy_id"],
                 "action": "observe_only",
+                "metrics": {"excess": excess, "drawdown": drawdown, "hit_rate": hit},
             },
             evidence=evidence,
             source="strategy",
             as_of=_iso(row["end"]),
             confidence_cap=55,
+            fingerprint_key=f"strategy:{row['strategy_id']}",
         )
         if result.get("created"):
             created += 1
@@ -600,8 +671,7 @@ def extract_factors(limit: int = 5) -> dict[str, int]:
             if not name or not (flipped or oos_failed):
                 continue
             lesson = (
-                f"因子「{factor.get('label') or name}」样本外 IC 符号翻转"
-                f"（全样本 {full_ic:+.4f} / 样本外 {oos_ic:+.4f}），"
+                f"因子「{factor.get('label') or name}」样本外 IC 符号翻转，"
                 "方向不稳，不能单独作为买卖依据"
                 if flipped
                 else f"因子「{factor.get('label') or name}」样本外复核未过，先停用或观察"
@@ -613,6 +683,8 @@ def extract_factors(limit: int = 5) -> dict[str, int]:
                 "date": day,
                 "metric": oos_ic,
                 "excess": None,
+                "full_ic": full_ic,
+                "oos_ic": oos_ic,
                 "outcome": "样本外失败",
                 "horizon": 20,
             }
@@ -621,11 +693,17 @@ def extract_factors(limit: int = 5) -> dict[str, int]:
                 scope_key=f"factor:{name}",
                 trigger={"factor_oos_failed": 1},
                 lesson=lesson,
-                action={"target": "factor", "factor": name, "action": "observe_only"},
+                action={
+                    "target": "factor",
+                    "factor": name,
+                    "action": "observe_only",
+                    "metrics": {"full_ic": full_ic, "oos_ic": oos_ic},
+                },
                 evidence=evidence,
                 source="factor",
                 as_of=day,
                 confidence_cap=55,
+                fingerprint_key=f"factor:{name}",
             )
             if result.get("created"):
                 created += 1
@@ -646,6 +724,9 @@ def extract_all(limit: Optional[int] = None) -> dict[str, Any]:
         "created": sum(x["created"] for x in (early, review, strategy, factor)),
         "merged": sum(x["merged"] for x in (early, review, strategy, factor)),
         "skipped": sum(x["skipped"] for x in (early, review, strategy, factor)),
+        "reconciled": sum(
+            x.get("reconciled", 0) for x in (early, review, strategy, factor)
+        ),
         "review_t5": early,
         "review_t20": review,
         "strategy": strategy,
@@ -852,23 +933,22 @@ def _warning_card(action: dict[str, Any]) -> bool:
     return action.get("min_position_pct") is not None
 
 
-def evaluation(limit: int = 500) -> dict[str, Any]:
-    """Shadow-recall precision: of recalled warnings, how many runs actually failed."""
-    ensure_schema()
+def _evaluate_group(injected: int, limit: int) -> dict[str, Any]:
     with connection() as conn:
         rows = conn.execute(
             "SELECT r.run_id, r.experience_id, r.status, r.score, "
             "v.outcome, v.d20_return, v.d20_excess, e.lesson, e.action_json "
             "FROM experience_recalls r JOIN experiences e ON e.id = r.experience_id "
             "LEFT JOIN agent_reviews v ON v.run_id = r.run_id "
-            "WHERE r.injected = 0 ORDER BY r.id DESC LIMIT ?",
-            (max(1, min(int(limit), 2000)),),
+            "WHERE r.injected = ? ORDER BY r.id DESC LIMIT ?",
+            (injected, max(1, min(int(limit), 2000))),
         ).fetchall()
         judged_runs = conn.execute(
-            "SELECT COUNT(*) FROM agent_reviews WHERE outcome IS NOT NULL"
+            "SELECT COUNT(*) FROM agent_reviews WHERE d20_return IS NOT NULL"
         ).fetchone()[0]
         runs_with_recall = conn.execute(
-            "SELECT COUNT(DISTINCT run_id) FROM experience_recalls WHERE injected = 0"
+            "SELECT COUNT(DISTINCT run_id) FROM experience_recalls WHERE injected = ?",
+            (injected,),
         ).fetchone()[0]
 
     judged = hits = pending = unknown = 0
@@ -931,6 +1011,14 @@ def evaluation(limit: int = 500) -> dict[str, Any]:
         "by_status": by_status,
         "cards": sorted(cards.values(), key=lambda item: (-item["recalls"], item["id"])),
     }
+
+
+def evaluation(limit: int = 500) -> dict[str, Any]:
+    """Precision for shadow and injected recalls, separately."""
+    ensure_schema()
+    shadow = _evaluate_group(0, limit)
+    injected = _evaluate_group(1, limit)
+    return {**shadow, "shadow": shadow, "injected": injected}
 
 
 # ------------------------------------------------------------------- feedback

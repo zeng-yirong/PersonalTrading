@@ -42,6 +42,17 @@ function coverageText(): string {
   return `${shadow.coverage_pct}%（${shadow.runs_with_recall}/${shadow.judged_runs}）`
 }
 
+function injectedPrecisionText(): string {
+  const value = evaluation.value?.injected.precision_pct
+  return value === null || value === undefined ? '—' : `${value}%`
+}
+
+function injectedCoverageText(): string {
+  const group = evaluation.value?.injected
+  if (!group || group.coverage_pct === null || group.coverage_pct === undefined) return '—'
+  return `${group.coverage_pct}%（${group.runs_with_recall}/${group.judged_runs}）`
+}
+
 function scopeText(item: ExperienceItem): string {
   return item.scope_key ? `${item.scope}/${item.scope_key}` : item.scope
 }
@@ -75,7 +86,7 @@ async function extract() {
   note.value = ''
   try {
     const result = await api.experienceExtract()
-    note.value = `抽取完成：新建 ${result.created} · 合并 ${result.merged} · 跳过 ${result.skipped}`
+    note.value = `抽取完成：新建 ${result.created} · 合并 ${result.merged} · 跳过 ${result.skipped} · 清理 T+5 ${result.reconciled ?? 0}`
     await load()
   } catch (exc) {
     error.value = messageOf(exc)
@@ -190,7 +201,12 @@ onActivated(load)
       <div class="ops-stat">
         <span class="ops-stat-label">召回精确率</span>
         <strong>{{ precisionText() }}</strong>
-        <span class="ops-stat-note">覆盖 {{ coverageText() }}</span>
+        <span class="ops-stat-note">影子覆盖 {{ coverageText() }}</span>
+      </div>
+      <div class="ops-stat">
+        <span class="ops-stat-label">注入精确率</span>
+        <strong>{{ injectedPrecisionText() }}</strong>
+        <span class="ops-stat-note">线上覆盖 {{ injectedCoverageText() }}</span>
       </div>
       <div class="ops-stat">
         <span class="ops-stat-label">已注入</span>

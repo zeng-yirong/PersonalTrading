@@ -924,7 +924,7 @@ GET  /api/research/gate/history
 
 3.1 是**情景记忆**：这只票上次怎么判断、后来怎样，按 `symbol` 召回。3.1.1 是**经验记忆**：从复盘、策略验证、因子复核里抽出可复用的教训（“这类情形通常错在哪”），**只在作出新决策时召回**；策略验证与因子复核是经验的来源，不是召回入口。3.0 的技能是人写的纪律；经验卡是从结果里长出来的，必须过证据门槛，能降级、能淘汰。
 
-**实现（P8-0 ~ P8-5 已落地；等样本）**
+**实现（P8-0 ~ P8-6 已落地；等样本）**
 
 - **P8-0 影子召回**：`agents/experience.py` 建 `experiences` + `experience_recalls`；`extract()` 从已复盘记录按规则抽候选（逆风加仓 / 强市空仓 / 超买追多），按 fingerprint 去重合并证据；`shadow_recall()` 在推演开始时只记录“会召回哪些卡”，`injected=0`，**不改 prompt**。`paper.review.refresh()` 写完复盘自动抽取；API `/api/experiences` 与 `scripts/experience.py` 可查。当前真实库尚未到 T+20，抽取结果为 0 张卡。
 - **P8-1 证据门槛与人工确认**：`change_status()` 白名单（candidate→active/retired、active→candidate/retired、retired→candidate）；升 active 必须 ≥3 条独立证据，任何状态变更必须写 reason；`POST /api/experiences/{id}/status`；运维「经验」tab 可看证据、执行生效/退役；candidate 与 retired 都不进召回。
@@ -933,6 +933,7 @@ GET  /api/research/gate/history
 - **P8-3 现状**：工具齐了，但真实库没有 active 卡、T+20 判定为 0，`paired` 会按门槛返回「样本不足」，不调用模型。
 - **P8-4 反馈回写**：`feedback()` 把 `experience_recalls` 与 `agent_reviews` join；失败型卡命中=该 run 判错，误报=判对；写 `hits` / `misses`、按 `40 + 10×证据 + 4×命中 − 8×误报` 重算置信度；active 卡在 ≥2 次误报且误报 ≥ 命中时自动 `retired`，写 `status_reason`；`judged` 标记保证重复调用不重复计数。`paper.review.refresh()` 自动调用；`POST /api/experiences/feedback` 与 `scripts/experience.py feedback` 可手动重跑。
 - **P8-5 早筛与验证来源**：`extract(horizon=5)` 用 T+5 收益先生成候选，证据标 `horizon=5`，置信度封顶 55；T+20 到达后同一 `(kind, ref_id)` 原地升级，不重复计数；升 active 仍要求 `mature_evidence ≥3`（只看 T+20）。`extract_strategy()` 从最新 2 年 `strategy_runs` 抽“超额 ≤−2% / 回撤 ≤−30% / 胜率 <45%”的失败策略；`extract_factors()` 从 `factor_runs` 抽样本外 IC 符号翻转或复核未过（要求 \|IC\|≥0.01）。策略/因子卡用 `strategy_validation_failed` / `factor_oos_failed` 触发条件，**不匹配决策特征、不自动注入**，只进运维供人审核。`extract_all()` 串起 T+5、T+20、策略、因子四条写路径，复盘刷新与 API/CLI 都走它。
+- **P8-6 闭环加固**：策略/因子卡用稳定 `fingerprint_key`（`strategy:<id>` / `factor:<name>`），指标放 evidence/action，不再因数字滚动生成重复卡；`extract(20)` 对 T+20 判对的 run 调 `_reconcile_t5()`，移除其 T+5 证据，证据清空则自动 `retired`（理由“T+20 证伪”）。`evaluation()` 分开输出 `shadow` 与 `injected` 两组精确率/覆盖，`judged_runs` 统一按 `d20_return IS NOT NULL`。记忆索引改为写完即索引：`agent_runs` finish、`topic_reports` save 后调用 `memory.index_run/topic`；策略 `refresh()` 与因子 `run()` 完成后各自触发 `extract_strategy/extract_factors`。
 - **数据模型**：`experiences(id, scope, scope_key, source, trigger_json, lesson, action_json, evidence_json, confidence, status, as_of, created_at, updated_at, version)` + `experience_fts`（trigram）。`scope` ∈ market / industry / decision / role；`source` ∈ review / strategy / factor；`status` ∈ candidate / active / retired；`trigger_json` 存**决策时能判定**的条件（市场状态、波动、宽度、行业、持有周期、动作、信心档），`evidence_json` 存 `{kind, ref_id, date, metric}`。
 - **抽取来源**（默认纯规则、0 次模型调用）：
   - `agent_reviews`：目标价无锚、止损过宽、仓位与信心不匹配、逆风加仓、失效条件未执行；按结果对 / 错生成候选。
@@ -958,6 +959,7 @@ GET  /api/research/gate/history
 - P8-3：3 条召回且对应 run 都判错 → `precision_pct = 100`、`coverage_pct = 100`；非失败型卡不计入命中；`graduate()` 只接受 active，固化后 `retired` 且 `graduated_to` / `graduated_at` 落库；`paired` 在 active=0 或判定 <30 时打印「样本不足」、不调用模型。
 - P8-4：1 次命中 → `hits=1`、置信度上升；再 2 次误报且误报 ≥ 命中 → active 自动 `retired` 并写「自动反证」理由；重复 `feedback()` 的 `judged=0`；candidate 只更新置信度、不会自动升 active。
 - P8-5：只有 T+5 证据时 `mature_evidence=0`、不能升 active；补上 T+20 后同一 run 原地升级、`evidence_count` 不翻倍且可晋级；失败策略/因子各生成 1 张 candidate 卡，触发条件不匹配决策特征、`recall()` 为空；`extract_all()` 连跑两次不新增重复卡。
+- P8-6：策略 2 年指标滚动后仍只有 1 张卡、证据数递增；T+20 判对后 T+5-only 卡自动 `retired` 且证据清空；`evaluation()` 的 `shadow` / `injected` 分开计数；`memory.index_run()` / `index_topic()` 写完即可检索，随后 `sync()` 返回 0。
 - 证据够 3 条但未人工确认时仍是 candidate，`recall()` 返回空；确认 `active` 后才注入。
 - `POST /api/experiences/extract` 连跑两次：候选数不变、证据数不翻倍（hash 去重）。
 - `as_of` 截止：晚于截止日的证据不进召回；`scope` 过滤不串域（行业卡只进同行业决策，`decision` 卡按条件匹配；`source` 不参与过滤）。

@@ -136,6 +136,104 @@ def _topic_item(row: Any, group: str = "历史报告") -> dict[str, Any]:
     }
 
 
+def _upsert_index(
+    conn: Any, item: dict[str, Any], *, book_slot: Optional[int] = None
+) -> bool:
+    row = conn.execute(
+        "SELECT id FROM memory_index WHERE kind = ? AND ref_id = ?",
+        (item["kind"], item["ref_id"]),
+    ).fetchone()
+    if row is not None:
+        conn.execute(
+            "UPDATE memory_index SET symbol=?, book_slot=?, title=?, body=?, as_of=?, "
+            "decision=?, updated_at=? WHERE id=?",
+            (
+                item["symbol"],
+                book_slot,
+                item["title"],
+                item["body"],
+                item["as_of"],
+                item["decision"],
+                now_iso(),
+                row["id"],
+            ),
+        )
+        conn.execute(
+            "UPDATE memory_fts SET body=?, title=? WHERE rowid=?",
+            (item["body"], item["title"], row["id"]),
+        )
+        return False
+    cursor = conn.execute(
+        "INSERT INTO memory_index(kind, ref_id, symbol, book_slot, title, body, as_of, "
+        "decision, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            item["kind"],
+            item["ref_id"],
+            item["symbol"],
+            book_slot,
+            item["title"],
+            item["body"],
+            item["as_of"],
+            item["decision"],
+            now_iso(),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO memory_fts(rowid, body, title) VALUES(?, ?, ?)",
+        (cursor.lastrowid, item["body"], item["title"]),
+    )
+    return True
+
+
+def index_run(run_id: int) -> bool:
+    """Index one finished run immediately (write-time freshness)."""
+    ensure_schema()
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT id, symbol, name, status, verdict, report, started_at, as_of, "
+            "context_json FROM agent_runs WHERE id = ?",
+            (int(run_id),),
+        ).fetchone()
+        if row is None or row["status"] not in ("ok", "partial"):
+            return False
+        return _upsert_index(conn, _run_item(row))
+
+
+def index_topic(topic_id: int) -> bool:
+    ensure_schema()
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT id, topic, title, verdict, confidence, as_of, markdown "
+            "FROM topic_reports WHERE id = ?",
+            (int(topic_id),),
+        ).fetchone()
+        if row is None:
+            return False
+        return _upsert_index(conn, _topic_item(row))
+
+
+def index_book_day(day_id: int) -> bool:
+    ensure_schema()
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT id, slot, title, lesson, day FROM paper_book_days WHERE id = ?",
+            (int(day_id),),
+        ).fetchone()
+        if row is None:
+            return False
+        item = {
+            "kind": "组合复盘",
+            "ref_id": int(row["id"]),
+            "symbol": None,
+            "title": row["title"],
+            "body": _clip(row["lesson"]),
+            "as_of": _iso(row["day"]),
+            "decision": row["lesson"],
+            "group": "组合复盘",
+        }
+        return _upsert_index(conn, item, book_slot=int(row["slot"]))
+
+
 def sync(limit: Optional[int] = None) -> int:
     """Index runs and topic reports that are not in the index yet.
 

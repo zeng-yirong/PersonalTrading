@@ -78,6 +78,12 @@ def refresh(limit: int = 10) -> dict[str, Any]:
             }
         )
     presets = top_presets.describe(limit=limit)
+    try:
+        from app.agents import experience
+
+        experience.extract_strategy()
+    except Exception:  # noqa: BLE001 - experience refresh is derived, not critical
+        pass
     return {
         "picked": [row["id"] for row in picked],
         "graded": graded,

@@ -47,6 +47,36 @@ def test_index_and_recall_by_symbol(app_db):
     assert items[0]["outcome"] is None                        # 还没到 T+20
 
 
+def test_index_run_and_topic_write_through(app_db):
+    with connection() as conn:
+        _seed_run(conn, 1, "600519", "贵州茅台", "批准", 30, "2026-11-20", "旧结论")
+    assert memory.index_run(1) is True
+    assert memory.for_symbol("600519")[0]["ref_id"] == 1
+    assert memory.sync() == 0  # write-through already indexed it
+
+    with connection() as conn:
+        conn.execute(
+            "UPDATE agent_runs SET report = ? WHERE id = 1",
+            ("新的语义：现金流改善",),
+        )
+    assert memory.index_run(1) is False  # update, not insert
+    assert memory.search("新的语义")
+
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO topic_reports(topic, title, scope, verdict, confidence, model, as_of, "
+            "payload_json, markdown, created_at) VALUES('白酒行业还能拿吗', '白酒缩圈', '行业', "
+            "'中性', 55, 'fake', '2026-11-20', '{}', '旧的行业报告', '2026-11-20T18:00:00+08:00')"
+        )
+        topic_id = conn.execute("SELECT MAX(id) FROM topic_reports").fetchone()[0]
+    assert memory.index_topic(topic_id) is True
+    assert memory.for_topic("白酒")[0]["ref_id"] == topic_id
+    with connection() as conn:
+        conn.execute("UPDATE topic_reports SET markdown='新的行业语义' WHERE id=?", (topic_id,))
+    assert memory.index_topic(topic_id) is False
+    assert memory.search("新的行业语义")
+
+
 def test_free_text_search_handles_chinese(app_db):
     with connection() as conn:
         _seed_run(conn, 1, "600519", "贵州茅台", "调整后批准", 35, "2026-11-20", "白酒缩圈但资金流入")

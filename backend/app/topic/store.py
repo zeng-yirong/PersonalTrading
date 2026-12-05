@@ -42,6 +42,12 @@ def save(report: dict[str, Any]) -> int:
             "(SELECT id FROM topic_reports ORDER BY id DESC LIMIT ?)",
             (MAX_REPORTS,),
         )
+    try:
+        from app.agents import memory
+
+        memory.index_topic(report_id)
+    except Exception:  # noqa: BLE001 - index lag must not block the report
+        pass
     return report_id
 
 
