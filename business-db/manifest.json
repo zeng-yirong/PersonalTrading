@@ -1,28 +1,30 @@
 {
-  "bytes": 31307672,
+  "bytes": 31409885,
   "database": "personaltrading.db",
-  "exported_at": "2026-12-06T18:11:13Z",
+  "exported_at": "2026-12-06T18:42:03Z",
   "format": 1,
-  "rows": 4436,
-  "schema_sha256": "bf4bd7b2e0de5d725bc7f9e15bf4fc4a12ec15b2dcfec142660ee1a4af219c20",
-  "sha256": "dd8c0ff17b66a8566a5a71eb5a0b1ac86042ed056ce067201a1bac42a649461a",
+  "rows": 4458,
+  "schema_sha256": "b4ca4ef842c2214f68ffcfeb238897b150fbbcf089efa40e431d4748b5e2ed36",
+  "sha256": "1f1f14c575b7ffe8ed16834d348fb27df6d45b928b8fd05a02dcaabea03ecf7d",
   "sql": "personaltrading.sql",
   "table_rows": {
     "agent_messages": 327,
     "agent_reviews": 20,
     "agent_runs": 26,
     "ai_generations": 2,
+    "ai_usage": 0,
+    "auto_mine_config": 0,
     "backtest_runs": 0,
     "daily_picks": 19,
     "evolution_proposals": 0,
     "experience_recalls": 0,
     "experiences": 9,
-    "factor_events": 7,
+    "factor_events": 12,
     "factor_latest": 147,
     "factor_metrics": 10,
-    "factor_portfolios": 7,
+    "factor_portfolios": 17,
     "factor_runs": 5,
-    "factor_watch": 1,
+    "factor_watch": 5,
     "factor_zoo": 5,
     "fundamentals": 7,
     "gate_checks": 1,
@@ -82,7 +84,7 @@
     "topic_reports": 35,
     "topic_reviews": 35,
     "watchlist": 5,
-    "worker_heartbeat": 1
+    "worker_heartbeat": 4
   },
-  "tables": 75
+  "tables": 77
 }
