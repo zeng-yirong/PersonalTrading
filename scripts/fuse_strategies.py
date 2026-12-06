@@ -1,4 +1,4 @@
-"""B 的融合 CLI（v1）：两条已有策略 → 一条新规则，dry-run 不写库。
+"""B 的融合 CLI（v1）：两条已有策略 → 一条新规则。
 
     python scripts/fuse_strategies.py --parents a08-small-value,c-ff67365ccc \
         --operator and --sort-from a08-small-value --horizon mid \
@@ -7,8 +7,9 @@
     python scripts/fuse_strategies.py --parents ... --operator select_sort \
         --select-from a08-small-value --sort-from c-ff67365ccc ...
 
-只构建、校验、打印；不写库、不回测、不改状态。父策略必须 champion/watch，
-且 1y/2y 日收益相关都 <0.8；否则融合只是第三个副本。
+默认只构建、校验、打印；加 ``--evaluate`` 才跑 1y/2y。两种模式都不写库、不改
+状态。父策略必须 champion/watch，且 1y/2y 日收益相关都 <0.8；否则融合只是
+第三个副本。
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 from app.screener import query as screen_query  # noqa: E402
-from app.strategy import correlation, dedupe, fusion, generator, store  # noqa: E402
+from app.strategy import (  # noqa: E402
+    correlation, dedupe, fusion, fusion_eval, generator, store,
+)
 
 
 def _load_parent(strategy_id: str) -> dict[str, Any]:
@@ -86,7 +89,41 @@ def _print_candidate(candidate: dict[str, Any], corr: dict[str, float]) -> None:
     print(json.dumps(candidate["query"], ensure_ascii=False, indent=2))
     print("\nprovenance:")
     print(json.dumps(provenance, ensure_ascii=False, indent=2))
-    print("\ndry-run：未写库，未回测。")
+
+
+def _print_evaluation(report: dict[str, Any]) -> None:
+    print(f"\n评估：{report['status']}")
+    fused = report.get("fused") or {}
+    for window in ("1y", "2y"):
+        metrics = fused.get(window) or {}
+        if not metrics:
+            print(f"  {window}：未评估")
+            continue
+        print(
+            "  {}：超额 {}%，回撤 {}%，换手 {}%，交易 {}，空仓 {} 期".format(
+                window,
+                _fmt(metrics.get("excess_cagr_pct")),
+                _fmt(metrics.get("max_drawdown_pct")),
+                _fmt(metrics.get("turnover_pct")),
+                metrics.get("trades"),
+                metrics.get("empty_periods"),
+            )
+        )
+    for item in report.get("checks") or []:
+        if item.get("ok") is False:
+            print(f"  未过：{item['label']}（{item.get('value')}，要求 {item.get('threshold')}）")
+    for reason in report.get("reasons") or []:
+        print(f"  拒绝原因：{reason}")
+    if report.get("status") == "pass":
+        print("  结论：通过 Step 2 门槛")
+    elif report.get("status") == "insufficient":
+        print("  结论：证据不足，缺：" + "；".join(report.get("missing") or []))
+    else:
+        print("  结论：不通过")
+
+
+def _fmt(value: Any) -> str:
+    return "—" if value is None else f"{float(value):.2f}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hypothesis", required=True)
     parser.add_argument("--invalidation", required=True)
     parser.add_argument("--model", default="manual")
+    parser.add_argument("--evaluate", action="store_true", help="跑 1y/2y 并与父策略对比")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -129,11 +167,26 @@ def main(argv: list[str] | None = None) -> int:
         print("拒绝：" + "；".join(check["reasons"]), file=sys.stderr)
         return 1
 
+    report: dict[str, Any] | None = None
+    if args.evaluate:
+        try:
+            report = fusion_eval.evaluate(candidate, parents)
+        except Exception as exc:  # noqa: BLE001 - 回测失败要显式报出来
+            print(f"评估失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+
     if args.json:
-        print(json.dumps({"candidate": candidate, "validation": check, "corr": corr},
-                         ensure_ascii=False, indent=2))
+        payload = {"candidate": candidate, "validation": check, "corr": corr}
+        if report is not None:
+            payload["evaluation"] = report
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         _print_candidate(candidate, corr)
+        if report is not None:
+            _print_evaluation(report)
+            print("\n未写库、未改状态。")
+        elif not args.evaluate:
+            print("\ndry-run：未写库，未回测。")
     return 0
 
 
