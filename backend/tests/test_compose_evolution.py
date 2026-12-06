@@ -202,8 +202,11 @@ def test_integrity_failure_and_concurrent_reservations(tmp_path, monkeypatch, pi
         futures = [pool.submit(registry.reserve, base, f"another-{i}", "sha", {}, 1, 1000, [])
                    for i in range(2)]
     results = [f.result() for f in futures]
-    assert sum(r[0] is not None for r in results) == 1
-    assert sum(r[1] == "busy_or_already_processed" for r in results) == 1
+    assert sum(r[0] is not None for r in results) == 2
+    assert all(r[1] is None for r in results)
+
+    third, reason = registry.reserve(base, "another-3", "sha", {}, 1, 1000, [])
+    assert third is None and reason == "busy_or_already_processed"
 
 
 def test_research_archive_enforces_read_only_and_does_not_use_live_db(tmp_path, pipeline):

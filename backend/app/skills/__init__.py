@@ -112,7 +112,9 @@ def active() -> list[Skill]:
 
 
 def _runtime(skill: Skill) -> Skill:
-    if "strategy_compose" in skill.roles:
+    # strategy-compose 与 portfolio-decision 的正式版可以由通用 registry 指针接替；
+    # 其它技能仍以 manifest 为唯一来源。
+    if "strategy_compose" in skill.roles or "portfolio" in skill.roles:
         from app.skills.registry import resolve
 
         return resolve(skill)

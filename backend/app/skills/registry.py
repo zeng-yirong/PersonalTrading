@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from app.db import connection
 from app.skills import MAX_CHARS, Skill, SkillError
@@ -190,8 +191,13 @@ def reserve(base, evidence_id, policy_sha, protocol, calls, limit, keys, windows
         pointer = db.execute("SELECT version FROM skill_pointers WHERE skill_id=?", (base.id,)).fetchone()
         if pointer is None or pointer["version"] != base.version or _identity(_skill(_row(db, base.id, base.version))) != _identity(base):
             return None, "baseline_changed"
-        if db.execute("SELECT 1 FROM skill_runs WHERE skill_id=? AND (state='running' OR evidence_id=?)",
+        if db.execute("SELECT 1 FROM skill_runs WHERE skill_id=? AND evidence_id=?",
                       (base.id, evidence_id)).fetchone():
+            return None, "busy_or_already_processed"
+        running = db.execute(
+            "SELECT COUNT(*) FROM skill_runs WHERE skill_id=? AND state='running'", (base.id,),
+        ).fetchone()[0]
+        if running >= 2:
             return None, "busy_or_already_processed"
         if _reused(db, base.id, keys, windows):
             return None, "holdout_already_used"
@@ -287,6 +293,78 @@ def finish(run_id, report, *, allow_release=False, policy_sha="", trade_days_sin
         db.execute("UPDATE skill_runs SET state=?,report=?,report_sha=? WHERE id=?",
                    (state, encode(report), digest(report), run_id))
         return state
+
+
+def publish_manual(
+    item: Skill, parent: Skill, reason: str, detail: Optional[dict] = None,
+) -> int:
+    """把模拟盘前瞻门槛通过的版本接到通用正式指针（P4-3）。
+
+    这不是绕过留出评估：调用方必须已完成模块自己的前瞻/留出验收，并在 reason
+    与 detail 里写清门槛结果。这里只做原子登记：冻结正文、检查基线未变、写发布
+    事件并切换指针。重复发布同一版本是幂等的。
+    """
+    if item.id != parent.id or item.version == parent.version:
+        raise SkillError("发布版本与基线不匹配")
+    if len(item.text) > MAX_CHARS:
+        raise SkillError("技能正文超过上限")
+    install()
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        old = _row(db, parent.id, parent.version)
+        if old is None:
+            _insert(db, parent)
+        elif _identity(_skill(old)) != _identity(parent):
+            raise SkillError("基线正文已变更")
+        pointer = db.execute("SELECT * FROM skill_pointers WHERE skill_id=?", (parent.id,)).fetchone()
+        if pointer is None:
+            db.execute("INSERT INTO skill_pointers(skill_id,version) VALUES(?,?)",
+                       (parent.id, parent.version))
+            pointer = db.execute("SELECT * FROM skill_pointers WHERE skill_id=?", (parent.id,)).fetchone()
+        existing = _row(db, item.id, item.version)
+        if existing is None:
+            _insert(db, item, parent.version, {"reason": reason, "detail": detail or {}})
+        elif _identity(_skill(existing)) != _identity(item):
+            raise SkillError("同名版本正文不一致")
+        release = db.execute(
+            "SELECT id FROM skill_releases WHERE skill_id=? AND new_version=? AND action='publish' "
+            "ORDER BY id DESC LIMIT 1", (item.id, item.version),
+        ).fetchone()
+        if release:
+            return int(release["id"])
+        if pointer["version"] != parent.version:
+            raise SkillError("正式指针已不是发布基线")
+        cursor = db.execute(
+            "INSERT INTO skill_releases(skill_id,old_version,new_version,action,reason,created) "
+            "VALUES(?,?,?,'publish',?,?)",
+            (item.id, parent.version, item.version, reason, stamp()),
+        )
+        db.execute(
+            "UPDATE skill_pointers SET previous=?,version=?,release_id=? WHERE skill_id=?",
+            (parent.version, item.version, cursor.lastrowid, item.id),
+        )
+        db.execute(
+            "INSERT INTO skill_evolution_events(skill_id,created,reason) VALUES(?,?,?)",
+            (item.id, stamp(), "manual_publish:" + reason),
+        )
+        return int(cursor.lastrowid)
+
+
+def rollback_skill(skill_id: str, reason: str, *, expect: str = "") -> bool:
+    """回滚到最近健康版本；``expect`` 防止回滚已被别人替换的指针。"""
+    install()
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        pointer = db.execute("SELECT * FROM skill_pointers WHERE skill_id=?", (skill_id,)).fetchone()
+        if pointer is None or (expect and pointer["version"] != expect):
+            return False
+        if not _rollback(db, pointer, reason):
+            return False
+        db.execute(
+            "INSERT INTO skill_evolution_events(skill_id,created,reason) VALUES(?,?,?)",
+            (skill_id, stamp(), "manual_rollback:" + reason),
+        )
+        return True
 
 
 def observe(item: Skill, outcome: str):

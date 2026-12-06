@@ -8,6 +8,7 @@ from app import skills
 from app.data import store
 from app.db import connection, now_iso
 from app.paper.reset_auto import SLOTS
+from app.skills import registry
 
 log = logging.getLogger(__name__)
 HORIZON = 5
@@ -26,6 +27,9 @@ def _json(value):
 
 
 def baseline():
+    current = skills.for_role("portfolio")
+    if current is not None:
+        return current
     return next(s for s in skills.all_skills()
                 if s.id == "portfolio-decision" and s.status == "champion")
 
@@ -222,13 +226,27 @@ def advance(day, days, deadline, checkpoints):
             c.execute("INSERT INTO paper_skill_releases(proposal_id,action,at,detail) VALUES(?,?,?,?)",
                       (pid, "publish", now_iso(), _json({"reason": "前瞻对照达到发布门槛",
                                                        "by": "auto", "day": str(day), "gate": summary})))
-            return
-        if n >= MAX_PAIRS and not pending:
-            c.execute("UPDATE paper_skill_proposals SET status='rejected' WHERE id=?", (pid,))
-            return
-        if n >= MAX_PAIRS or c.execute("SELECT 1 FROM paper_skill_trials WHERE proposal_id=? AND day=?",
-                                       (pid, str(day))).fetchone():
-            return
+            published = (proposal["version"], proposal["body"], summary)
+        else:
+            published = None
+            if n >= MAX_PAIRS and not pending:
+                c.execute("UPDATE paper_skill_proposals SET status='rejected' WHERE id=?", (pid,))
+                return
+            if n >= MAX_PAIRS or c.execute(
+                "SELECT 1 FROM paper_skill_trials WHERE proposal_id=? AND day=?", (pid, str(day))
+            ).fetchone():
+                return
+    if published:
+        version, body, gate = published
+        challenger = replace(baseline(), version=version, text=body)
+        try:
+            registry.publish_manual(
+                challenger, baseline(), "paper_prospective_gate",
+                {"proposal_id": pid, "gate": gate},
+            )
+        except Exception:  # noqa: BLE001 - 本地发布已成功，registry 桥接失败不能丢记录
+            log.exception("Could not publish paper skill to registry")
+        return
     if not checkpoints or not intent._before_open(deadline):
         return
     start = clock[str(day)] % len(SLOTS)
@@ -260,9 +278,11 @@ def advance(day, days, deadline, checkpoints):
 
 
 def status():
+    registry_label = baseline().label
     with connection() as c:
         return {
             "active": _active(c, baseline()).label,
+            "registry": registry_label,
             "proposals": [dict(dict(r), evidence=json.loads(r["evidence"]), gate=_gate(_results(c, r["id"])))
                           for r in c.execute("SELECT * FROM paper_skill_proposals ORDER BY id DESC")],
             "releases": [dict(r) for r in c.execute("SELECT * FROM paper_skill_releases ORDER BY id DESC")],
@@ -281,4 +301,9 @@ def rollback(proposal_id, reason):
         c.execute("UPDATE paper_skill_proposals SET status='rolled_back' WHERE id=?", (proposal_id,))
         c.execute("INSERT INTO paper_skill_releases(proposal_id,action,at,detail) VALUES(?,?,?,?)",
                   (proposal_id, "rollback", now_iso(), _json({"reason": reason.strip(), "by": "manual"})))
+        version = p["version"]
+    try:
+        registry.rollback_skill(base.id, reason.strip(), expect=version)
+    except Exception:  # noqa: BLE001 - 本地回滚完成即可，registry 指针稍后由审计发现
+        log.exception("Could not roll back paper skill in registry")
     return status()

@@ -392,11 +392,13 @@ def test_paper_skill_evidence_is_cross_book_mature_and_gated(panel, monkeypatch)
     published = ev.status()
     assert published['proposals'][0]['status'] == 'active'
     assert published['active'].endswith(proposal['version'])
+    assert published['registry'].endswith(proposal['version'])
     event, = published['releases']
     assert event['action'] == 'publish'
     assert json.loads(event['detail'])['by'] == 'auto'
     assert ev.context(days[37], days)['decision_skill']['label'] == published['active']
     assert ev.rollback(proposal['id'], '撤销')['active'] == ev.baseline().label
+    assert ev.status()['registry'] == ev.baseline().label
     ev.advance(days[36], days, days[37], {})
     assert [r['action'] for r in ev.status()['releases']] == ['rollback', 'publish']
 
