@@ -230,7 +230,20 @@ stage → run_start → (node_start → node_end) ×N → run_end
 
 ---
 
-## 5. 技能层与记忆（L3）
+### 4.10 判断诊断（进化前）
+
+深度模式的“判断差”不能直接归因到 `equity-desk`：它只注入交易员/风控，多头、空头、研究主管的提示词和路由都在代码里。`agents/diagnose.py` + `scripts/agent_diagnose.py` 只读 `agent_runs` / `agent_messages` / `agent_reviews`：
+
+- 按 `symbol + as_of` 去重，同时保留同一上下文的仓位取值（模型重复运行会给出不同仓位）；
+- 分开记录：研究主管方向、交易员动作、风控负责人最终仓位、T+5/T+20；
+- 统计方向命中、批准但代表仓 0、方向与执行冲突、样本独立性；
+- 不调用模型、不改 skill。
+
+2026-12-05 首份诊断：26 条 run → 15 个上下文、11 个有评审、8 个 T+5、**0 个 T+20**；代表仓位为正的 0 个，但全部 run 里有 5 个正仓，7 次 `600519 / 2026-11-20` 给出 0–35% 的不同仓位。结论是**不足以判断 equity-desk 该不该进化**，先补独立样本和 T+20。
+
+采集入口：`scripts/collect_evolution_samples.py` 默认只打印进度/计划；`--run` 才每天选 3 个不同标的跑 2 轮深度模式，并刷新 T+5/T+20 与手动建议判定。它按历史运行次数选标的、跳过当天已跑的，避免把同一 `(symbol, as_of)` 重复计入；模型调用与写库只发生在 `--run`。
+
+### 5. 技能层与记忆（L3）
 
 ### 5.1 技能 = 文本 + 版本
 
@@ -252,6 +265,30 @@ Skill 版本进化统一遵循 [spec §3.0.1](spec.md#301-技能进化)。`strat
 启动时校验：总数 ≤6、每角色最多一个正式版、正文 ≤2400 字，超了抛 `SkillError` 而不是静默跳过。推演把**实际加载**的版本写进 `agent_runs.skill_version`，其余加载点写 `skill_calls`。
 
 回测、因子、复盘本身没有模型调用，所以它们的技能走显式复核接口：先跑确定性 rubric，再把 rubric 与指标交给模型解释——rubric 在前，保证「没模型也能用、模型不是判据」。
+
+### 5.1a 留出评估审计与晋级留档（P4-2）
+
+`skills/holdout.py` 不重新评估模型，只把模块产出的冻结协议和报告核对成可审计记录：
+
+- **分段核验**：`development / holdout / confirmation` 的上下文与 block 必须互斥；开发 3–12 个、留出 ≥30 个（≥6 块）、复核 ≥6 个（≥3 块）；
+- **逐条配对**：报告里的 `pairs` / `confirmation_pairs` 必须与协议中的 context/block 完全一致；报告 SHA 必须与落库值一致；
+- **区间不复用**：`skill_eval_windows` 登记的区间必须等于协议区间，且不能与同一 Skill 的其他运行重叠；
+- **发布自洽**：`published` 必须有 `skill_releases` 记录，主验收和复核都为 `pass`；协议摘要绑定必须匹配。
+
+`archive_run()` 把审计结果、留出/复核的 Δ、95% CI、护栏和发布记录写成 `reports/skill-releases/<skill>-run-<id>.json|md`；`scripts/skills.py` 提供只读命令：
+
+```powershell
+python scripts/skills.py versions
+python scripts/skills.py runs
+python scripts/skills.py audit --run 3
+python scripts/skills.py archive --run 3
+```
+
+它不调用模型、不写数据库、不改正式指针；具体评估（首个是 `strategy-compose`）仍由模块执行。这样「留出区间没参与调参」不是口头承诺，而是每次晋级都能复查的协议与窗口记录。
+
+**P4-3 接到模拟盘**：`skills._runtime` 对 `portfolio` / `strategy_compose` 角色走 `registry.resolve`；`paper/skill_evolution.baseline()` 用 `skills.for_role("portfolio")`，所以 registry 指针指向的晋级版会被模拟盘直接加载。模拟盘自己的 20 个配对日前瞻门槛通过时，`registry.publish_manual()` 在同一个确定性事务里写 `skill_releases`、切换指针；回滚调用 `registry.rollback_skill()`。本地 `paper_skill_releases` 继续保留，作为前瞻对照的原始记录；`status()` 同时展示本地 active 与 registry 版本。桥接失败只写日志，不丢本地发布记录，避免“学习层故障阻断结算”。
+
+**P4-4 锦标赛**：`registry.reserve()` 允许同一 Skill 最多两个 `running` 挑战者（此前互斥为 1），对应 spec 的“同时最多运行两个挑战版”。`skills/tournament.py` 是只读赛程：champion 来自正式指针，challenger 取最近两个未封禁版本，附最近一次 `skill_runs` 的 state/decision/Δ/95% CI；第三个起进 `overflow`，保留审计但不占赛程。晋级和回滚仍只走 `registry.finish()` / `publish_manual()` / `rollback_skill()`，赛程视图不直接改指针。`python scripts/skills.py tournament` 可看当前名额。
 
 ### 5.2 记忆 = 历史结论 + 事后判定
 
@@ -508,16 +545,19 @@ P9-1 的组合加权、P9-2 引擎、P9-3 UI 已从路线图删除，代码和�
 
 首份审计（[reports/duplicate-crosswindow-2026-12-05.md](reports/duplicate-crosswindow-2026-12-05.md)）：25 对 → 4 族，直接可暂停 10 条、间接同族 3 条。族 1 是低波红利 8 条（保留 `c-ff67365ccc`），族 2 是量价相关 4 条（保留 `b-417b21293d`），族 3 是破净 3 条，族 4 是 `d-662754f70e` × `a08-small-value`。脚本只出清单；批量转 `paused` 要人工确认，不在本步骤自动执行。
 
-### 10.2e 策略融合 B v1（只读构建）
+### 10.2e 策略融合 B v1（只读构建 + 评估）
 
-B 不再做资金加权，而是让 Agent（或人工）从已有策略里选两条父策略，按固定算子拼成**一条新的 `ScreenQuery`**。`strategy/fusion.py` 是纯构建器：
+B 不再做资金加权，而是让 Agent（或人工）从已有策略里选两条父策略，按固定算子拼成**一条新的 `ScreenQuery`**。`strategy/fusion.py` 是纯构建器，`strategy/fusion_eval.py` 负责评估：
 
 - 只支持 `and`（合并筛选条件，排序继承一条）和 `select_sort`（选股/universe 来自一条、排序来自另一条）；最多两条父策略，不支持自由权重、嵌套表达式或模型选参数；
 - 父策略必须是 champion/watch，且 1y/2y 日收益相关都 <0.8；父策略 query 在融合时快照（`query_hash/params/horizon`）写进 `provenance.origin=ai_fused`，之后父策略被改不影响血缘；
 - 条件合并规则：完全相同去重；同字段数值上下界取更严的一侧；`between`/`in` 取交集；相等值冲突、区间不相交、universe 无交集、合并后 >12 条都直接拒绝；规则 id 由父规则 + 算子 + 排序来源 + horizon 的 hash 决定；
-- CLI `scripts/fuse_strategies.py` 只做 dry-run：打印 query 与 provenance，校验父策略相关性和规则重复，**不写库、不回测、不改状态**。
+- **评估顺序**：先跑 1y，空仓比例超过「父策略较高者 +10pp」或交易数 <10 直接拒绝；通过后跑 2y。2y 要求超额领先较好父策略 ≥2pp、回撤不差于较差父策略 5pp、换手 ≤父策略较高者 1.5 倍；与父策略相关 <0.95，与库内其他策略 1y/2y 都 <0.8；1y 超额 >0 作为最近 12 个月检查；
+- CLI `scripts/fuse_strategies.py` 默认 dry-run（只打印 query/provenance），加 `--evaluate` 才跑回测；任何情况都**不写库、不改状态**。
 
-下一步（Step 2）才接 1y/2y 回测和「必须跑赢两个父策略」的评估；在评估通过前不写 candidate、不进周度流程。
+首轮手动评估 13 组父策略对（10 组 `select_sort` + 3 组 `and`），**0 条通过**（[报告](reports/fusion-eval-2026-12-05.md)）：`a25-north-flow × f-fb7a94229c` 最接近，2y 超额 35.78% vs 较好父策略 33.92%（+1.87pp，未到 2pp）；`a23-main-inflow × c-ff67365ccc` 次之（29.13% vs 27.56%，+1.57pp）。最值得警惕的是 `a25 AND f-fb`：2y 超额 112.43%，但 1y 只有 42 笔交易，未过中线的「交易 ≥60」门槛，属于稀疏信号 + 短窗口偶然，不能因 2y 数字大就放宽门槛。这说明「条件更严/排序换一下」在当前库里没有稳定增量。按计划 B-3 Agent prompt、B-4 周度接入暂停；先不把条件级融合包装成自动生成。
+
+这也解释了为什么不能拿单条 1y 成绩晋级：`a23 × c-ff` 的 1y 超额 31.80% 很漂亮，但 2y 只比父策略好 1.57pp，仍不够抵消选择/拟合成本。
 
 ### 10.3 来源必须可登记
 

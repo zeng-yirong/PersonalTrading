@@ -857,26 +857,32 @@ GET  /api/research/gate/history
 
 **实现**
 
-当前注册 6 个 skill（分析层保留现有证据规则）：
+当前注册 7 个 skill（分析层保留现有证据规则）：
 
 | skill | 功能 | 加载点 | 适应度 |
 |---|---|---|---|
-| `equity-desk` | 单股推演 | 交易员 + 风控负责人 | 仓位加权超额 − 破止损惩罚 + 方向 Brier |
+| `equity-desk` | 单股推演 | 交易员 + 风控负责人 | 仓位加权超额 − 破止损惩罚 + 方向 Brier；**已声明，样本不足，尚未接入自动进化** |
 | `theme-desk` | 主题 / 行业 / 情绪 | 主题研究调用 | 观察信号命中率 + 缺口精确率 |
-| `portfolio-decision` | 模拟持仓决策 | 生成目标仓位 | 暂未定义独立适应度 |
+| `portfolio-decision` | 模拟持仓决策 | 生成目标仓位 | 模拟盘 20 配对日前瞻门槛 |
 | `strategy-compose` | AI 选股假设生成 | F 路径默认启用 | 合法率、重复率、失效条件可验证性、多起点稳健性 |
 | `strategy-review` | 回测 / 因子评审 | 回测或因子评估之后 | 与真实样本外结果的一致率 |
 | `review-desk` | 复盘与归因 | 复盘时 | 建议被采纳后下轮适应度是否提升 |
+| `manual-advisor` | 手动持仓顾问 | 手动账户建议 | T+1/T+5 命中率（尚未接入进化） |
 
 - `app/skills/` 按 `manifest.json` 校验并向对应角色注入技能。选股器的自然语言解析规则直接维护在 `screener/nl.py` 的系统提示词中，不单独注册技能。
-- 启动校验：总数 ≤ 5、每个角色最多 1 个正式版、正文 ≤ 2400 字（约 1.5k tokens），超了抛 `SkillError` 而不是静默跳过。
+- 启动校验：总数 ≤ 7、每个角色最多 1 个正式版、正文 ≤ 2400 字（约 1.5k tokens），超了抛 `SkillError` 而不是静默跳过。
 - 推演把 `equity-desk@v0.1` 写进 `agent_runs.skill_version`；其余加载点写 `skill_calls`（模块 / 技能 / 版本 / 对应 id）。
 - 回测、因子、复盘本身没有模型调用，走 `POST .../commentary`：先跑确定性 rubric，再让模型解释。
 
+**进化前先诊断**：`python scripts/agent_diagnose.py --markdown reports/agent-desk-diagnosis-2026-12-05.md` 只读 `agent_runs` / `agent_messages` / `agent_reviews`，区分研究主管方向、最终动作和最终仓位，并按 symbol + as_of 去重；它不调用模型、不改 skill。当前样本 11 个独立评审、0 个 T+20，不够做 `equity-desk` 的正式进化。
+
+**每日采集**：`python scripts/collect_evolution_samples.py --status` 查看 `equity-desk` 上下文/T+20 与 `manual-advisor` 建议日/已判定进度；`--run` 每天最多跑 3 个不同 symbol、2 轮深度模式，同一天已跑的跳过，收盘后刷新 T+5/T+20 与手动建议判定。默认 dry-run，不调用模型、不写库。
+
 **验收**
 
-- 故意加第 6 个技能 → 启动失败并报错；`pytest` 全绿。
+- 故意加第 8 个技能 → 启动失败并报错；`pytest` 全绿。
 - `python scripts/research.py 600519` 报告头带 `equity-desk@v0.1`，`skill_calls` 有对应行。
+- `python scripts/agent_diagnose.py --markdown ...`：输出独立上下文、T+5/T+20 覆盖、研究主管方向、最终动作/仓位和「批准但 0 仓」；不调用模型、不改 skill。
 - `POST /api/backtest/runs/5/commentary` 先返回四条硬门槛 rubric，再返回解释；模型不可用时 rubric 仍可用。
 
 ### 3.0.1 技能进化
@@ -889,12 +895,23 @@ GET  /api/research/gate/history
 4. **自动提案、发布与回滚**：提案器只能产出结构化改动和证据引用，不能写正式配置、改评测门槛或选验收窗口。对照通过后，由确定性规则引擎签发判定，发布事务原子切换正式指针，无逐案人工确认。未通过、缺数据、评审不确定或服务异常时保留现版并留档，不进入人工待批队列。发布后自动监测模块护栏，触发条件时回滚到最近已验证的健康版本；只影响后续调用。手动停机开关可以保留，但不是流程依赖。
 5. **留档**：运行记录实际 `skill_id@version` 与正文摘要；通用 `skill_runs` 保存配对协议、数据／报告摘要、区间、护栏、结论和证据位置。原始输入及模型输出可保存在本地受控目录，不必写入数据库或 Git。
 
-首期拟建 `skill_versions`、`skill_runs`、`skill_releases`，分别保存冻结版本与提案、冻结评估协议与结果、自动切换与回滚事件。发布事务须校验基线仍是当前正式版、报告与挑战版摘要匹配、冻结的政策版本有效、证据未被其他提案用作正式验收；保存系统动作、理由、时间和旧指针。任务开始时固定版本。manifest 仅作初始正式版来源，不由实验脚本改写。预算和开关由独立配置设定；默认每个 Skill 每 20 个交易日最多发布一次、每月最多两次自动提案（保护性回滚不受发布间隔限制）。冻结、预算耗尽与回滚后都记录原因，不循环重试。
+首期已建 `skill_versions`、`skill_runs`、`skill_releases`，分别保存冻结版本与提案、冻结评估协议与结果、自动切换与回滚事件。发布事务须校验基线仍是当前正式版、报告与挑战版摘要匹配、冻结的政策版本有效、证据未被其他提案用作正式验收；保存系统动作、理由、时间和旧指针。任务开始时固定版本。manifest 仅作初始正式版来源，不由实验脚本改写。预算和开关由独立配置设定；默认每个 Skill 每 20 个交易日最多发布一次、每月最多两次自动提案（保护性回滚不受发布间隔限制）。冻结、预算耗尽与回滚后都记录原因，不循环重试。
+
+**P4-2 实现（2026-12-05）**：`skills/holdout.py` 对已完成的 `skill_runs` 做只读审计，校验开发/留出/隔离复核三段上下文与块互斥、报告配对与冻结协议逐条一致、留出区间已登记且未与其他运行重叠、报告/协议摘要与发布记录自洽；`archive_run()` 把审计结果、留出与复核指标、发布记录写成 `reports/skill-releases/*.json|md`。`scripts/skills.py versions|runs|audit --run|archive --run|releases` 提供只读入口。它不调用模型、不写数据库、不改正式指针；具体评估仍由模块（首个为 `strategy-compose`）执行。
+
+**P4-3 实现（2026-12-05）**：`skills._runtime` 对 `portfolio` / `strategy_compose` 角色走 `registry.resolve`；模拟盘 `skill_evolution.baseline()` 改用 `skills.for_role("portfolio")`，因此正式指针指向的晋级版本会被模拟盘直接引用。模拟盘前瞻门槛通过时，本地 `paper_skill_releases` 之外再调用 `registry.publish_manual()` 原子登记版本、写 `skill_releases` 并切换指针；回滚调用 `registry.rollback_skill()`。`status()` 同时返回本地 active 与 registry 版本；桥接失败只记日志，不丢本地发布记录。
+
+**P4-4 实现（2026-12-05）**：`registry.reserve()` 允许同一 Skill 最多 2 个 `running` 挑战者（此前直接互斥为 1）；`skills/tournament.py` 把 champion、最近两个挑战版、最近一次裁决、Δ/95% CI 和名额拼成只读赛程，超过两个的未封禁历史挑战版进 `overflow`，保留审计但不占赛程。晋级仍由 `registry.finish()` / `publish_manual()` 写发布记录，回滚仍由 `rollback_skill()` 留档；锦标赛视图不直接改指针。
 
 **验收**
 
 - 给定同一冻结报告、评审结果和统计种子，重算指标与发布判定一致；不要求重新调用模型时输出一致。
 - 试验版、缺证据或未过门槛的版本无法发布；自动发布、重复请求、并发切换和自动回滚均有测试和审计。
+- `pytest backend/tests/test_skill_holdout.py -q`：留出/复核分区与窗口一致时通过；报告配对不符、留出区间被前次运行复用、发布缺记录时拒绝；archive 写出 JSON + Markdown 且不写库。
+- `python scripts/skills.py audit --run <id>` 对合格运行返回 0，对缺报告/区间复用返回非 0；`archive --run <id>` 只写 `reports/skill-releases/`。
+- `pytest backend/tests/test_skill_bridge.py -q`：`publish_manual` 切换 registry 指针后 `skills.for_role("portfolio")` 返回新版本；重复发布幂等；回滚恢复旧版；基线已变时拒绝。模拟盘 `skill_evolution.baseline()` 与 `status()["registry"]` 跟随指针。
+- `pytest backend/tests/test_skill_tournament.py -q`：赛程只展示一个 champion + 最近两个挑战者，第三个进 `overflow`，blocked 版本不占名额。
+- `pytest backend/tests/test_compose_evolution.py -q`：两个并发 `reserve` 都成功，第三个返回 `busy_or_already_processed`。
 
 ### 3.1 记忆检索
 
@@ -961,6 +978,7 @@ GET  /api/research/gate/history
 - P8-4：1 次命中 → `hits=1`、置信度上升；再 2 次误报且误报 ≥ 命中 → active 自动 `retired` 并写「自动反证」理由；重复 `feedback()` 的 `judged=0`；candidate 只更新置信度、不会自动升 active。
 - P8-5：只有 T+5 证据时 `mature_evidence=0`、不能升 active；补上 T+20 后同一 run 原地升级、`evidence_count` 不翻倍且可晋级；失败策略/因子各生成 1 张 candidate 卡，触发条件不匹配决策特征、`recall()` 为空；`extract_all()` 连跑两次不新增重复卡。
 - P8-6：策略 2 年指标滚动后仍只有 1 张卡、证据数递增；T+20 判对后 T+5-only 卡自动 `retired` 且证据清空；`evaluation()` 的 `shadow` / `injected` 分开计数；`memory.index_run()` / `index_topic()` 写完即可检索，随后 `sync()` 返回 0。
+- 模块级：`topic_reviews` 能给主题报告补 T+5/T+20，`for_topic` 返回 outcome；主题 prompt 命中 1 条同行业经验；策略 `ai_context()` 带失败归档；同一上下文 `memory_ids` / `experience_ids` 无重复，scope 优先级稳定。
 - 证据够 3 条但未人工确认时仍是 candidate，`recall()` 返回空；确认 `active` 后才注入。
 - `POST /api/experiences/extract` 连跑两次：候选数不变、证据数不翻倍（hash 去重）。
 - `as_of` 截止：晚于截止日的证据不进召回；`scope` 过滤不串域（行业卡只进同行业决策，`decision` 卡按条件匹配；`source` 不参与过滤）。
@@ -1041,7 +1059,7 @@ GET  /api/research/gate/history
 - **淘汰建议**（2026-12-02）：淘汰开关保持关闭，但每周自动判定并列出建议——连续 12 周跑输沪深300、最近回撤 ≤-30%、连续 12 个批次后 25%；回撤规则只对 champion/watch 生效（候选回撤大只说明不够格晋升）；少于 8 周且少于 3 批时不下结论。接口 `GET /api/strategies/retire-suggestions`，只读不改状态。\n- **自动更新**（2026-12-03 起由 `strategy/ladder.py` 统一裁决）：每周读最近一期稳定性批次，按周期分组排名后写入 `strategy_decisions`（每策略一行，含 `reason_code` 与证据）。规则：候选「过门槛且中位超额 >10%」单期进观察；观察满 4 周且过门槛按名额升正式（短 6 / 中 6 / 长 4），名额满时只有领先现任最弱正式 ≥2pp 的挑战者能顶替；观察/正式「门槛连续两期不过」才降一级（正式另有排名连续两期掉出名额×2）。缺成绩记 `no_score`、成绩过期记 `stale`，都不改状态；同一批次重复跑幂等。`stability.rebuild()` 只算成绩，改状态的只有 ladder（手动回测的即时晋升是唯一例外）。`watch_since` 离开观察即清零。每次状态变化写 `strategy_events`（from/to/reason/actor/指标快照），台账可查 `GET /api/strategies/decisions`。
 - **相关性去重**（2026-12-01）：`strategy_runs.nav_json` 存日净值；`dedupe.plan()` 按日收益相关 ≥0.8 分族，每族按「状态 > 近一年超额」保留一条，其余转 `paused` 并写理由——同一份风险不能当多个独立证据。
 - **策略相关性审计（原 P9-0，只读）**：`strategy/correlation.py` 取每个策略最新一条已落 `nav_json` 的 run，只比较 `start/end/budget_mode` 相同的组；两两日收益相关（默认 ≥60 个共同交易日）与调仓期持仓重叠（`|A∩B| / min(|A|,|B|)`）。输出 `strategies/pairs/duplicates/summary/excluded`，`coverage` 显式给出该窗口有多少策略落下了净值。CLI：`python scripts/correlation.py [--window 1y|2y] [--threshold 0.8] [--all] [--json] [--markdown PATH]`。2y 回填后 1y/2y 各有 84 条策略、3486 对；相关 ≥0.8 的重复对 1y 36 对、2y 32 对，配对并不完全重合。它只做父策略筛选与去重，**不做组合权重**。
-- **策略融合 B v1**（2026-12-05，只读构建）：`strategy/fusion.py` 把两条 champion/watch 父策略按固定算子拼成一条新 `ScreenQuery`；v1 只支持 `and`（合并筛选条件，排序继承一条）与 `select_sort`（选股来自一条、排序来自另一条）。父策略 1y/2y 日收益相关必须都 <0.8，父 query 在融合时快照写入 `provenance.origin=ai_fused`；不写库、不回测、不改状态。CLI：`python scripts/fuse_strategies.py --parents A,B --operator and --sort-from A --horizon mid --hypothesis ... --invalidation ...`。
+- **策略融合 B v1**（2026-12-05，只读构建 + 评估）：`strategy/fusion.py` 把两条 champion/watch 父策略按固定算子拼成一条新 `ScreenQuery`；v1 只支持 `and`（合并筛选条件，排序继承一条）与 `select_sort`（选股来自一条、排序来自另一条）。父策略 1y/2y 日收益相关必须都 <0.8，父 query 在融合时快照写入 `provenance.origin=ai_fused`。`strategy/fusion_eval.py` 提供 `--evaluate`：先跑 1y，空仓比例超过父策略较高者 +10pp 或交易数过少则拒绝；通过后跑 2y，要求超额领先较好父策略 ≥2pp、回撤不差于较差父策略 5pp、换手 ≤父策略较高者 1.5 倍，并与父策略相关 <0.95、与库内其他策略 1y/2y 都 <0.8。只输出报告，**不写库、不改状态**。CLI：`python scripts/fuse_strategies.py --parents A,B --operator and --sort-from A --horizon mid --hypothesis ... --invalidation ... [--evaluate]`。
 - **跨窗口重复审计**（2026-12-05，只读）：`strategy/correlation.compare()` / `cross_window()` 取 1y、2y 两个窗口都判 `duplicate` 的配对，按连通分量成族；族内按 champion > watch > candidate、1y 超额、id 决定保留者。成员分两类：与保留者两窗口都直接 ρ≥阈值的「建议暂停」，以及只通过族内其他成员相连的「间接同族」。CLI：`python scripts/dedupe_crosswindow.py [--threshold 0.8] [--all] [--markdown PATH] [--json]`；不写库、不改状态，单窗口重复只列出作对照。
 - 排名**分组进行**：先按 short → mid → long，再在组内按超额年化；`rank` 是组内名次，不跨组混排。
 - **推荐参数**（2026-12-01）：每条策略可带自己的回测参数。解析顺序 = 策略显式 `params_json` > 参数扫描的稳健区间 > 周期默认；`POST /api/strategies/{id}/scan` 跑 15 点网格（调仓 2/3/5/10/20 × 持仓 5/8/10），只认「连续 ≥2 个点通过门槛」的区间中点，落 `strategy_scans`；回测请求带 `strategy_id` 时服务端按上述顺序解析并回显 `spec.params_source`。
@@ -1055,6 +1073,8 @@ GET  /api/research/gate/history
 - `python scripts/correlation.py`：1y/2y 各输出 84 条策略 / 3486 对；`reports/portfolio-matrix-latest.md` 与 `reports/portfolio-matrix-2y.md` 可复现，2y 覆盖缺 0 条。
 - `pytest backend/tests/test_fusion.py -q`：AND 合并取更严边界、重复条件去重、相等值/区间冲突拒绝、universe 交集、超 12 条拒绝、select_sort 只取一侧选股与另一侧排序、父策略重复/状态不合格拒绝、失效条件必填、规则 id 可复现、validation 能识别重复规则。
 - `python scripts/fuse_strategies.py --parents A,B --operator and --sort-from A --horizon mid ...`：dry-run 打印 query 与 provenance；父策略 ρ≥0.8 或状态不是 champion/watch 时拒绝；不写库。
+- `pytest backend/tests/test_fusion_eval.py -q`：合成指标下跑赢两个父策略为 pass、2y 落后为 fail、与父策略相关 1.0 为 fail、缺 2y 为 insufficient、换手超限为 fail。
+- `python scripts/fuse_strategies.py ... --evaluate`：真实候选先过 1y 空仓/交易数，再跑 2y 与两个父策略对比；报告给出 pass/fail 与逐项检查，不写库。
 - `pytest backend/tests/test_strategy_correlation.py -q`（追加）：跨窗口只取两边都 duplicate 的配对；形成族后区分直接可暂停与间接同族；单边重复只进 `only_1y/only_2y`。
 - `python scripts/dedupe_crosswindow.py --markdown reports/duplicate-crosswindow-2026-12-05.md`：输出 25 对 / 4 族、直接可暂停 10 条、间接同族 3 条；命令不改任何策略状态。
 - 同一策略连跑三次，五个新指标完全一致（`symbol ASC` 兜底）。

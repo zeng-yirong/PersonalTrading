@@ -4,11 +4,43 @@
 
 ## 未发布（v0.10.1）
 
+- 回测提速（批量路径）：新增 `backtest.service.Batch`，把与策略无关的「特征物化 / 市场预算 / 基准行情」按 (窗口, 调仓周期, 预算模式) 各算一次，批量调用传 `with_comparisons=False` 跳过 13 次对照回放，读取改走只读连接；周度批次第 ① 步从 85 分钟没跑完降到 **6 分钟**，整轮 weekly_cycle 31 分钟。手动回测行为不变。
+
+- 批量成绩纳入周期退出规则（`exits.VERSION = exits-2026-12-05`）：全量回测、周度批次、稳定性相位批次、预设刷新、生成器回测、参数扫描统一按周期套用（短线不设、中线止损 10%、长线移动止损 15%），`strategy_runs.metrics_json` 与相位批次记录 `exits` + `exits_version`，与旧的无退出成绩可区分；策略库成绩已整批重算（批次 #9 / 相位批次 #5）。
+
+- 导航合并与占位清理：「大盘 / 自选 / 全市场」合并为「行情」一个模块三个页签（侧边栏 10 → 8 项，自选数量显示在页签上），全市场 A 股行内新增「＋ 自选」；删除策略研究里永远不会做的「组合（占位）」页签与 `PortfolioPanel.vue`。
+
+- 因子评估 P0（日频口径）：`execution=next_open` 成为默认（T 收盘信号 → T+1 开盘入 → T+1+h 开盘出，停牌/缺 bar 置空）；`HORIZONS` 增加 1/2 日；t 值改用 Newey-West（`lag=max(0,h-r)`）避免重叠前瞻放大显著性；新增 `namechange` 数据集并按其 `start_date/end_date` 做 as-of ST 过滤；结果显式标注 `survivorship_bias`（退市股未入库）。CLI/API 增加 `execution` 参数；全量测试 615 passed。详见 [DAILY_FACTOR_MINING_DESIGN.md](DAILY_FACTOR_MINING_DESIGN.md)
+
+- 因子参数推荐：`library.RECOMMENDED_BY_CATEGORY` / `RECOMMENDED_BY_NAME` 按因子类型给出默认截面间隔/前瞻期（估值/质量/成长/规模 60/60，短反转 5/5，GTJA 5/10，事件 20/60 等）；因子库详情显示推荐参数，因子评估页新增「按类型填参数并筛选」下拉：选中类型后同时填充推荐参数并把评估范围限制在该类型；「全部类型」保持全量评估。全量评估仍使用一组参数，避免把不同频率强行混在一起
+
+- 因子库详情与最新评估：表格支持点击行后**在当前行下方展开**详情；新增「最新IC / ICIR / t值 / 分层价差」列，数据来自新表 `factor_latest`（保存评估时同步写入，避免每次 meta 解析整包 IC 序列）；来源筛选/搜索保留；评估日期与推荐参数只放在详情里，不占表格列；表格改用固定布局与列宽，「说明」列可换行显示
+
+- 自动因子挖掘：新增 `factor_auto_mine.py` 独立调度器与 `auto_mine` 服务；交易日 18:30 模板 50 + AI 1，周六 09:00 模板 300 + GP 50 + AI 3 + review；`mining_jobs` 增加 `trigger/schedule_key` 幂等键，新增 worker 心跳表，worker 支持 `review` 任务；前端「自动挖掘」增加状态卡、暂停/启用、立即运行、AI tokens、失败告警；晋级增加跨任务每周 ≤5、类别 ≤1、相关性 >0.9 去重；不做 Windows 登录自启（见 todo.md）
+
+- 因子评估历史瘦身：`factor_runs` 只保留最近 5 次，保存/读取时都会裁剪；前端历史列表和 API 默认/上限都按 5 条，旧记录已清理
+
+- 因子页合并与因子库：侧边栏「因子」合并为「因子库 / 单因子评估 / 自动挖掘 / 因子动物园 / 组合回测」五个同级子页；新增 `FactorLibraryPanel.vue` 展示全部因子（搜索、类别、来源），`FactorMinePanel/FactorZooPanel/FactorPortfolioPanel` 拆分原实验室；`library.panel_factors()` 自动纳入 zoo 的 `validated/watch/champion` 因子，单因子评估无需手动注册；zoo 因子按存储的 DSL 公式直接求值；新增 `MetricHelp.vue`，用非金融语言解释 IC/ICIR/t/分层价差/组合指标，默认收起
+
+- 日频因子挖掘 P1–P4：新增 `factor/dsl.py`（受约束 AST/NumPy 求值）、`panel.py`、`production.py`（20 个生产因子）、`daily.py`（`factor_daily`/`screen_full`）、`metrics.py`、`mining.py`（模板 + GP + FDR）、`zoo.py`、`portfolio.py`（直接走 `backtest.engine`）、`lifecycle.py`（自动 validated→watch→champion→retired）；新增 `factor_daily/factor_mine/factor_zoo/factor_backtest/factor_weekly` CLI 与 `/api/factors/zoo|mine|portfolio|monitor|watch|review` 接口；`/mine` 改为 SQLite 持久队列 + `scripts/factor_worker.py`（claim/心跳/超时 requeue）；`daily_chain.py` 收盘后自动刷新因子面板。全量测试 631 passed。方案见 [DAILY_FACTOR_MINING_DESIGN.md](DAILY_FACTOR_MINING_DESIGN.md)
+
+- 每日样本采集（只读计划 / 显式 `--run`）：新增 `scripts/collect_evolution_samples.py` 与 `agents/collection.py`；默认只打印 `equity-desk` 上下文/T+20 与 `manual-advisor` 建议日/已判定进度，`--run` 才每天选 3 个不同 symbol 跑 2 轮深度模式、生成一次手动建议，并刷新 T+5/T+20；同一天已跑的 symbol/建议会跳过。默认不调用模型、不写库
+
+- 深度模式判断诊断（只读）：新增 `agents/diagnose.py` 与 `scripts/agent_diagnose.py`，按 `symbol + as_of` 去重，分开统计研究主管方向、最终动作、最终仓位、T+5/T+20，并标出「批准但代表仓 0」「同一上下文仓位不一致」「方向/执行冲突」。2026-12-05 首次运行：26 run → 15 上下文、11 个有评审、8 个 T+5、0 个 T+20；代表仓位正仓 0、全部 run 正仓 5，`600519 / 2026-11-20` 七次运行给出 0–35% 不同仓位。结论：样本不足以判断 `equity-desk` 是否该进化，不写 skill、不调用模型
+
+- 技能留出评估审计与晋级留档（P4-2，只读）：新增 `skills/holdout.py` 与 `scripts/skills.py`，对已完成 `skill_runs` 校验开发/留出/复核分区与 block 互斥、报告配对与冻结协议逐条一致、`skill_eval_windows` 未复用、报告/协议摘要与发布记录自洽；`archive --run` 把审计、Δ/95% CI、护栏与发布记录写到 `reports/skill-releases/*.json|md`。不调用模型、不写数据库、不改正式指针；具体评估仍由模块（首个 `strategy-compose`）执行
+- 晋级技能接入模拟盘（P4-3）：`skills._runtime` 对 portfolio / strategy-compose 走 registry 指针，`paper.skill_evolution.baseline()` 改用 `skills.for_role("portfolio")`；模拟盘前瞻门槛通过时 `registry.publish_manual()` 原子写发布记录并切指针，回滚同步 `registry.rollback_skill()`；`status()` 增加 `registry` 版本。桥接失败只记日志，不阻断结算
+- 技能锦标赛视图（P4-4）：`registry.reserve()` 允许同一 Skill 最多 2 个 running 挑战者；新增 `skills/tournament.py` 与 `scripts/skills.py tournament`，展示 1 champion + 最近 2 个挑战者及其最近裁决、Δ/95% CI，第三个起进 `overflow` 审计；晋级/回滚仍只走 registry
+
 - 策略相关性审计（原 P9-0，只读）：新增 `strategy/correlation.py` 与 `scripts/correlation.py`，按 `start/end/budget_mode` 对齐每个策略最新一条已落 `nav_json` 的 run，算两两日收益相关（≥60 个共同交易日）与调仓期持仓重叠；输出 `duplicates/summary/coverage/excluded`。2y nav 回填后，1y/2y 各有 84 条 active、3486 对；相关 ≥0.8 的重复对 1y 36 对、2y 32 对，配对并不完全重合。报告 [1y](reports/portfolio-matrix-latest.md) / [2y](reports/portfolio-matrix-2y.md)。只做父策略筛选与去重，不做权重
 - 组合加权（P9-1/2/3）放弃并删除：1y 全样本 Sharpe 2.59/2.60 看似过线，但留出段组合与基准均为负；2y 组合 Sharpe 只有最好单策略的 0.97/0.96，留出段 −0.92%/−0.86% 而最好单策略 +11.66%。删除 `strategy/combine.py`、`scripts/portfolio_combine.py`、测试与 `reports/portfolio-combine-*`，P9-2 引擎、P9-3 UI 不再排期
 - 策略融合 B v1（只读构建）：新增 `strategy/fusion.py` 与 `scripts/fuse_strategies.py`，把两条 champion/watch 父策略按 `and`（合并条件、排序继承一条）或 `select_sort`（选股来自一条、排序来自另一条）拼成新 `ScreenQuery`；父策略 1y/2y 相关必须都 <0.8，query 快照写入 `provenance.origin=ai_fused`。v1 只 dry-run：不写库、不回测、不改状态
+- 策略融合评估 Step 2（只读）：新增 `strategy/fusion_eval.py` 与 CLI `--evaluate`，先 1y（空仓比例相对父策略 +10pp、交易数 <10 拒绝），再 2y；要求 2y 超额领先较好父策略 ≥2pp、回撤不差于较差父策略 5pp、换手 ≤父策略较高者 1.5 倍、与父策略相关 <0.95、与库内其他策略 1y/2y 都 <0.8。首轮手动 13 组父策略对（10 组 select_sort + 3 组 and）**0 条通过**（[报告](reports/fusion-eval-2026-12-05.md)）：最接近的 `a25-north-flow × f-fb7a94229c` 2y 超额 35.78% vs 父策略 33.92%（+1.87pp，未到 2pp），`a23 × c-ff` 次之（+1.57pp）；`a25 AND f-fb` 的 2y 112% 但 1y 仅 42 笔交易、未过中线门槛。B-3/B-4 暂停，不写库
 - 2y 回测净值和持仓落库（P9 前置）：`ranking._persist_runs()` 现在给 2y run 也传 `periods/nav`，`run_all()` 保留 2y 结果序列；`refresh_strategy_library.py` 通过 `run_window(series_keys=...)` 一次回填全库 1y/2y 净值，`preset_batches.rows_json` 不再写入 `_nav/_periods` 私有字段（避免批次 JSON 重复存净值；当前库 33 MB）。回填批次 batch 10：95 条策略 × 2 窗口，2y 净值覆盖 95 条；相关性审计与融合父策略筛选的 2y 数据因此可用
 - 跨窗口重复审计（只读）：新增 `correlation.compare()/cross_window()` 与 `scripts/dedupe_crosswindow.py`，只取 1y、2y 都 ρ≥0.8 的配对，按连通分量成族，族内按状态 → 1y 超额保留；区分「与保留者两窗口都直接重复」的建议暂停与「只通过链相连」的间接同族。首份清单 25 对 / 4 族、直接可暂停 10 条、间接同族 3 条（低波红利 8 条、量价相关 4 条、破净 3 条、小盘价值 1 对）。报告 [reports/duplicate-crosswindow-2026-12-05.md](reports/duplicate-crosswindow-2026-12-05.md)；不写库、不改状态
+- 经验记忆 P8-5（早筛与来源）：`extract(horizon=5)` 先出 T+5 候选（置信度封顶 55、不能晋级），T+20 原地升级且不重复计数；`extract_strategy()` / `extract_factors()` 把 2 年验证失败策略、样本外 IC 翻转因子写成 candidate 归档卡，触发条件刻意不匹配决策特征、不自动注入；`extract_all()` 串联四条写路径
+- 经验记忆 P8-6（闭环加固）：策略/因子卡用稳定 fingerprint key，指标滚动只合并证据；T+20 判对时清理 T+5 证据；`evaluation()` 分开 shadow / injected；`memory.index_run/index_topic` 写完即索引，策略 `refresh` / 因子 `run` 各自触发归档抽取
+- 记忆模块接入：主题研究增加 1 条同行业经验与 `topic_reviews`（沪深300 T+5/T+20，`for_topic` 带事后判定，`ops.review` 自动刷新）；策略生成读取失败归档；模块预算/窗口落到 settings，`recall` 按 role→decision→industry→market 排序，`memory_ids/experience_ids` 去重，组合账本默认只看 90 天
 - 经验记忆 P8-4（反馈回写）：`experience.feedback()` 把影子召回与复盘结果 join，写 `hits/misses`、重算置信度；active 卡 ≥2 次误报且误报 ≥ 命中时自动退役并写理由；`judged` 标记保证重复调用不重复计数；复盘刷新自动执行，API/CLI 可手动重跑
 - 闸门接入个股执行：今日推荐在 `closed` 时直接返回空清单+原因（不调用模型）、`open/selective` 按行业白名单过滤；模拟盘手动买入 `closed` 或行业不在白名单返回 409，自动组合仍禁加仓；选股器每行带 `executable/gate_reason` 并提示“只研究，不可执行”；新增 `GET /api/research/gate/history` 与整体研究「闸门复盘」折叠表（T+5/T+20、误开/误关）。闸门不再输出仓位，总仓位只由市场预算决定
 - 置信度收缩为基础版：报告「结论」显示最终置信度与来源（风控负责人 → 交易员 → 未给出），决策体检新增「信心 <50 却 >20% 仓位」；移除 `/api/agents/calibration`、角色分档/Brier 与前端分档表，**校准统计不做**（T+20 样本 0/30，口径也不成立）
