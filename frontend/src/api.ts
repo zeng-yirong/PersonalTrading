@@ -1,6 +1,7 @@
 import type { EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperOverview, PaperReport } from './paper'
 import type {
   AgentRunSummary,
+  AutoMineStatus,
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
@@ -11,7 +12,12 @@ import type {
   ExperienceItem,
   ExperienceStats,
   FactorMeta,
+  FactorPortfolioRequest,
+  FactorPortfolioResult,
   FactorRequest,
+  FactorZooItem,
+  MiningJob,
+  MiningJobDetail,
   FactorRunDetail,
   FactorRunResult,
   FactorRunSummary,
@@ -259,9 +265,47 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  factorRuns: (limit = 20) =>
+  factorRuns: (limit = 5) =>
     request<{ count: number; runs: FactorRunSummary[] }>(`/factors/runs?limit=${limit}`),
   factorRunDetail: (id: number) => request<FactorRunDetail>(`/factors/runs/${id}`),
+
+  factorZoo: (status = '') =>
+    request<{ count: number; factors: FactorZooItem[]; summary: Record<string, number> }>(
+      `/factors/zoo${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  factorZooDetail: (name: string) => request<FactorZooItem & Record<string, unknown>>(
+    `/factors/zoo/${encodeURIComponent(name)}`,
+  ),
+  factorPromote: (name: string, status: string) =>
+    request<{ name: string; status: string }>(`/factors/zoo/${encodeURIComponent(name)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({ status, reason: 'frontend promote' }),
+    }),
+  factorWatch: (name: string, rebalance = 20, topN = 30) =>
+    request<Record<string, unknown>>(`/factors/zoo/${encodeURIComponent(name)}/watch`, {
+      method: 'POST',
+      body: JSON.stringify({ rebalance, top_n: topN }),
+    }),
+  factorMine: (payload: Record<string, unknown>) =>
+    request<{ job_id: number; status: string; batch: string }>('/factors/mine', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  factorMineJobs: (limit = 20) =>
+    request<{ count: number; jobs: MiningJob[] }>(`/factors/mine?limit=${limit}`),
+  factorMineJob: (id: number) => request<MiningJobDetail>(`/factors/mine/${id}`),
+  factorAutoMineStatus: () => request<AutoMineStatus>('/factors/auto-mine/status'),
+  factorAutoMineRun: (mode: 'daily' | 'weekly') =>
+    request<Record<string, unknown>>(`/factors/auto-mine/run?mode=${mode}`, { method: 'POST' }),
+  factorAutoMineConfig: (enabled: boolean) =>
+    request<AutoMineStatus>(`/factors/auto-mine/config?enabled=${enabled}`, { method: 'POST' }),
+  factorReview: () => request<Record<string, unknown>>('/factors/review', { method: 'POST' }),
+  factorManageAll: () => request<Record<string, unknown>>('/factors/manage-all', { method: 'POST' }),
+  factorPortfolio: (payload: FactorPortfolioRequest) =>
+    request<FactorPortfolioResult>('/factors/portfolio/backtest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   topicMeta: () => request<TopicMeta>('/topics/meta'),
   topicToday: () => request<TopicToday>('/topics/today'),

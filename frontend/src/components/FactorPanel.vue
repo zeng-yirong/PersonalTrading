@@ -2,6 +2,7 @@
 import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
+import MetricHelp from './MetricHelp.vue'
 import type {
   FactorIcPoint,
   FactorMeta,
@@ -34,8 +35,21 @@ const quantEl = ref<HTMLDivElement | null>(null)
 const meta = ref<FactorMeta | null>(null)
 const startDate = ref('')
 const endDate = ref('')
+const source = ref('all')
+const preset = ref('')
+const selectedFactors = ref<string[]>([])
+const autoParams = ref(true)
 const rebalance = ref(20)
 const horizon = ref(20)
+
+const sourceChoices = [
+  { value: 'all', label: '全部因子（含导入，较慢）' },
+  { value: 'panel', label: '面板 + 自动挖掘' },
+  { value: 'alpha158', label: 'Alpha158' },
+  { value: 'academic', label: '学术因子' },
+  { value: 'gtja', label: 'GTJA191' },
+  { value: 'fundamental', label: '基本面 / 事件' },
+]
 
 const loading = ref(false)
 const loadingText = ref('')
@@ -54,8 +68,31 @@ const rebalanceChoices = computed<number[]>(
   () => meta.value?.limits.rebalance ?? [5, 10, 20, 60],
 )
 const horizons = computed<number[]>(() => meta.value?.limits.horizons ?? [5, 10, 20, 60])
-const metrics = computed(() => meta.value?.metrics ?? null)
-const factorTotal = computed(() => meta.value?.factors.length ?? 37)
+const sourceFactors = computed(() => {
+  const items = meta.value?.factors ?? []
+  if (source.value === 'panel') {
+    return items.filter(
+      (item) => (item.source ?? 'panel') === 'panel' || item.source === 'zoo',
+    )
+  }
+  if (source.value === 'all') return items
+  return items.filter((item) => item.source === source.value)
+})
+const presetChoices = computed(() => {
+  const categories = new Set(sourceFactors.value.map((item) => item.category))
+  return Object.entries(meta.value?.defaults_by_category ?? {})
+    .filter(([category]) => categories.has(category))
+    .map(([category, value]) => ({ category, ...value }))
+})
+const availableFactors = computed(() => {
+  let items = sourceFactors.value
+  if (preset.value) items = items.filter((item) => item.category === preset.value)
+  return items
+})
+const factorTotal = computed(() => {
+  if (selectedFactors.value.length) return selectedFactors.value.length
+  return availableFactors.value.length || 37
+})
 
 const factorNotes = computed<Record<string, string>>(() => {
   const notes: Record<string, string> = {}
@@ -174,14 +211,52 @@ function alignTone(item: FactorResultItem): string {
   return item.aligned ? 'align-ok' : 'align-bad'
 }
 
+function applyPreset() {
+  const found = presetChoices.value.find((item) => item.category === preset.value)
+  if (!found) return
+  selectedFactors.value = []
+  rebalance.value = found.rebalance
+  horizon.value = found.horizon
+  clearResult()
+}
+
+function clearSelectedFactors() {
+  selectedFactors.value = []
+  onFactorsChange()
+}
+
+function onFactorsChange() {
+  if (selectedFactors.value.length === 1) {
+    const item = meta.value?.factors.find((factor) => factor.name === selectedFactors.value[0])
+    if (item?.recommended) {
+      rebalance.value = item.recommended.rebalance
+      horizon.value = item.recommended.horizon
+    }
+  }
+  clearResult()
+}
+
 function buildRequest(): FactorRequest {
   const payload: FactorRequest = {
+    source: source.value,
     rebalance: rebalance.value,
     horizon: horizon.value,
+    auto_params: autoParams.value,
+  }
+  if (selectedFactors.value.length) {
+    payload.factors = [...selectedFactors.value]
+  } else if (preset.value) {
+    payload.category = preset.value
   }
   if (startDate.value) payload.start = startDate.value
   if (endDate.value) payload.end = endDate.value
   return payload
+}
+
+function onSourceChange() {
+  preset.value = ''
+  selectedFactors.value = []
+  clearResult()
 }
 
 function disposeCharts() {
@@ -381,7 +456,7 @@ async function loadMeta() {
 
 async function loadRuns() {
   try {
-    const data = await api.factorRuns(20)
+    const data = await api.factorRuns(5)
     runs.value = data.runs
   } catch {
     /* history is optional: the form still works without it */
@@ -391,8 +466,11 @@ async function loadRuns() {
 function syncControls(config: FactorSpec) {
   startDate.value = config.start
   endDate.value = config.end
-  rebalance.value = config.rebalance
-  horizon.value = config.horizon
+  autoParams.value = Boolean(config.auto_params)
+  if (!config.auto_params) {
+    rebalance.value = config.rebalance
+    horizon.value = config.horizon
+  }
 }
 
 function clearResult() {
@@ -479,7 +557,7 @@ onActivated(() => {
   <section ref="root" class="panel card factor-panel">
     <div class="research-head">
       <div>
-        <h3 style="margin: 0">因子挖掘</h3>
+        <h3 style="margin: 0">因子评估</h3>
         <div class="sub-meta" style="margin-top: 4px">
           在真实面板上算 IC/ICIR 与分层收益，看哪个信号真的能区分未来涨跌
           <span v-if="meta?.panel.end">
@@ -497,6 +575,30 @@ onActivated(() => {
 
     <div class="factor-controls">
       <div class="factor-field">
+        <label for="factor-source">来源</label>
+        <select id="factor-source" v-model="source" @change="onSourceChange">
+          <option v-for="item in sourceChoices" :key="item.value" :value="item.value">
+            {{ item.label }}
+          </option>
+        </select>
+      </div>
+      <div class="factor-field">
+        <label for="factor-preset">按类型填参数并筛选</label>
+        <select id="factor-preset" v-model="preset" @change="applyPreset">
+          <option value="">全部类型</option>
+          <option v-for="item in presetChoices" :key="item.category" :value="item.category">
+            {{ item.category }} · {{ item.rebalance }}/{{ item.horizon }}
+          </option>
+        </select>
+      </div>
+      <div class="factor-field factor-auto-param">
+        <label>参数模式</label>
+        <label class="factor-check">
+          <input v-model="autoParams" type="checkbox" />
+          每个因子用推荐参数
+        </label>
+      </div>
+      <div class="factor-field">
         <label for="factor-start">开始日期</label>
         <input id="factor-start" v-model="startDate" type="date" />
       </div>
@@ -506,7 +608,7 @@ onActivated(() => {
       </div>
       <div class="factor-field">
         <label for="factor-rebalance">截面间隔</label>
-        <select id="factor-rebalance" v-model.number="rebalance">
+        <select id="factor-rebalance" v-model.number="rebalance" :disabled="autoParams">
           <option v-for="choice in rebalanceChoices" :key="choice" :value="choice">
             {{ choice }}日
           </option>
@@ -514,7 +616,7 @@ onActivated(() => {
       </div>
       <div class="factor-field">
         <label for="factor-horizon">前瞻期</label>
-        <select id="factor-horizon" v-model.number="horizon">
+        <select id="factor-horizon" v-model.number="horizon" :disabled="autoParams">
           <option v-for="choice in horizons" :key="choice" :value="choice">
             {{ choice }}日
           </option>
@@ -522,32 +624,49 @@ onActivated(() => {
       </div>
     </div>
 
+    <div class="factor-picker">
+      <label for="factor-selected">指定因子（可选，多选）</label>
+      <select
+        id="factor-selected"
+        v-model="selectedFactors"
+        multiple
+        size="6"
+        @change="onFactorsChange"
+      >
+        <option v-for="item in availableFactors" :key="item.name" :value="item.name">
+          {{ item.name }} · {{ item.label }}
+          <template v-if="item.recommended">
+            · {{ item.recommended.rebalance }}/{{ item.recommended.horizon }}
+          </template>
+        </option>
+      </select>
+      <div class="sub-meta" style="margin: 4px 0 0">
+        不选 = 按来源/类别评估一批；选一个 = 只评估该因子并自动填推荐参数；多选 = 只评估选中的因子。
+        <button
+          v-if="selectedFactors.length"
+          class="btn ghost"
+          style="margin-left: 8px"
+          @click="clearSelectedFactors"
+        >
+          清空选择
+        </button>
+      </div>
+    </div>
+
     <div class="sub-meta" style="margin-top: 8px">
-      一次评估全部 {{ factorTotal }} 个因子，约需 10-20 秒
+      一次评估 {{ factorTotal }} 个因子
+      <span v-if="source === 'all'">（含导入因子，评估较慢）</span>
       <span v-if="meta">
         ｜单次最长 {{ meta.limits.max_years }} 年｜至少
         {{ meta.limits.min_sections }} 个有效截面
       </span>
     </div>
-
-    <div v-if="metrics" class="factor-footnote">
-      <div class="factor-footnote-row">
-        <span class="factor-footnote-label">IC</span>
-        <span>{{ metrics.ic }}</span>
-      </div>
-      <div class="factor-footnote-row">
-        <span class="factor-footnote-label">ICIR</span>
-        <span>{{ metrics.icir }}</span>
-      </div>
-      <div class="factor-footnote-row">
-        <span class="factor-footnote-label">t值</span>
-        <span>{{ metrics.t_stat }}</span>
-      </div>
-      <div class="factor-footnote-row">
-        <span class="factor-footnote-label">分层价差</span>
-        <span>{{ metrics.spread }}</span>
-      </div>
+    <div class="sub-meta" style="margin-top: 4px">
+      参数建议：价值/质量/成长/低波/规模用 20/20 或 60/60；短反转用 5/5；资金/事件用 20/60。
+      不要只挑“最高 IC”的那组参数，优先看邻近参数是否同号、是否稳定。
     </div>
+
+    <MetricHelp scope="factor" style="margin-top: 10px" />
 
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
 
@@ -568,7 +687,11 @@ onActivated(() => {
           </div>
         </div>
         <span class="sub-meta" style="margin: 0">
-          {{ result.config.rebalance }}日截面 · 前瞻 {{ result.config.horizon }}日
+          {{
+            result.config.auto_params
+              ? '每个因子按各自推荐参数'
+              : `${result.config.rebalance}日截面 · 前瞻 ${result.config.horizon}日`
+          }}
         </span>
       </div>
 
@@ -600,6 +723,7 @@ onActivated(() => {
               <th>#</th>
               <th>因子</th>
               <th>类别</th>
+              <th>参数</th>
               <th>覆盖</th>
               <th>IC均值</th>
               <th>ICIR</th>
@@ -626,6 +750,7 @@ onActivated(() => {
                 <span class="factor-code mono">{{ row.name }}</span>
               </td>
               <td>{{ row.category }}</td>
+              <td class="mono">{{ row.rebalance ?? '—' }}/{{ row.horizon }}</td>
               <td :title="`${row.distinct} 个不同取值`">{{ covPct(row.coverage) }}</td>
               <td :class="tone(row.ic_mean)">{{ signed(row.ic_mean, 4) }}</td>
               <td :class="tone(row.icir)">{{ signed(row.icir, 3) }}</td>
@@ -722,8 +847,12 @@ onActivated(() => {
           <span class="factor-run-title">
             <span>{{ run.spec.start ?? '—' }} → {{ run.spec.end ?? '—' }}</span>
             <span class="sub-meta" style="margin: 0">
-              {{ run.spec.rebalance ?? '—' }}日截面 · 前瞻
-              {{ run.spec.horizon ?? '—' }}日 · {{ run.spec.factors.length }} 个因子 ·
+              {{
+                run.spec.auto_params
+                  ? '按因子参数'
+                  : `${run.spec.rebalance ?? '—'}日截面 · 前瞻 ${run.spec.horizon ?? '—'}日`
+              }}
+              · {{ run.spec.factors.length }} 个因子 ·
               {{ fmtTime(run.created_at) }}
             </span>
           </span>
@@ -738,3 +867,33 @@ onActivated(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.factor-picker {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.factor-picker label {
+  font-size: 12px;
+  color: #8fa0b5;
+}
+.factor-auto-param .factor-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding-top: 6px;
+  color: #e8eef6;
+}
+.factor-picker select {
+  width: 100%;
+  min-height: 130px;
+  background: #0f151d;
+  border: 1px solid #223041;
+  color: #e8eef6;
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+</style>

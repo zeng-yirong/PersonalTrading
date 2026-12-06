@@ -4,7 +4,6 @@ import type { ScreenQueryPayload, StockContextPayload, StrategyRow } from '../ty
 import BacktestSection from './BacktestSection.vue'
 import ScreenPanel from './ScreenPanel.vue'
 import StrategyLibrary from './StrategyLibrary.vue'
-import PortfolioPanel from './PortfolioPanel.vue'
 
 /**
  * 「策略」模块 = 选股 + 回测，共用同一份条件。
@@ -15,7 +14,7 @@ import PortfolioPanel from './PortfolioPanel.vue'
  *
  * 两块都用 v-show 而不是 v-if：切回来时筛选结果和回测参数都还在。
  */
-const tab = ref<'screen' | 'backtest' | 'library' | 'portfolio'>('screen')
+const tab = ref<'screen' | 'backtest' | 'library'>('screen')
 const backtest = ref<InstanceType<typeof BacktestSection> | null>(null)
 const screener = ref<InstanceType<typeof ScreenPanel> | null>(null)
 const json = ref('')
@@ -61,7 +60,7 @@ async function runFromJson() {
   jsonNote.value = '已按粘贴的条件回测'
 }
 
-async function switchTab(next: 'screen' | 'backtest' | 'library' | 'portfolio') {
+async function switchTab(next: 'screen' | 'backtest' | 'library') {
   tab.value = next
   await nextTick()
 }
@@ -94,18 +93,6 @@ async function switchTab(next: 'screen' | 'backtest' | 'library' | 'portfolio') 
       >
         策略库
       </button>
-      <button
-        type="button"
-        class="strategy-tab"
-        :class="{ active: tab === 'portfolio' }"
-        @click="switchTab('portfolio')"
-      >
-        组合（占位）
-      </button>
-    </div>
-
-    <div v-show="tab === 'portfolio'">
-      <PortfolioPanel />
     </div>
 
     <div v-show="tab === 'library'">

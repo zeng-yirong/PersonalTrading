@@ -9,11 +9,10 @@ interface NavItem {
   badge?: number
 }
 
-const props = defineProps<{
+defineProps<{
   section: SectionKey
   theme: ThemeMode
   asOf: string
-  watchCount: number
 }>()
 
 const emit = defineEmits<{
@@ -24,19 +23,8 @@ const emit = defineEmits<{
 const items = computed<NavItem[]>(() => [
   {
     key: 'market',
-    label: '大盘',
+    label: '行情',
     icon: ['M4 19V5', 'M4 19h16', 'M7 15l4-5 3 3 5-7'],
-  },
-  {
-    key: 'watchlist',
-    label: '自选',
-    icon: ['M12 3.5l2.6 5.2 5.8.8-4.2 4.1 1 5.7-5.2-2.7-5.2 2.7 1-5.7-4.2-4.1 5.8-.8z'],
-    badge: props.watchCount,
-  },
-  {
-    key: 'universe',
-    label: '全市场',
-    icon: ['M4 6h16', 'M4 12h16', 'M4 18h16'],
   },
   {
     key: 'agent',

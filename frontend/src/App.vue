@@ -16,15 +16,13 @@ import AgentSection from './components/AgentSection.vue'
 import StrategyPanel from './components/StrategyPanel.vue'
 import PicksPanel from './components/PicksPanel.vue'
 import PaperPanel from './components/PaperPanel.vue'
-import FactorPanel from './components/FactorPanel.vue'
-import MarketOverviewPanel from './components/MarketOverview.vue'
+import FactorSection from './components/FactorSection.vue'
+import MarketsPanel from './components/MarketsPanel.vue'
 import OpsPanel from './components/OpsPanel.vue'
 import SectionBoundary from './components/SectionBoundary.vue'
 import StockContextMenu from './components/StockContextMenu.vue'
 import StockDetail from './components/StockDetail.vue'
 import TopicSection from './components/TopicSection.vue'
-import UniversePanel from './components/UniversePanel.vue'
-import WatchlistPanel from './components/WatchlistPanel.vue'
 
 const theme = ref<ThemeMode>(readTheme())
 const section = ref<SectionKey>('market')
@@ -332,7 +330,6 @@ onBeforeUnmount(() => {
       :section="section"
       :theme="theme"
       :as-of="overview?.as_of || ''"
-      :watch-count="watchlist.length"
       @navigate="navigate"
       @theme="setTheme"
     />
@@ -344,30 +341,22 @@ onBeforeUnmount(() => {
         <div v-show="!detailSymbol" class="section-host">
           <SectionBoundary :section-key="section">
             <KeepAlive :max="8">
-            <MarketOverviewPanel
+            <MarketsPanel
               v-if="section === 'market'"
-              :data="overview"
-              :loading="overviewLoading"
-              :error="overviewError"
-              @refresh="loadOverview"
-              @select="onSelectRef"
-              @context="openContext"
-              @open-daily="openDaily"
-            />
-            <WatchlistPanel
-              v-else-if="section === 'watchlist'"
+              :overview="overview"
+              :overview-loading="overviewLoading"
+              :overview-error="overviewError"
               :items="watchlist"
               :selected="currentSymbol"
               :busy="watchBusy"
+              @refresh="loadOverview"
+              @select-ref="onSelectRef"
               @select="onSelectSymbol"
               @add="addFromSearch"
               @remove="removeFromWatchlist"
+              @watch="addToWatchlist"
               @context="openContext"
-            />
-            <UniversePanel
-              v-else-if="section === 'universe'"
-              @select="onSelectRef"
-              @context="openContext"
+              @open-daily="openDaily"
             />
             <StrategyPanel
               v-else-if="section === 'strategy'"
@@ -385,7 +374,7 @@ onBeforeUnmount(() => {
               v-model:active-tab="topicTab"
               @context="openContext"
             />
-            <FactorPanel v-else-if="section === 'factor'" />
+            <FactorSection v-else-if="section === 'factor'" />
             <AgentSection
               v-else-if="section === 'agent'"
               :symbol="currentSymbol"

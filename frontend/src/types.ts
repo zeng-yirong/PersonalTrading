@@ -44,8 +44,6 @@ export interface QuestionGroup {
 /** 左侧导航分区。选股与回测合并为「策略研究」（原名「策略回测」，2026-12-03 更名），模拟持仓独立。 */
 export type SectionKey =
   | 'market'
-  | 'watchlist'
-  | 'universe'
   | 'strategy'
   | 'picks'
   | 'paper'
@@ -1658,6 +1656,24 @@ export interface FactorLibraryItem {
   direction: number
   expected: string
   note: string
+  source?: string
+  recommended?: {
+    rebalance: number
+    horizon: number
+  }
+  latest?: {
+    run_id: number
+    created_at: string
+    rebalance: number | null
+    horizon: number | null
+    ic_mean: number | null
+    icir: number | null
+    t_stat: number | null
+    spread_pct: number | null
+    coverage: number | null
+    positive_ratio: number | null
+    n_dates: number | null
+  } | null
 }
 
 /** ``GET /factors/library`` 的整包元数据。 */
@@ -1666,6 +1682,7 @@ export interface FactorMeta {
   defaults: FactorDefaults
   limits: FactorLimits
   factors: FactorLibraryItem[]
+  defaults_by_category?: Record<string, { rebalance: number; horizon: number }>
   metrics: FactorMetricNotes
 }
 
@@ -1675,6 +1692,8 @@ export interface FactorSpec {
   rebalance: number
   horizon: number
   factors: string[]
+  auto_params?: boolean
+  params_by_factor?: Record<string, { rebalance: number; horizon: number }>
 }
 
 export interface FactorRequest {
@@ -1683,6 +1702,9 @@ export interface FactorRequest {
   rebalance?: number
   horizon?: number
   factors?: string[]
+  source?: string
+  category?: string
+  auto_params?: boolean
 }
 
 export interface FactorQuantile {
@@ -1709,6 +1731,7 @@ export interface FactorResultItem {
   distinct: number
   /** false = 覆盖率过低，排名靠后。 */
   usable: boolean
+  rebalance?: number
   horizon: number
   n_dates: number
   ic_mean: number
@@ -1748,6 +1771,105 @@ export interface FactorRunSummary {
 
 /** ``GET /factors/runs/{id}`` 与 ``POST /factors/run`` 返回同一结构。 */
 export type FactorRunDetail = FactorRunResult
+
+export type FactorStatus =
+  | 'candidate'
+  | 'validated'
+  | 'watch'
+  | 'champion'
+  | 'retired'
+  | 'rejected'
+
+export interface FactorZooItem {
+  name: string
+  label: string
+  category: string
+  direction: number
+  formula_json: string
+  formula_text: string
+  complexity: number
+  source: string
+  status: FactorStatus
+  created_at: string
+  updated_at: string
+  promoted_at?: string | null
+  retired_at?: string | null
+}
+
+export interface MiningJob {
+  id: number
+  batch: string
+  source: string
+  budget: number
+  status: 'queued' | 'running' | 'ok' | 'error'
+  worker?: string | null
+  attempts: number
+  started_at: string
+  finished_at?: string | null
+  error?: string | null
+  stats?: Record<string, number>
+  trigger?: string | null
+  schedule_key?: string | null
+}
+
+export interface AutoMineStatus {
+  enabled: boolean
+  mode: string
+  schedule: Record<string, string | number>
+  next_run: { daily: string; weekly: string }
+  data: {
+    fresh: boolean
+    reason: string
+    daily: string | null
+    factor_daily: string | null
+  }
+  worker: {
+    alive: boolean
+    workers: Array<{ worker: string; last_seen: string; alive: boolean; note?: string | null }>
+  }
+  queue: { queued: number; running: number; pending: number }
+  last_jobs: MiningJob[]
+  alerts: string[]
+  weekly_promotions: {
+    count: number
+    by_category: Record<string, number>
+  }
+  ai_usage: {
+    today: { calls: number; prompt_tokens: number; completion_tokens: number; candidates: number }
+    week: { calls: number; prompt_tokens: number; completion_tokens: number; candidates: number }
+  }
+}
+
+export interface MiningCandidate {
+  id: number
+  formula_hash: string
+  formula_text: string
+  stage: string
+  status: string
+  metrics?: Record<string, unknown>
+}
+
+export interface MiningJobDetail {
+  job: MiningJob & { payload?: Record<string, unknown> }
+  candidates: MiningCandidate[]
+}
+
+export interface FactorPortfolioRequest {
+  factors: string[]
+  rebalance?: number
+  top_n?: number
+  start?: string
+  end?: string
+  cost_bps?: number
+  composite?: boolean
+}
+
+export interface FactorPortfolioResult {
+  metrics: Record<string, number | string | null | number[] | undefined>
+  equity: number[]
+  period_returns: number[]
+  dates: string[]
+}
 
 /* ---------- operations ---------- */
 

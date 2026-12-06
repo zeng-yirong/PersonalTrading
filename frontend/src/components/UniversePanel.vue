@@ -12,6 +12,7 @@ import type {
 const emit = defineEmits<{
   (e: 'select', payload: StockRef): void
   (e: 'context', payload: StockContextPayload): void
+  (e: 'watch', payload: StockRef): void
 }>()
 
 const TABS: Array<{ key: UniverseAsset; label: string }> = [
@@ -176,6 +177,12 @@ function openRow(row: UniverseRow) {
   emit('select', { symbol, name: row.name })
 }
 
+function addRowToWatchlist(row: UniverseRow) {
+  const symbol = row.symbol || row.code
+  if (!symbol) return
+  emit('watch', { symbol, name: row.name })
+}
+
 function openContext(row: UniverseRow, event: MouseEvent) {
   if (asset.value !== 'stock' && asset.value !== 'etf') return
   const symbol = row.symbol
@@ -252,6 +259,7 @@ watch(asset, () => {
       <table class="screen-table universe-table">
         <thead>
           <tr>
+            <th v-if="asset === 'stock'" class="op-col">自选</th>
             <th
               v-for="column in columns"
               :key="column.key"
@@ -271,6 +279,14 @@ watch(asset, () => {
             @click="openRow(row)"
             @contextmenu.prevent="openContext(row, $event)"
           >
+            <td v-if="asset === 'stock'" class="op-col">
+              <button
+                type="button"
+                class="btn ghost op-add"
+                :title="`加入自选：${row.name}`"
+                @click.stop="addRowToWatchlist(row)"
+              >＋ 自选</button>
+            </td>
             <td v-for="column in columns" :key="column.key" :class="column.key === 'pct_chg' || column.key === 'ret20' ? tone(row.pct_chg) : ''">
               <span v-if="column.key === 'pct_chg' || column.key === 'ret20'" :class="tone(column.key === 'pct_chg' ? row.pct_chg : row.ret20)">
                 {{ cell(row, column.key) }}
@@ -289,7 +305,12 @@ watch(asset, () => {
       </span>
       <button class="btn ghost" :disabled="loading || (data?.page ?? 1) <= 1" @click="goPage(-1)">上一页</button>
       <button class="btn ghost" :disabled="loading || (data?.page ?? 1) >= totalPages" @click="goPage(1)">下一页</button>
-      <span class="sub-meta" style="margin: 0">点击行看详情 · 右键加入自选</span>
+      <span class="sub-meta" style="margin: 0">点击行看详情 · 右键或「＋ 自选」加入自选</span>
     </div>
   </section>
 </template>
+
+<style scoped>
+.op-col { width: 78px; white-space: nowrap; }
+.op-add { padding: 2px 8px; font-size: 12px; }
+</style>
