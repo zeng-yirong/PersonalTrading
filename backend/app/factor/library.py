@@ -12,6 +12,44 @@ from dataclasses import dataclass
 
 CATEGORIES = ("动量", "技术", "估值", "质量", "成长", "资金", "情绪", "规模")
 
+# (rebalance days, forward horizon days). These are defaults, not "optimal
+# parameters": they follow the information half-life of each family and keep the
+# evaluation grid non-overlapping where practical.
+RECOMMENDED_BY_CATEGORY: dict[str, tuple[int, int]] = {
+    "动量": (20, 20),
+    "技术": (20, 20),
+    "估值": (60, 60),
+    "质量": (60, 60),
+    "成长": (60, 60),
+    "规模": (60, 60),
+    "资金": (20, 20),
+    "情绪": (20, 20),
+    "流动性": (20, 20),
+    "学术因子": (20, 20),
+    "GTJA191": (5, 10),
+    "外部因子": (20, 20),
+    "外部因子·已晋级": (20, 20),
+    "基本面/事件": (20, 60),
+    "自动挖掘": (20, 20),
+}
+
+# Short-lived signals need a different default than the rest of their family.
+RECOMMENDED_BY_NAME: dict[str, tuple[int, int]] = {
+    "ret5": (5, 5),
+    "m_rev5": (5, 5),
+    "pct_chg": (5, 5),
+    "limit_up_5d": (5, 5),
+    "mf_net_1d": (5, 20),
+    "fd_pead": (20, 60),
+    "ac_mom_12_1": (20, 60),
+}
+
+
+def recommended(factor: "Factor") -> tuple[int, int]:
+    if factor.name in RECOMMENDED_BY_NAME:
+        return RECOMMENDED_BY_NAME[factor.name]
+    return RECOMMENDED_BY_CATEGORY.get(factor.category, (20, 20))
+
 
 @dataclass(frozen=True)
 class Factor:
@@ -95,11 +133,50 @@ FUND_EXTRA: tuple[Factor, ...] = (
 )
 
 
+def zoo_factors() -> tuple[Factor, ...]:
+    """Validated/watch/champion factors from the zoo, evaluated by their DSL.
+
+    The single-factor page intentionally shows everything that is already good
+    enough to review, without a separate "register" step. Candidate/rejected/
+    retired rows are not included.
+    """
+    try:
+        from app.factor import zoo
+
+        zoo.init_schema()
+        rows = zoo.list_factors()
+    except Exception:  # noqa: BLE001 - library must work before the DB exists
+        return ()
+    output: list[Factor] = []
+    for row in rows:
+        if row.get("status") not in {"validated", "watch", "champion"}:
+            continue
+        name = str(row.get("name") or "")
+        if not name or name in BY_NAME:
+            continue
+        output.append(
+            Factor(
+                name=name,
+                label=str(row.get("label") or name),
+                category=str(row.get("category") or "自动挖掘"),
+                direction=int(row.get("direction") or 0),
+                note=str(row.get("formula_text") or "zoo 因子"),
+                source="zoo",
+            )
+        )
+    return tuple(output)
+
+
 def panel_factors() -> tuple[Factor, ...]:
-    """Everything evaluable directly from ``bt_feat`` (base + promoted + tech)."""
+    """Everything evaluable directly from ``bt_feat`` (base + promoted + tech).
+
+    Zoo factors are appended here so the default single-factor run includes the
+    factors that already passed the automated gates. They carry ``source="zoo"``
+    and are evaluated from their stored DSL formula, not from a panel column.
+    """
     from app.factor import promoted
 
-    return FACTORS + TECH_EXTRA + FUND_EXTRA + tuple(promoted.factors())
+    return FACTORS + TECH_EXTRA + FUND_EXTRA + tuple(promoted.factors()) + zoo_factors()
 
 
 def registry() -> dict[str, Factor]:
@@ -158,8 +235,10 @@ def fundamental_factors() -> list[Factor]:
 
 def catalogue(include_imported: bool = False) -> list[dict[str, object]]:
     factors = list(panel_factors()) + (imported() if include_imported else [])
-    return [
-        {
+    output = []
+    for factor in factors:
+        rebalance, horizon = recommended(factor)
+        output.append({
             "name": factor.name,
             "label": factor.label,
             "category": factor.category,
@@ -167,6 +246,6 @@ def catalogue(include_imported: bool = False) -> list[dict[str, object]]:
             "expected": {1: "越大越好", -1: "越小越好", 0: "无先验"}[factor.direction],
             "note": factor.note,
             "source": factor.source,
-        }
-        for factor in factors
-    ]
+            "recommended": {"rebalance": rebalance, "horizon": horizon},
+        })
+    return output

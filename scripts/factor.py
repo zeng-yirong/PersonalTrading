@@ -126,7 +126,13 @@ def main() -> int:
     parser.add_argument("--start", help="开始日期 YYYY-MM-DD（默认：结束日前三年）")
     parser.add_argument("--end", help="结束日期 YYYY-MM-DD（默认：面板最新）")
     parser.add_argument("--rebalance", type=int, default=20, help="截面间隔（交易日，默认 20）")
-    parser.add_argument("--horizon", type=int, default=20, help="前瞻期（5/10/20/60）")
+    parser.add_argument("--horizon", type=int, default=20, help="前瞻期（1/2/5/10/20/60）")
+    parser.add_argument("--auto-params", dest="auto_params", action="store_true", default=True,
+                        help="每个因子使用推荐参数（默认开启）")
+    parser.add_argument("--uniform-params", dest="auto_params", action="store_false",
+                        help="所有因子使用同一组 --rebalance/--horizon")
+    parser.add_argument("--execution", default="next_open", choices=["next_open", "close"],
+                        help="成交口径：next_open=次日开盘（默认，可执行）；close=收盘（仅对照）")
     parser.add_argument("--oos-months", type=int, default=0,
                         help="样本外区间（月，0=关闭；如 12 表示最后 12 个月只做验证）")
     parser.add_argument("--factor", help="只评估指定因子，逗号分隔")
@@ -140,7 +146,7 @@ def main() -> int:
     parser.add_argument("--detail-factor", help="只打印这些因子的明细（逗号分隔）")
     parser.add_argument("--json-out", help="把完整结果写到文件")
     parser.add_argument("--list", action="store_true", help="列出历史评估")
-    parser.add_argument("--limit-history", type=int, default=20)
+    parser.add_argument("--limit-history", type=int, default=5)
     args = parser.parse_args()
 
     init_db()
@@ -148,7 +154,12 @@ def main() -> int:
         print_history(args.limit_history)
         return 0
 
-    payload: dict = {"rebalance": args.rebalance, "horizon": args.horizon}
+    payload: dict = {
+        "rebalance": args.rebalance,
+        "horizon": args.horizon,
+        "execution": args.execution,
+        "auto_params": args.auto_params,
+    }
     if args.oos_months:
         payload["oos_months"] = args.oos_months
     if args.source != "panel":
@@ -171,9 +182,14 @@ def main() -> int:
     config = result["config"]
     print(
         f"\n区间 {config['start']} → {config['end']}｜{result['sections']} 个截面｜"
-        f"{config['rebalance']} 日间隔｜{config['horizon']} 日前瞻｜"
+        + ("按因子推荐参数｜" if config.get("auto_params") else
+           f"{config['rebalance']} 日间隔｜{config['horizon']} 日前瞻｜")
+        + f"{config.get('execution', 'next_open')}｜"
         f"{result['evaluated_dates']} 期有效"
     )
+    universe = result.get("universe") or {}
+    if universe.get("survivorship_bias"):
+        print(f"[警告] {universe.get('note')}")
     if result.get("out_of_sample_period"):
         lookback = result["lookback"]
         period = result["out_of_sample_period"]

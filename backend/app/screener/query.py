@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from app.screener.fields import BY_NAME, NUMERIC_KINDS, OPERATORS, validate_field
+from app.factor.production import columns as factor_columns
 from app.screener.snapshot import COLUMNS
 
 MAX_LIMIT = 200
@@ -204,14 +205,23 @@ def run(query: ScreenQuery) -> dict[str, Any]:
 
     meta = ensure_built()
     where, params = query.where()
-    columns = ", ".join(f'"{name}"' for name in COLUMNS if name in _SELECTABLE)
-    sql = (
-        f"SELECT {columns} FROM screen_snapshot WHERE {where} "
-        f"{query.order_by()} LIMIT ?"
-    )
-    count_sql = f"SELECT COUNT(*) FROM screen_snapshot WHERE {where}"
 
     with store.session(read_only=True) as conn:
+        # Prefer the joined view so production factors are filterable. It is
+        # created by the daily factor pipeline; fall back to the base snapshot
+        # when the factor panel has never run.
+        table = "screen_full" if store.table_exists(conn, "screen_full") else "screen_snapshot"
+        available = set(store.table_columns(conn, table))
+        columns = ", ".join(
+            f'"{name}"'
+            for name in (*COLUMNS, *factor_columns())
+            if name in _SELECTABLE and name in available
+        )
+        sql = (
+            f"SELECT {columns} FROM {table} WHERE {where} "
+            f"{query.order_by()} LIMIT ?"
+        )
+        count_sql = f"SELECT COUNT(*) FROM {table} WHERE {where}"
         total = conn.execute(count_sql, params).fetchone()[0]
         rows = conn.execute(sql, params + [query.limit]).fetchall()
         names = [item[0] for item in conn.description]
@@ -240,6 +250,7 @@ _SELECTABLE = {
     "a_mingap_60", "a_kbar_kup", "fd_pead",
     "limit_up_90d", "lhb_90d", "hot_rank",
 }
+_SELECTABLE |= set(factor_columns())
 
 
 def field_catalog() -> list[dict[str, Any]]:

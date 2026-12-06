@@ -88,6 +88,21 @@ FIELDS: tuple[Field, ...] = (
     Field("board", "板块", "text", "", "沪市主板/创业板/科创板/北交所/ETF"),
 )
 
+# Production factors are also valid screen fields: the daily panel writes them
+# into ``factor_daily`` and ``screen_full`` exposes them next to the base fields.
+from app.factor.production import DEFINITIONS as _PRODUCTION  # noqa: E402
+
+FIELDS = FIELDS + tuple(
+    Field(
+        name=factor.name,
+        label=factor.label,
+        kind="ratio",
+        unit="",
+        description=factor.note,
+    )
+    for factor in _PRODUCTION
+)
+
 BY_NAME: dict[str, Field] = {field.name: field for field in FIELDS}
 
 NUMERIC_KINDS = {"money", "ratio", "count", "rank"}

@@ -8,6 +8,7 @@ deterministic avalanche hash, i.e. pure noise, and must stay near zero.
 
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 
 import numpy as np
@@ -17,7 +18,7 @@ import pytest
 from app.config import settings
 from app.data import store
 from app.db import init_db
-from app.factor import evaluate, library, service
+from app.factor import dsl, evaluate, library, service
 from app.factor.evaluate import FactorError, Spec
 
 
@@ -322,6 +323,165 @@ def test_gtja_factor_is_computed(panel):
     assert result["ic_mean"] > 0.5
 
 
+def test_horizon_one_and_two_are_allowed(panel):
+    for horizon in (1, 2):
+        spec = Spec(
+            start=panel[0], end=panel[-1], rebalance=20, horizon=horizon,
+            factors=[library.BY_NAME["pe_ttm"]],
+        )
+        factor = evaluate.run(spec)["factors"][0]
+        assert factor["horizon"] == horizon
+        assert factor["n_dates"] >= 8
+
+
+def _forward_for(panel, execution: str, horizon: int = 1, symbol: str = "600000"):
+    with store.session() as conn:
+        conn.execute("CREATE OR REPLACE TEMP TABLE bt_dates (d DATE)")
+        conn.execute("INSERT INTO bt_dates VALUES (?)", [panel[10]])
+        evaluate._build_forward(
+            conn, horizon, panel[0], panel[-1], execution=execution
+        )
+        return conn.execute(
+            "SELECT fwd FROM bt_fwd WHERE symbol = ? AND trade_date = ?",
+            [symbol, panel[10]],
+        ).fetchone()
+
+
+def test_next_open_uses_entry_and_exit_opens(panel):
+    """T close signal -> T+1 open entry -> T+2 open exit (h=1)."""
+    days = panel
+    with store.session() as conn:
+        for offset, price in ((10, 10.0), (11, 11.0), (12, 12.0)):
+            conn.execute(
+                "UPDATE daily SET open = ? WHERE symbol = '600000' AND trade_date = ?",
+                [price, days[offset]],
+            )
+    row = _forward_for(days, "next_open", horizon=1)
+    assert row is not None
+    assert row[0] == pytest.approx(12.0 / 11.0 - 1.0, abs=1e-9)
+
+    # The legacy close-to-close number is different; that is exactly why the
+    # executable convention is the default.
+    close_row = _forward_for(days, "close", horizon=1)
+    assert close_row is not None
+    assert close_row[0] != pytest.approx(row[0], abs=1e-6)
+
+
+def test_next_open_null_when_entry_bar_is_missing(panel):
+    """A suspended stock cannot be entered on the next market day."""
+    days = panel
+    with store.session() as conn:
+        conn.execute(
+            "DELETE FROM daily WHERE symbol = '600000' AND trade_date = ?", [days[11]]
+        )
+    assert _forward_for(days, "next_open", horizon=1) is None
+
+
+def test_newey_west_t_lag_zero_is_the_plain_t():
+    values = np.array([0.010, 0.020, 0.015, 0.012, 0.018] * 10)
+    expected = values.mean() / values.std(ddof=0) * np.sqrt(len(values))
+    assert evaluate._newey_west_t(values, lag=0) == pytest.approx(expected)
+
+
+def test_validated_zoo_factor_is_evaluable(panel):
+    from app.factor import zoo
+
+    zoo.init_schema()
+    ast = dsl.validate(dsl.parse("neg(ret_5)"))
+    zoo.upsert(
+        name="m_zoo_test", label="zoo test", category="自动挖掘", direction=1,
+        formula_json=json.dumps(dsl.canonical(ast), ensure_ascii=False),
+        formula_text=dsl.to_text(ast), complexity=dsl.complexity(ast),
+        source="templates", status="validated",
+    )
+    factor = library.registry()["m_zoo_test"]
+    assert factor.source == "zoo"
+    result = evaluate.run(
+        Spec(start=panel[0], end=panel[-1], rebalance=20, horizon=20, factors=[factor])
+    )
+    item = result["factors"][0]
+    assert item["source"] == "zoo"
+    assert item["n_dates"] >= 8
+    assert item["ic_series"]
+
+
+def test_st_history_uses_asof_namechange(panel):
+    """When namechange exists, ST is filtered by the historical window."""
+    store.ensure_dataset_table(
+        "namechange",
+        {"ts_code": "VARCHAR", "name": "VARCHAR",
+         "start_date": "DATE", "end_date": "DATE"},
+        ("ts_code", "start_date"),
+    )
+    store.write_dataset(
+        "namechange",
+        ["ts_code", "name", "start_date", "end_date"],
+        ("ts_code", "start_date"),
+        [{"ts_code": "600000.SH", "name": "ST测试",
+          "start_date": panel[0], "end_date": panel[-1]}],
+    )
+    factor = evaluate.run(_spec(panel, [library.BY_NAME["pe_ttm"]]))["factors"][0]
+    total_names = sum(group["avg_names"] for group in factor["quantiles"])
+    assert total_names < 39.5
+
+
+def test_service_category_filter(panel):
+    result = service.run(
+        {
+            "start": panel[0].isoformat(),
+            "end": panel[-1].isoformat(),
+            "rebalance": 20,
+            "horizon": 20,
+            "source": "panel",
+            "category": "估值",
+        }
+    )
+    assert result["factors"]
+    assert all(item["category"] == "估值" for item in result["factors"])
+
+
+def test_service_auto_params_groups_factors(panel):
+    result = service.run(
+        {
+            "start": panel[0].isoformat(),
+            "end": panel[-1].isoformat(),
+            "factors": ["ret5", "ret20"],
+            "auto_params": True,
+        }
+    )
+    assert result["config"]["auto_params"] is True
+    assert result["config"]["params_by_factor"]["ret5"] == {"rebalance": 5, "horizon": 5}
+    assert result["config"]["params_by_factor"]["ret20"] == {"rebalance": 20, "horizon": 20}
+    assert {item["name"]: (item["rebalance"], item["horizon"]) for item in result["factors"]} == {
+        "ret5": (5, 5),
+        "ret20": (20, 20),
+    }
+
+
+def test_explicit_factor_wins_over_category(panel):
+    result = service.run(
+        {
+            "start": panel[0].isoformat(),
+            "end": panel[-1].isoformat(),
+            "rebalance": 20,
+            "horizon": 20,
+            "factors": ["ret5"],
+            "category": "估值",
+        }
+    )
+    assert [item["name"] for item in result["factors"]] == ["ret5"]
+
+
+def test_factor_history_keeps_only_five(panel):
+    from app.factor import store
+
+    for index in range(7):
+        store.save({"config": {"index": index}, "factors": []})
+    rows = service.history(20)
+    assert len(rows) == 5
+    assert rows[0]["id"] > rows[-1]["id"]
+
+
 def test_http_contract(panel):
     from fastapi.testclient import TestClient
 
@@ -352,3 +512,21 @@ def test_http_contract(panel):
     assert client.get(f"/api/factors/runs/{body['id']}").status_code == 200
     assert client.get("/api/factors/runs/99999").status_code == 404
     assert client.post("/api/factors/run", json={"horizon": 15}).status_code == 400
+
+    zoo_payload = client.get("/api/factors/zoo").json()
+    assert {"count", "factors", "summary"} <= set(zoo_payload)
+    monitor = client.get("/api/factors/monitor")
+    assert monitor.status_code == 200
+    assert client.get("/api/factors/zoo/not-a-factor").status_code == 404
+
+    queued = client.post(
+        "/api/factors/mine",
+        json={"source": "templates", "budget": 1},
+    )
+    assert queued.status_code == 202
+    job = queued.json()
+    assert job["status"] == "queued"
+    detail = client.get(f"/api/factors/mine/{job['job_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["job"]["status"] == "queued"
+    assert client.get("/api/factors/mine").json()["count"] >= 1

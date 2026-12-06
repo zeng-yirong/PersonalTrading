@@ -21,6 +21,7 @@ data are dropped, never filled.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -31,9 +32,20 @@ import pandas as pd
 
 from app.backtest import features
 from app.data import store
-from app.factor import academic, alpha158, fundamental, gtja, library
+from app.factor import academic, alpha158, dsl, fundamental, gtja, library, metrics, panel, zoo
 
-HORIZONS = (5, 10, 20, 60)
+HORIZONS = (1, 2, 5, 10, 20, 60)
+EXECUTIONS = ("next_open", "close")
+DEFAULT_EXECUTION = "next_open"
+# The market panel is built from ``stock_basic`` status L only. Until delisted
+# names are backfilled, every factor result must say so instead of pretending the
+# universe is complete.
+UNIVERSE = {
+    "scope": "all_a",
+    "constituents": "current_listed",
+    "survivorship_bias": True,
+    "note": "当前股票池只含在市股票，退市股未入库；退市/小盘/反转类因子可能偏乐观",
+}
 MIN_CROSS_SECTION = 30     # per date, below this a rank correlation is noise
 MIN_DATES = 8              # below this the summary is not reported
 QUANTILES = 5
@@ -61,6 +73,7 @@ class Spec:
     factors: list[library.Factor] = field(default_factory=list)
     oos_months: int = 0
     incremental: bool = False
+    execution: str = DEFAULT_EXECUTION
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +84,7 @@ class Spec:
             "factors": [factor.name for factor in self.factors],
             "oos_months": self.oos_months,
             "incremental": self.incremental,
+            "execution": self.execution,
         }
 
 
@@ -109,6 +123,7 @@ def _run_with_oos(spec: Spec) -> dict[str, Any]:
     merged.sort(key=lambda item: (not item["passed"], -abs(item["icir"])))
     return {
         "config": spec.to_dict(),
+        "universe": dict(UNIVERSE),
         "lookback": {"start": spec.start.isoformat(), "end": split.isoformat()},
         "out_of_sample_period": {"start": split.isoformat(), "end": spec.end.isoformat()},
         "sections": len(inside_grid),
@@ -188,16 +203,22 @@ def _window(conn, spec: Spec, start: date, end: date, purge: bool = False):
         conn.execute(gtja.build_sql())
     if "fundamental" in sources:
         conn.execute(fundamental.build_sql())
-    _build_forward(conn, spec.horizon, days[0], end)
+    _build_forward(conn, spec.horizon, days[0], end, spec.execution)
 
-    panel = _panel_frame(conn) if spec.incremental else None
+    control_panel = _panel_frame(conn) if spec.incremental else None
     results = []
     for factor in spec.factors:
-        item = _evaluate(conn, factor, spec.horizon)
+        item = _evaluate(conn, factor, spec.horizon, spec.rebalance, grid)
         if item is None:
             continue
         if spec.incremental:
-            item["incremental"] = _incremental(conn, factor, panel, item["ic_mean"])
+            if factor.source == "zoo":
+                item["incremental"] = {
+                    "n_dates": 0, "ic_mean": None, "icir": None, "t_stat": None,
+                    "passed": False, "reason": "zoo 因子暂未计算残差 IC",
+                }
+            else:
+                item["incremental"] = _incremental(conn, factor, control_panel, item["ic_mean"])
         results.append(item)
     return results, grid
 
@@ -211,6 +232,7 @@ def _package(spec: Spec, results: list[dict[str, Any]], grid: list[date]) -> dic
     )
     return {
         "config": spec.to_dict(),
+        "universe": dict(UNIVERSE),
         "sections": len(grid),
         "evaluated_dates": max(item["n_dates"] for item in ranked),
         "factors": ranked,
@@ -227,9 +249,61 @@ def _trade_days(conn, start: date, end: date) -> list[date]:
     return [row[0] for row in rows]
 
 
-def _build_forward(conn, horizon: int, start: date, end: date) -> None:
-    """Forward return per (symbol, grid date), using adjusted closes."""
+def _build_forward(
+    conn,
+    horizon: int,
+    start: date,
+    end: date,
+    execution: str = DEFAULT_EXECUTION,
+) -> None:
+    """Forward return per (symbol, grid date), using adjusted prices.
+
+    ``next_open`` is the executable convention: a signal at the close of ``t``
+    enters at the open of ``t+1`` and exits at the open of ``t+1+h``. A bar is
+    required on every market day in between, so a suspended stock is null rather
+    than silently skipped to its next trading bar. ``close`` keeps the legacy
+    close-to-close convention for comparison only.
+    """
+    if execution not in EXECUTIONS:
+        raise FactorError(f"未知成交口径 {execution}；只能是 {' / '.join(EXECUTIONS)}")
     upper = end + timedelta(days=max(120, horizon * 3))
+    if execution == "next_open":
+        h = int(horizon)
+        conn.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE bt_fwd AS
+            WITH cal AS (
+                SELECT cal_date, row_number() OVER (ORDER BY cal_date) AS rn
+                FROM calendar WHERE is_open
+            ),
+            bars AS (
+                SELECT d.symbol, d.trade_date, c.rn,
+                       d.open * COALESCE(d.adj_factor, 1) AS o
+                FROM daily d
+                JOIN cal c ON c.cal_date = d.trade_date
+                WHERE d.trade_date >= ? AND d.trade_date <= ?
+            ),
+            fwd AS (
+                SELECT symbol, trade_date, rn,
+                       LEAD(o, 1) OVER w AS entry,
+                       LEAD(rn, 1) OVER w AS entry_rn,
+                       LEAD(o, {1 + h}) OVER w AS exit_px,
+                       LEAD(rn, {1 + h}) OVER w AS exit_rn
+                FROM bars
+                WINDOW w AS (PARTITION BY symbol ORDER BY rn)
+            )
+            SELECT symbol, trade_date, exit_px / NULLIF(entry, 0) - 1 AS fwd
+            FROM fwd
+            WHERE trade_date IN (SELECT d FROM bt_dates)
+              AND entry_rn = rn + 1
+              AND exit_rn = rn + 1 + {h}
+              AND entry IS NOT NULL
+              AND exit_px IS NOT NULL
+            """,
+            [start, upper],
+        )
+        return
+
     conn.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE bt_fwd AS
@@ -249,7 +323,32 @@ def _build_forward(conn, horizon: int, start: date, end: date) -> None:
     )
 
 
-def _base_cte(factor: library.Factor) -> str:
+def _st_filter(conn) -> str:
+    """Exclude ST names as of the trade date, not by their latest name.
+
+    ``namechange`` is optional: when it has rows, use its start/end windows. When
+    it is absent or empty, fall back to the current name (the legacy behaviour),
+    which is biased for historical periods but never crashes a run.
+    """
+    if store.table_exists(conn, "namechange"):
+        columns = set(store.table_columns(conn, "namechange"))
+        if {"ts_code", "name", "start_date", "end_date"} <= columns:
+            count = conn.execute("SELECT COUNT(*) FROM namechange").fetchone()
+            if count and int(count[0]) > 0:
+                # Keep the current-name guard as well: a partial namechange
+                # backfill must not make unknown ST names slip through.
+                return (
+                    "AND t.name NOT LIKE '%ST%' AND NOT EXISTS ("
+                    "SELECT 1 FROM namechange n "
+                    "WHERE n.ts_code = t.ts_code "
+                    "AND t.trade_date >= n.start_date "
+                    "AND (n.end_date IS NULL OR t.trade_date <= n.end_date) "
+                    "AND upper(n.name) LIKE '%ST%')"
+                )
+    return "AND t.name NOT LIKE '%ST%'"
+
+
+def _base_cte(factor: library.Factor, st_filter: str) -> str:
     """Cross-section joined with forward returns; the factor column is whitelisted."""
     table = EXTERNAL_TABLES.get(factor.source)
     if table is None:
@@ -264,22 +363,22 @@ def _base_cte(factor: library.Factor) -> str:
         FROM bt_feat t
         JOIN bt_fwd f ON f.symbol = t.symbol AND f.trade_date = t.trade_date
         {join}
-        WHERE t.asset_type = 'stock' AND t.name NOT LIKE '%ST%'
+        WHERE t.asset_type = 'stock' {st_filter}
           AND {column} IS NOT NULL AND f.fwd IS NOT NULL
     """
 
 
-def _coverage_sql(factor: library.Factor) -> str:
+def _coverage_sql(factor: library.Factor, st_filter: str) -> str:
     table = EXTERNAL_TABLES.get(factor.source)
     if table is None:
         return (
             f'SELECT AVG(CASE WHEN t."{factor.name}" IS NOT NULL THEN 1.0 ELSE 0.0 END) '
-            "FROM bt_feat t WHERE t.asset_type = 'stock' AND t.name NOT LIKE '%ST%'"
+            f"FROM bt_feat t WHERE t.asset_type = 'stock' {st_filter}"
         )
     return (
         f'SELECT AVG(CASE WHEN x."{factor.name}" IS NOT NULL THEN 1.0 ELSE 0.0 END) '
         f"FROM bt_feat t JOIN {table} x ON x.symbol = t.symbol AND x.trade_date = t.trade_date "
-        "WHERE t.asset_type = 'stock' AND t.name NOT LIKE '%ST%'"
+        f"WHERE t.asset_type = 'stock' {st_filter}"
     )
 
 
@@ -293,8 +392,100 @@ def _distinct_sql(factor: library.Factor) -> str:
     return f'SELECT COUNT(DISTINCT "{factor.name}") FROM {table}'
 
 
-def _evaluate(conn, factor: library.Factor, horizon: int) -> Optional[dict[str, Any]]:
-    base = _base_cte(factor)
+def _newey_west_t(values: np.ndarray, lag: int = 0) -> float:
+    """Newey-West t-statistic for the mean of an autocorrelated IC series.
+
+    ``lag=0`` reduces to the ordinary t-statistic. For an h-day forward return on
+    an r-day grid, use ``lag=max(0, h-r)`` so overlapping windows do not inflate
+    ``t``.
+    """
+    n = int(values.size)
+    if n < 3:
+        return 0.0
+    mean = float(values.mean())
+    centered = values - mean
+    variance = float(np.dot(centered, centered) / n)
+    for offset in range(1, min(int(lag), n - 1) + 1):
+        gamma = float(np.dot(centered[offset:], centered[:-offset]) / n)
+        weight = 1.0 - offset / (lag + 1.0)
+        variance += 2.0 * weight * gamma
+    if variance <= 0:
+        return 0.0
+    standard_error = math.sqrt(variance / n)
+    return mean / standard_error if standard_error > 0 else 0.0
+
+
+def _evaluate_zoo(
+    conn,
+    factor: library.Factor,
+    horizon: int,
+    rebalance: int,
+    grid: list[date],
+) -> Optional[dict[str, Any]]:
+    """Evaluate a zoo factor directly from its stored DSL formula."""
+    row = zoo.get(factor.name)
+    if row is None:
+        return None
+    try:
+        ast = dsl.validate(json.loads(row["formula_json"]))
+    except Exception:  # noqa: BLE001 - corrupted zoo row should not abort the page
+        return None
+    loaded = panel.load_bt_feat(conn, grid)
+    values = dsl.evaluate(ast, loaded)
+    forward = panel.forward_returns(
+        conn, loaded.dates, loaded.symbols, horizon, execution="next_open"
+    )
+    series = metrics.rank_ic_series(values, forward, loaded.dates)
+    ics = [item["ic"] for item in series]
+    summary = metrics.summarize(ics, horizon=horizon, rebalance=rebalance)
+    if not summary["n_dates"] or summary["n_dates"] < MIN_DATES:
+        return None
+    details = metrics.quantile_details(values, forward)
+    coverage = metrics.coverage(values)
+    finite = values[np.isfinite(values)]
+    distinct = int(np.unique(finite).size)
+    direction = int(row.get("direction") or 0)
+    return {
+        "name": factor.name,
+        "label": row.get("label") or factor.name,
+        "category": row.get("category") or "自动挖掘",
+        "direction": direction,
+        "expected": {1: "越大越好", -1: "越小越好", 0: "无先验"}[direction],
+        "coverage": round(float(coverage), 4),
+        "distinct": distinct,
+        "source": "zoo",
+        "usable": bool(coverage >= 0.2 and summary["n_dates"] >= MIN_DATES),
+        "rebalance": rebalance,
+        "horizon": horizon,
+        "n_dates": summary["n_dates"],
+        "ic_mean": summary["ic_mean"],
+        "ic_std": summary["ic_std"],
+        "icir": summary["icir"],
+        "t_stat": summary["t_nw"],
+        "positive_ratio": summary["positive_ratio"],
+        "ic_series": series,
+        "quantiles": details["quantiles"],
+        "spread_pct": details["spread_pct"],
+        "aligned": (
+            None if direction == 0 or not summary["ic_mean"]
+            else (direction > 0) == (summary["ic_mean"] > 0)
+        ),
+    }
+
+
+def _evaluate(
+    conn,
+    factor: library.Factor,
+    horizon: int,
+    rebalance: int = 1,
+    grid: Optional[list[date]] = None,
+) -> Optional[dict[str, Any]]:
+    if factor.source == "zoo":
+        if grid is None:
+            return None
+        return _evaluate_zoo(conn, factor, horizon, rebalance, grid)
+    st_filter = _st_filter(conn)
+    base = _base_cte(factor, st_filter)
     # Average ranks for ties: ``rank()`` alone would break ties by scan order,
     # which turns a sparse factor (90% zeros) into a meaningless correlation.
     ic_rows = conn.execute(
@@ -325,8 +516,12 @@ def _evaluate(conn, factor: library.Factor, horizon: int) -> Optional[dict[str, 
     mean = float(np.mean(ics))
     std = float(np.std(ics)) if n_dates > 1 else 0.0
     icir = mean / std if std else 0.0
+    # Daily ICs with an h-day forward return overlap by h-r days when the grid
+    # steps r days; a plain ICIR*sqrt(n) would overstate significance.
+    lag = max(0, int(horizon) - int(rebalance))
+    t_stat = _newey_west_t(np.asarray(ics, dtype=float), lag=lag)
 
-    coverage = conn.execute(_coverage_sql(factor)).fetchone()[0]
+    coverage = conn.execute(_coverage_sql(factor, st_filter)).fetchone()[0]
 
     distinct = conn.execute(_distinct_sql(factor)).fetchone()[0]
     # Quintiles over a count factor with a handful of distinct values are not
@@ -348,12 +543,13 @@ def _evaluate(conn, factor: library.Factor, horizon: int) -> Optional[dict[str, 
         "distinct": int(distinct or 0),
         "source": factor.source,
         "usable": bool(float(coverage or 0) >= 0.2 and n_dates >= MIN_DATES),
+        "rebalance": rebalance,
         "horizon": horizon,
         "n_dates": n_dates,
         "ic_mean": round(mean, 4),
         "ic_std": round(std, 4),
         "icir": round(icir, 4),
-        "t_stat": round(icir * math.sqrt(n_dates), 2),
+        "t_stat": round(t_stat, 2),
         "positive_ratio": round(
             sum(1 for value in ics if value > 0) / n_dates * 100, 1
         ),
@@ -416,13 +612,14 @@ def _aligned(direction: int, ic_mean: float) -> Optional[bool]:
 # ------------------------------------------------------------ incremental IC
 def _panel_frame(conn) -> pd.DataFrame:
     """One row per (date, symbol) with the controls used for residualisation."""
+    st_filter = _st_filter(conn)
     return conn.execute(
-        """
+        f"""
         SELECT t.trade_date, t.symbol, t.industry, t.total_mv, t.turnover_rate,
                t.ret20, f.fwd
         FROM bt_feat t
         JOIN bt_fwd f ON f.symbol = t.symbol AND f.trade_date = t.trade_date
-        WHERE t.asset_type = 'stock' AND t.name NOT LIKE '%ST%' AND f.fwd IS NOT NULL
+        WHERE t.asset_type = 'stock' {st_filter} AND f.fwd IS NOT NULL
         """
     ).df()
 

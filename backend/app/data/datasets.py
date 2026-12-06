@@ -334,6 +334,17 @@ DATASETS: tuple[DatasetSpec, ...] = (
         keys=("ts_code", "end_date"),
     ),
     DatasetSpec(
+        name="namechange",
+        api="namechange",
+        label="名称变更（含 ST 历史）",
+        mode="code",
+        priority=84,
+        start_year=2010,
+        date_field="start_date",
+        keys=("ts_code", "start_date"),
+        note="按 start_date/end_date 取 ST 区间，供回测按当时名称过滤",
+    ),
+    DatasetSpec(
         name="stk_holdertrade",
         api="stk_holdertrade",
         label="股东增减持",

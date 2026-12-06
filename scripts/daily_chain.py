@@ -71,6 +71,24 @@ def step_paper_review(tries: int = 2, delay: float = 30.0) -> dict:
     return {"ok": False, "line": f"模拟组合复盘：[失败] {last}"}
 
 
+def step_factors() -> dict:
+    """Refresh the daily production factor panel after the market data lands."""
+    try:
+        from app.factor import daily, daily_sql
+
+        result = daily_sql.compute(days=1)
+        state = daily.monitor()
+        return {
+            "ok": True,
+            "line": (
+                f"因子面板：{result['rows']} 行 / {result['symbols']} 只 / "
+                f"覆盖 {result['coverage'] * 100:.1f}% / 最新 {state.get('last')}"
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001 - factor refresh must not stop the chain
+        return {"ok": False, "line": f"因子面板：[失败] {type(exc).__name__}: {exc}"}
+
+
 async def step_brief(force: bool, wait: bool, tries: int, interval: float) -> dict:
     if wait:
         state = wait_until_fresh(tries=tries, interval=interval)
@@ -138,6 +156,11 @@ async def main_async(args: argparse.Namespace) -> int:
             steps.append(await step_run(args.rounds, if_due=True))
         except Exception as exc:
             steps.append({"ok": False, "line": f"自动推演：[失败] {exc}"})
+    if not getattr(args, "skip_factors", False):
+        try:
+            steps.append(step_factors())
+        except Exception as exc:
+            steps.append({"ok": False, "line": f"因子面板：[失败] {exc}"})
     try:
         steps.append(step_paper_review())
     except Exception as exc:
@@ -176,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait-seconds", type=float, default=30.0)
     parser.add_argument("--adapt", action="store_true", help="强制跑一次模拟盘自适应（默认只在周六）")
     parser.add_argument("--skip-adapt", action="store_true", help="跳过模拟盘自适应")
+    parser.add_argument("--skip-factors", action="store_true", help="跳过日频因子面板刷新")
     args = parser.parse_args(argv)
     try:
         return asyncio.run(main_async(args))
