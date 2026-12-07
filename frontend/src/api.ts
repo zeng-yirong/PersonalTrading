@@ -5,7 +5,6 @@ import type {
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
-  BacktestBudgetCompare,
   ChartData,
   ExperienceDetail,
   ExperienceEvaluation,
@@ -252,11 +251,6 @@ export const api = {
     request<BacktestResult>('/backtest/run', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
-  backtestBudgetCompare: (start?: string, end?: string) =>
-    request<BacktestBudgetCompare>('/backtest/budget-compare', {
-      method: 'POST',
-      body: JSON.stringify({ start, end }),
     }),
 
   factorLibrary: () => request<FactorMeta>('/factors/library'),

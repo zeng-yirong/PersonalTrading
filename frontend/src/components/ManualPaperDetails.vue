@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from 'echarts'
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
@@ -63,18 +64,18 @@ function renderNav() {
     backgroundColor: 'transparent',
     grid: { left: 48, right: 20, top: 24, bottom: 28 },
     tooltip: { trigger: 'axis' },
-    legend: { data: ['策略净值', '沪深300'], right: 10, top: 0, textStyle: { color: '#8fa0b5' } },
+    legend: { data: ['策略净值', '沪深300'], right: 10, top: 0, textStyle: { color: chartInk('--muted', '#8fa0b5') } },
     xAxis: {
       type: 'category',
       data: nav.value.map((item) => item.trade_date),
-      axisLine: { lineStyle: { color: '#223041' } },
-      axisLabel: { color: '#8fa0b5' },
+      axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
+      axisLabel: { color: chartInk('--muted', '#8fa0b5') },
     },
     yAxis: {
       type: 'value',
       scale: true,
-      axisLabel: { color: '#8fa0b5' },
-      splitLine: { lineStyle: { color: 'rgba(127,127,127,0.15)' } },
+      axisLabel: { color: chartInk('--muted', '#8fa0b5') },
+      splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(127,127,127,0.15)') } },
     },
     series: [
       {
@@ -83,8 +84,8 @@ function renderNav() {
         smooth: true,
         showSymbol: false,
         data: nav.value.map((item) => item.nav),
-        lineStyle: { color: '#4da3ff', width: 2 },
-        itemStyle: { color: '#4da3ff' },
+        lineStyle: { color: chartInk('--accent', '#4da3ff'), width: 2 },
+        itemStyle: { color: chartInk('--accent', '#4da3ff') },
       },
       {
         name: '沪深300',
@@ -92,8 +93,8 @@ function renderNav() {
         smooth: true,
         showSymbol: false,
         data: nav.value.map((item) => item.benchmark),
-        lineStyle: { color: '#8fa0b5', width: 1.5, type: 'dashed' },
-        itemStyle: { color: '#8fa0b5' },
+        lineStyle: { color: chartInk('--muted', '#8fa0b5'), width: 1.5, type: 'dashed' },
+        itemStyle: { color: chartInk('--muted', '#8fa0b5') },
       },
     ],
   })
@@ -228,6 +229,10 @@ onActivated(() => {
   void nextTick(renderNav)
 })
 defineExpose({load})
+
+onChartThemeChange(() => {
+  if (chart) renderNav()
+})
 </script>
 
 <template>

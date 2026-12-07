@@ -1,38 +1,34 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { SectionKey, ThemeMode } from '../types'
+import type { WorkspaceKey } from '../navigation'
+import type { ThemeMode } from '../types'
 
 interface NavItem {
-  key: SectionKey
+  key: WorkspaceKey
   label: string
   icon: string[]
-  badge?: number
 }
 
 defineProps<{
-  section: SectionKey
+  section: WorkspaceKey
   theme: ThemeMode
   asOf: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'navigate', section: SectionKey): void
+  (e: 'navigate', section: WorkspaceKey): void
   (e: 'theme', theme: ThemeMode): void
 }>()
 
-const items = computed<NavItem[]>(() => [
+const items: readonly NavItem[] = [
+  {
+    key: 'today',
+    label: '今日',
+    icon: ['M4 5h16v15H4z', 'M4 9h16', 'M8 3v4M16 3v4', 'M8 13h4m-4 3h8'],
+  },
   {
     key: 'market',
     label: '行情',
     icon: ['M4 19V5', 'M4 19h16', 'M7 15l4-5 3 3 5-7'],
-  },
-  {
-    key: 'agent',
-    label: '个股推演',
-    icon: [
-      'M12 3l1.9 4.6 4.6 1.9-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z',
-      'M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z',
-    ],
   },
   {
     key: 'topic',
@@ -41,30 +37,20 @@ const items = computed<NavItem[]>(() => [
   },
   {
     key: 'strategy',
-    label: '策略研究',
+    label: '策略实验室',
     icon: ['M4 5h16', 'M7 10h10', 'M10 15h4', 'M4 20l5-3 4 2 6-4'],
   },
   {
-    key: 'picks',
-    label: '今日推荐',
-    icon: ['M4 11l5 5L20 5', 'M4 21h16', 'M4 4h5'],
-  },
-  {
     key: 'paper',
-    label: '模拟持仓',
+    label: '模拟组合',
     icon: ['M4 7h16v10H4z', 'M8 12h8', 'M12 8v8'],
   },
   {
-    key: 'factor',
-    label: '因子',
-    icon: ['M4 4h6v6H4z', 'M14 4h6v6h-6z', 'M4 14h6v6H4z', 'M14 14h6v6h-6z'],
-  },
-  {
     key: 'ops',
-    label: '运维',
+    label: '数据与运维',
     icon: ['M12 3l7 3v5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6z', 'M9.5 12l1.8 1.8 3.4-3.6'],
   },
-])
+]
 </script>
 
 <template>
@@ -83,7 +69,7 @@ const items = computed<NavItem[]>(() => [
         :key="item.key"
         type="button"
         class="nav-item"
-        :class="{ active: section === item.key }"
+        :class="{ active: section === item.key, 'nav-utility': item.key === 'ops' }"
         :aria-current="section === item.key ? 'page' : undefined"
         @click="emit('navigate', item.key)"
       >
@@ -100,7 +86,6 @@ const items = computed<NavItem[]>(() => [
           </svg>
         </span>
         <span class="nav-label">{{ item.label }}</span>
-        <span v-if="item.badge" class="nav-count">{{ item.badge }}</span>
       </button>
     </nav>
 

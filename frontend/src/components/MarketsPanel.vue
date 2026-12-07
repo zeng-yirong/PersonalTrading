@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import type { MarketTab } from '../navigation'
 import type {
   MarketOverview,
   StockContextPayload,
@@ -18,9 +18,8 @@ import WatchlistPanel from './WatchlistPanel.vue'
  * 侧边栏项，合并后侧边栏少两项，和「研究」「策略研究」的内部 tab 结构一致。
  * 用 v-show 而不是 v-if：切回来时大盘的滚动位置、全市场的页码和筛选都还在。
  */
-type Tab = 'overview' | 'watchlist' | 'universe'
-
 defineProps<{
+  tab: MarketTab
   overview: MarketOverview | null
   overviewLoading: boolean
   overviewError: string
@@ -30,6 +29,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'tab', value: MarketTab): void
   (e: 'refresh'): void
   (e: 'select-ref', payload: StockRef): void
   (e: 'select', symbol: string): void
@@ -40,8 +40,7 @@ const emit = defineEmits<{
   (e: 'watch', payload: StockRef): void
 }>()
 
-const tab = ref<Tab>('overview')
-const TABS: Array<{ key: Tab; label: string }> = [
+const TABS: Array<{ key: MarketTab; label: string }> = [
   { key: 'overview', label: '大盘' },
   { key: 'watchlist', label: '自选' },
   { key: 'universe', label: '全市场' },
@@ -57,7 +56,7 @@ const TABS: Array<{ key: Tab; label: string }> = [
         type="button"
         class="strategy-tab"
         :class="{ active: tab === item.key }"
-        @click="tab = item.key"
+        @click="emit('tab', item.key)"
       >
         {{ item.label }}<template v-if="item.key === 'watchlist' && items.length"> {{ items.length }}</template>
       </button>

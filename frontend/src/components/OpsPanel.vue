@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
@@ -207,7 +208,7 @@ function renderUsageChart() {
         data: ['推演', '主题', '回测', '因子', 'tokens'],
         top: 2,
         right: 8,
-        textStyle: { color: '#8fa0b5', fontSize: 11 },
+        textStyle: { color: chartInk('--muted', '#8fa0b5'), fontSize: 11 },
         itemWidth: 12,
         itemHeight: 8,
         itemGap: 12,
@@ -215,17 +216,17 @@ function renderUsageChart() {
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255,255,255,0.04)' } },
-        backgroundColor: 'rgba(15,21,29,0.96)',
-        borderColor: '#223041',
-        textStyle: { color: '#e8eef6', fontSize: 12 },
+        backgroundColor: chartInk('--panel', 'rgba(15,21,29,0.96)'),
+        borderColor: chartInk('--border', '#223041'),
+        textStyle: { color: chartInk('--text', '#e8eef6'), fontSize: 12 },
         formatter: usageTip,
       },
       grid: { left: 46, right: 56, top: 40, bottom: 32 },
       xAxis: {
         type: 'category',
         data: points.map((point) => point.date.slice(5)),
-        axisLine: { lineStyle: { color: '#223041' } },
-        axisLabel: { color: '#8fa0b5', fontSize: 10 },
+        axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
         splitLine: { show: false },
       },
       yAxis: [
@@ -233,20 +234,20 @@ function renderUsageChart() {
           type: 'value',
           name: '任务数',
           minInterval: 1,
-          nameTextStyle: { color: '#8fa0b5', fontSize: 10 },
+          nameTextStyle: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
           axisLine: { show: false },
           axisTick: { show: false },
-          axisLabel: { color: '#8fa0b5', fontSize: 10 },
-          splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+          axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
+          splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
         },
         {
           type: 'value',
           name: 'tokens',
-          nameTextStyle: { color: '#8fa0b5', fontSize: 10 },
+          nameTextStyle: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: {
-            color: '#8fa0b5',
+            color: chartInk('--muted', '#8fa0b5'),
             fontSize: 10,
             formatter: (value: number) => tokenTick(value),
           },
@@ -259,7 +260,7 @@ function renderUsageChart() {
           type: 'bar',
           stack: 'tasks',
           barMaxWidth: 16,
-          itemStyle: { color: USAGE_COLORS.runs },
+          itemStyle: { color: chartInk('--accent', USAGE_COLORS.runs) },
           data: points.map((point) => point.runs),
         },
         {
@@ -292,8 +293,8 @@ function renderUsageChart() {
           yAxisIndex: 1,
           smooth: true,
           showSymbol: false,
-          lineStyle: { color: '#8fa0b5', width: 1.5, type: 'dashed' },
-          itemStyle: { color: '#8fa0b5' },
+          lineStyle: { color: chartInk('--muted', '#8fa0b5'), width: 1.5, type: 'dashed' },
+          itemStyle: { color: chartInk('--muted', '#8fa0b5') },
           data: points.map((point) => point.tokens),
         },
       ],
@@ -390,6 +391,10 @@ onActivated(() => {
   void nextTick(() => {
     if (tab.value === 'cost') renderUsageChart()
   })
+})
+
+onChartThemeChange(() => {
+  if (chart) renderUsageChart()
 })
 </script>
 

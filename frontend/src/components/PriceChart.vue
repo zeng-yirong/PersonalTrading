@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk } from '../chartTheme'
 import * as echarts from 'echarts'
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { ChartData } from '../types'
@@ -44,7 +45,7 @@ function buildOption(chart: ChartData): echarts.EChartsOption {
 
   const maSeries = [
     { name: 'MA5', data: chart.indicators.ma5, color: '#f3b34c' },
-    { name: 'MA10', data: chart.indicators.ma10, color: '#4da3ff' },
+    { name: 'MA10', data: chart.indicators.ma10, color: chartInk('--accent', '#4da3ff') },
     { name: 'MA20', data: chart.indicators.ma20, color: '#b48cff' },
     { name: 'MA60', data: chart.indicators.ma60, color: MUTED },
   ]
@@ -99,7 +100,7 @@ function buildOption(chart: ChartData): echarts.EChartsOption {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { color: MUTED, fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+        splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
       },
       {
         scale: true,

@@ -17,3 +17,4 @@ backend/.pytest_cache/
 /.compose-experiments/
 /business-db/*.tmp
 /_smoke_advice.db
+/debug.log

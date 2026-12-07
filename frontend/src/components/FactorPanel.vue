@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
@@ -298,9 +299,9 @@ function renderIcChart(points: FactorIcPoint[]) {
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255,255,255,0.04)' } },
-        backgroundColor: 'rgba(15,21,29,0.96)',
-        borderColor: '#223041',
-        textStyle: { color: '#e8eef6', fontSize: 12 },
+        backgroundColor: chartInk('--panel', 'rgba(15,21,29,0.96)'),
+        borderColor: chartInk('--border', '#223041'),
+        textStyle: { color: chartInk('--text', '#e8eef6'), fontSize: 12 },
         valueFormatter: (value: unknown) =>
           typeof value === 'number' ? value.toFixed(4) : '—',
       },
@@ -308,9 +309,9 @@ function renderIcChart(points: FactorIcPoint[]) {
       xAxis: {
         type: 'category',
         data: points.map((item) => item.date),
-        axisLine: { lineStyle: { color: '#223041' } },
+        axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
         axisLabel: {
-          color: '#8fa0b5',
+          color: chartInk('--muted', '#8fa0b5'),
           fontSize: 10,
           formatter: (value: string) => String(value).slice(2),
         },
@@ -324,8 +325,8 @@ function renderIcChart(points: FactorIcPoint[]) {
         max: (extent: AxisExtent) => Math.max(0, extent.max),
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#8fa0b5', fontSize: 10 },
-        splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
+        splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
       },
       series: [
         {
@@ -334,13 +335,13 @@ function renderIcChart(points: FactorIcPoint[]) {
           barMaxWidth: 22,
           data: points.map((item) => ({
             value: item.ic,
-            itemStyle: { color: item.ic >= 0 ? '#ff5d5d' : '#23c483' },
+            itemStyle: { color: item.ic >= 0 ? chartInk('--up', '#ff5d5d') : chartInk('--down', '#23c483') },
           })),
           markLine: {
             silent: true,
             symbol: 'none',
             label: { show: false },
-            lineStyle: { color: '#8fa0b5', type: 'dashed', width: 1 },
+            lineStyle: { color: chartInk('--muted', '#8fa0b5'), type: 'dashed', width: 1 },
             data: [{ yAxis: 0 }],
           },
         },
@@ -385,17 +386,17 @@ function renderQuantChart(quantiles: FactorQuantile[]) {
       animation: false,
       tooltip: {
         trigger: 'item',
-        backgroundColor: 'rgba(15,21,29,0.96)',
-        borderColor: '#223041',
-        textStyle: { color: '#e8eef6', fontSize: 12 },
+        backgroundColor: chartInk('--panel', 'rgba(15,21,29,0.96)'),
+        borderColor: chartInk('--border', '#223041'),
+        textStyle: { color: chartInk('--text', '#e8eef6'), fontSize: 12 },
         formatter: quantileTip,
       },
       grid: { left: 52, right: 16, top: 14, bottom: 30 },
       xAxis: {
         type: 'category',
         data: quantiles.map((item) => `Q${item.q}`),
-        axisLine: { lineStyle: { color: '#223041' } },
-        axisLabel: { color: '#8fa0b5', fontSize: 11 },
+        axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 11 },
         splitLine: { show: false },
       },
       yAxis: {
@@ -404,11 +405,11 @@ function renderQuantChart(quantiles: FactorQuantile[]) {
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: '#8fa0b5',
+          color: chartInk('--muted', '#8fa0b5'),
           fontSize: 10,
           formatter: (value: number) => `${value}%`,
         },
-        splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+        splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
       },
       series: [
         {
@@ -417,7 +418,7 @@ function renderQuantChart(quantiles: FactorQuantile[]) {
           barMaxWidth: 46,
           data: quantiles.map((item) => ({
             value: item.mean_pct,
-            itemStyle: { color: item.mean_pct >= 0 ? '#ff5d5d' : '#23c483' },
+            itemStyle: { color: item.mean_pct >= 0 ? chartInk('--up', '#ff5d5d') : chartInk('--down', '#23c483') },
           })),
         },
       ],
@@ -550,6 +551,10 @@ onDeactivated(() => {
 })
 onActivated(() => {
   void nextTick(renderCharts)
+})
+
+onChartThemeChange(() => {
+  if (icChart || quantChart) renderCharts()
 })
 </script>
 

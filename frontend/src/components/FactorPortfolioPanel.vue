@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from 'echarts'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
@@ -100,14 +101,14 @@ function renderChart() {
       xAxis: {
         type: 'category',
         data: data.dates,
-        axisLabel: { color: '#8fa0b5', fontSize: 10 },
-        axisLine: { lineStyle: { color: '#223041' } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
+        axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
       },
       yAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { color: '#8fa0b5', fontSize: 10 },
-        splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
+        splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
       },
       series: [
         {
@@ -115,8 +116,8 @@ function renderChart() {
           type: 'line',
           showSymbol: false,
           data: data.equity,
-          lineStyle: { color: '#ff5d5d', width: 1.6 },
-          areaStyle: { color: 'rgba(255,93,93,0.08)' },
+          lineStyle: { color: chartInk('--accent', '#ff5d5d'), width: 1.6 },
+          areaStyle: { color: chartInk('--accent-soft', 'rgba(255,93,93,0.08)') },
         },
       ],
     },
@@ -138,6 +139,10 @@ onMounted(loadLibrary)
 onBeforeUnmount(() => {
   chart?.dispose()
   chart = null
+})
+
+onChartThemeChange(() => {
+  if (chart) renderChart()
 })
 </script>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import {computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import * as echarts from 'echarts'
 import {tradingAgentName} from '../paper'
@@ -12,16 +13,20 @@ let chart:echarts.ECharts|undefined, observer:ResizeObserver|undefined
 function draw(){
  if(!host.value || !host.value.clientWidth)return
  chart??=echarts.init(host.value)
- chart.setOption({animation:false,color:['#619afa','#56beae','#e6ae55','#b291ed','#ec878b'],
+ chart.setOption({animation:false,color:[chartInk('--accent', '#619afa'),'#56beae','#e6ae55','#b291ed','#ec878b'],
   tooltip:{trigger:'axis',valueFormatter:(v:unknown)=>typeof v==='number'?`${v.toFixed(2)}%`:'—'},
-  legend:{type:'scroll',bottom:0,textStyle:{color:'#92a0b3'}},grid:{top:18,right:18,left:12,bottom:54,containLabel:true},
-  xAxis:{type:'category',data:dates.value,boundaryGap:dates.value.length===1,axisLabel:{color:'#92a0b3',hideOverlap:true}},
-  yAxis:{type:'value',axisLabel:{formatter:'{value}%',color:'#92a0b3'},splitLine:{lineStyle:{color:'rgba(140,155,178,.16)'}}},
+  legend:{type:'scroll',bottom:0,textStyle:{color:chartInk('--muted', '#92a0b3')}},grid:{top:18,right:18,left:12,bottom:54,containLabel:true},
+  xAxis:{type:'category',data:dates.value,boundaryGap:dates.value.length===1,axisLabel:{color:chartInk('--muted', '#92a0b3'),hideOverlap:true}},
+  yAxis:{type:'value',axisLabel:{formatter:'{value}%',color:chartInk('--muted', '#92a0b3')},splitLine:{lineStyle:{color:chartInk('--border-soft', 'rgba(140,155,178,.16)')}}},
   series:series.value.map(s=>({name:s.name,type:'line',showSymbol:dates.value.length<12,connectNulls:false,data:dates.value.map(d=>s.values.get(d)??null)}))
  },{replaceMerge:['series']});chart.resize()
 }
 onMounted(()=>{if(host.value){observer=new ResizeObserver(draw);observer.observe(host.value)}draw()})
 watch(series,()=>nextTick(draw));onActivated(()=>nextTick(draw));onBeforeUnmount(()=>{observer?.disconnect();chart?.dispose()})
+
+onChartThemeChange(() => {
+  if (chart) draw()
+})
 </script>
 <template><section class="returns"><h4>累计收益率对比</h4><small>按组合初始资金计算 · 收盘记录 · 按交易账户追踪，切换策略不重置曲线</small>
 <p v-if="failed" role="status">部分收益记录未能刷新：{{failed}}</p>

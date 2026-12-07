@@ -43,6 +43,7 @@ export interface QuestionGroup {
 
 /** 左侧导航分区。选股与回测合并为「策略研究」（原名「策略回测」，2026-12-03 更名），模拟持仓独立。 */
 export type SectionKey =
+  | 'today'
   | 'market'
   | 'strategy'
   | 'picks'
@@ -1009,19 +1010,6 @@ export interface BacktestResult {
   periods: BacktestPeriod[]
   trades: BacktestTrade[]
   warnings: string[]
-}
-
-export interface BacktestBudgetCurve {
-  key: string
-  label: string
-  caps: { date: string; cap_pct: number | null; state: string }[]
-}
-
-export interface BacktestBudgetCompare {
-  start: string
-  end: string
-  dates: string[]
-  curves: BacktestBudgetCurve[]
 }
 
 export type TopicScope = '大盘' | '行业' | '题材' | '情绪' | '其他'

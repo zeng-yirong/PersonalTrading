@@ -193,6 +193,10 @@ function normalizeReport(input: any): OverallReport {
   return input as OverallReport
 }
 
+function formatScore(score: number) {
+  return Number.isFinite(score) ? score.toFixed(1) : '—'
+}
+
 function ratingOf(score: number) {
   if (score >= 70) return '超配'
   if (score >= 50) return '标配'
@@ -545,7 +549,7 @@ onBeforeUnmount(closeSource)
               <td>{{ theme.kind }}</td>
               <td>
                 <div class="overall-score-cell">
-                  <span>{{ theme.score }}</span>
+                  <span>{{ formatScore(theme.score) }}</span>
                   <span class="overall-score-track">
                     <i :style="{ width: `${Math.max(0, Math.min(100, Number(theme.score) || 0))}%` }"></i>
                   </span>
@@ -703,7 +707,7 @@ onBeforeUnmount(closeSource)
             <tr v-for="theme in themes" :key="theme.id">
               <td><strong>{{ theme.name }}</strong></td>
               <td>{{ theme.kind }}</td>
-              <td>{{ theme.score }}</td>
+              <td>{{ formatScore(theme.score) }}</td>
               <td><span class="overall-rating" :class="`rating-${theme.rating}`">{{ theme.rating }}</span></td>
               <td>
                 <span v-if="theme.net_flow_yi !== undefined">资金 {{ theme.net_flow_yi > 0 ? '+' : '' }}{{ theme.net_flow_yi }} 亿｜</span>
@@ -1162,3 +1166,5 @@ onBeforeUnmount(closeSource)
   .overall-agent-grid { grid-template-columns: 1fr; }
 }
 </style>
+
+<style src="./overall-notebook.css"></style>

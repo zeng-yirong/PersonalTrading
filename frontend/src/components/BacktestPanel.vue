@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from 'echarts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
 import type {
-  BacktestBudgetCompare,
   BacktestMeta,
   BacktestRequest,
   BacktestResult,
@@ -14,7 +14,6 @@ import type {
 
 const root = ref<HTMLElement | null>(null)
 const chartEl = ref<HTMLDivElement | null>(null)
-const budgetCompareEl = ref<HTMLDivElement | null>(null)
 const resultHead = ref<HTMLElement | null>(null)
 
 const meta = ref<BacktestMeta | null>(null)
@@ -66,9 +65,6 @@ const loading = ref(false)
 const loadingText = ref('')
 const error = ref('')
 const result = ref<BacktestResult | null>(null)
-const budgetCompare = ref<BacktestBudgetCompare | null>(null)
-const budgetCompareLoading = ref(false)
-const budgetCompareError = ref('')
 const budgetCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const p of result.value?.periods ?? []) {
@@ -93,9 +89,7 @@ const exitSummary = computed(() => {
 })
 
 let chart: echarts.ECharts | null = null
-let budgetChart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
-let budgetObserver: ResizeObserver | null = null
 let metaReady: Promise<void> | null = null
 
 const rebalanceChoices = computed<number[]>(
@@ -197,89 +191,6 @@ function disposeChart() {
   chart = null
 }
 
-function disposeBudgetChart() {
-  budgetObserver?.disconnect()
-  budgetObserver = null
-  budgetChart?.dispose()
-  budgetChart = null
-}
-
-function renderBudgetCompare() {
-  const data = budgetCompare.value
-  if (!budgetCompareEl.value || !data?.curves.length) return
-  if (budgetChart && budgetChart.getDom() !== budgetCompareEl.value) disposeBudgetChart()
-  if (!budgetChart) {
-    budgetChart = echarts.init(budgetCompareEl.value, undefined, { renderer: 'canvas' })
-  }
-  budgetChart.setOption(
-    {
-      backgroundColor: 'transparent',
-      animation: false,
-      legend: { top: 0, textStyle: { color: '#9aa7b8', fontSize: 11 } },
-      tooltip: {
-        trigger: 'axis',
-        valueFormatter: (value: unknown) => `${value ?? '—'}%`,
-      },
-      grid: { left: 48, right: 18, top: 34, bottom: 28 },
-      xAxis: {
-        type: 'category',
-        data: data.dates,
-        axisLabel: { color: '#8a97a8', fontSize: 10 },
-        axisLine: { lineStyle: { color: '#334155' } },
-      },
-      yAxis: {
-        type: 'value',
-        min: 0,
-        max: 100,
-        interval: 25,
-        axisLabel: { color: '#8a97a8', fontSize: 10, formatter: '{value}%' },
-        splitLine: { lineStyle: { color: 'rgba(148, 163, 184, .18)' } },
-      },
-      series: data.curves.map((curve, index) => ({
-        name: curve.label,
-        type: 'line' as const,
-        data: curve.caps.map(item => item.cap_pct),
-        showSymbol: false,
-        step: 'end' as const,
-        lineStyle: { width: index === 2 ? 2.4 : 1.6 },
-      })),
-    },
-    true,
-  )
-  if (!budgetObserver && budgetCompareEl.value) {
-    budgetObserver = new ResizeObserver(() => budgetChart?.resize())
-    budgetObserver.observe(budgetCompareEl.value)
-  }
-}
-
-async function runBudgetCompare() {
-  if (budgetCompareLoading.value) return
-  budgetCompareLoading.value = true
-  budgetCompareError.value = ''
-  try {
-    const end = meta.value?.panel.end ?? endDate.value
-    const start = shiftYears(end, 2)
-    budgetCompare.value = await api.backtestBudgetCompare(start, end)
-    await nextTick()
-    renderBudgetCompare()
-  } catch (exc) {
-    budgetCompareError.value = messageOf(exc)
-  } finally {
-    budgetCompareLoading.value = false
-  }
-}
-
-function toggleBudgetCompare() {
-  if (budgetCompareLoading.value) return
-  if (budgetCompare.value) {
-    budgetCompare.value = null
-    budgetCompareError.value = ''
-    disposeBudgetChart()
-    return
-  }
-  void runBudgetCompare()
-}
-
 function clearResult() {
   result.value = null
   selectedPeriod.value = null
@@ -302,16 +213,16 @@ function renderChart() {
         data: ['策略净值', ...(hasBenchmark ? ['基准净值'] : []), ...comparisons.map(c => c.label)],
         top: 4,
         right: 12,
-        textStyle: { color: '#8fa0b5', fontSize: 11 },
+        textStyle: { color: chartInk('--muted', '#8fa0b5'), fontSize: 11 },
         itemWidth: 14,
         itemHeight: 8,
       },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'cross', lineStyle: { color: '#3a4b5f' } },
-        backgroundColor: 'rgba(15,21,29,0.96)',
-        borderColor: '#223041',
-        textStyle: { color: '#e8eef6', fontSize: 12 },
+        backgroundColor: chartInk('--panel', 'rgba(15,21,29,0.96)'),
+        borderColor: chartInk('--border', '#223041'),
+        textStyle: { color: chartInk('--text', '#e8eef6'), fontSize: 12 },
         valueFormatter: (value: unknown) =>
           typeof value === 'number' ? value.toFixed(4) : '—',
       },
@@ -320,8 +231,8 @@ function renderChart() {
         type: 'category',
         data: points.map((item) => item.trade_date),
         boundaryGap: false,
-        axisLine: { lineStyle: { color: '#223041' } },
-        axisLabel: { color: '#8fa0b5', fontSize: 11 },
+        axisLine: { lineStyle: { color: chartInk('--border', '#223041') } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 11 },
         splitLine: { show: false },
       },
       yAxis: {
@@ -330,8 +241,8 @@ function renderChart() {
         position: 'right',
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#8fa0b5', fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(34,48,65,0.55)' } },
+        axisLabel: { color: chartInk('--muted', '#8fa0b5'), fontSize: 11 },
+        splitLine: { lineStyle: { color: chartInk('--border-soft', 'rgba(34,48,65,0.55)') } },
       },
       dataZoom: [
         { type: 'inside', start: 0, end: 100 },
@@ -339,9 +250,9 @@ function renderChart() {
           type: 'slider',
           bottom: 2,
           height: 16,
-          borderColor: '#223041',
-          fillerColor: 'rgba(77,163,255,0.12)',
-          textStyle: { color: '#8fa0b5', fontSize: 10 },
+          borderColor: chartInk('--border', '#223041'),
+          fillerColor: chartInk('--accent-soft', 'rgba(77,163,255,0.12)'),
+          textStyle: { color: chartInk('--muted', '#8fa0b5'), fontSize: 10 },
         },
       ],
       series: [
@@ -352,8 +263,8 @@ function renderChart() {
           data: points.map((item) => item.nav),
           smooth: true,
           showSymbol: false,
-          lineStyle: { color: '#4da3ff', width: 2 },
-          itemStyle: { color: '#4da3ff' },
+          lineStyle: { color: chartInk('--accent', '#4da3ff'), width: 2 },
+          itemStyle: { color: chartInk('--accent', '#4da3ff') },
         },
         ...(hasBenchmark
           ? [
@@ -363,8 +274,8 @@ function renderChart() {
                 data: points.map((item) => item.benchmark),
                 smooth: true,
                 showSymbol: false,
-                lineStyle: { color: '#8fa0b5', width: 1.5, type: 'dashed' as const },
-                itemStyle: { color: '#8fa0b5' },
+                lineStyle: { color: chartInk('--muted', '#8fa0b5'), width: 1.5, type: 'dashed' as const },
+                itemStyle: { color: chartInk('--muted', '#8fa0b5') },
               },
             ]
           : []),
@@ -576,19 +487,20 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposeChart()
-  disposeBudgetChart()
 })
 
 defineExpose({ runWith, playStrategy })
 onDeactivated(() => {
   disposeChart()
-  disposeBudgetChart()
 })
 onActivated(() => {
   void nextTick(() => {
     renderChart()
-    renderBudgetCompare()
   })
+})
+
+onChartThemeChange(() => {
+  if (chart) renderChart()
 })
 </script>
 
@@ -599,6 +511,7 @@ onActivated(() => {
         <h3 style="margin: 0">回测</h3>
       </div>
       <div style="display: flex; align-items: center; gap: 8px">
+        <slot name="actions" />
         <button class="btn" :disabled="loading || !pendingQuery" @click="run">
           {{ loading ? '回测中…' : '开始回测' }}
         </button>
@@ -929,50 +842,5 @@ onActivated(() => {
         <pre>{{ JSON.stringify(result.spec, null, 2) }}</pre>
       </details>
     </template>
-
-    <section class="backtest-budget-compare">
-      <div class="backtest-budget-head">
-        <div>
-          <h3>仓位策略对比</h3>
-          <p class="sub-meta">
-            不跑股票策略，只看市场层每日仓位上限变化；对比 v4、v5、v5 升仓两日确认，近 2 年。
-          </p>
-          <p v-if="budgetCompareLoading" class="sub-meta">
-            首次计算需要读取约 500 个交易日的市场数据，约 1–2 分钟；结果缓存 1 小时。
-          </p>
-        </div>
-        <button class="btn" :disabled="budgetCompareLoading" @click="toggleBudgetCompare">
-          {{ budgetCompareLoading ? '计算中…' : budgetCompare ? '收起' : '查看近 2 年仓位变化' }}
-        </button>
-      </div>
-      <div v-if="budgetCompareError" class="error-bar">{{ budgetCompareError }}</div>
-      <template v-if="budgetCompare">
-        <div class="sub-meta" style="margin: 6px 0 0">
-          {{ budgetCompare.start }} → {{ budgetCompare.end }} ·
-          {{ budgetCompare.curves.length }} 条仓位曲线 · 0% / 50% / 100% 三档
-        </div>
-        <div ref="budgetCompareEl" class="backtest-budget-chart"></div>
-      </template>
-    </section>
   </section>
 </template>
-
-<style scoped>
-.backtest-budget-compare {
-  margin-top: 1rem;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
-}
-.backtest-budget-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-.backtest-budget-head h3 { margin: 0 0 .3rem; }
-.backtest-budget-head p { margin: 0; max-width: 720px; }
-.backtest-budget-chart { height: 320px; margin-top: .6rem; }
-</style>

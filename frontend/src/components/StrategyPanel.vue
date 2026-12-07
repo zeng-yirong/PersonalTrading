@@ -1,5 +1,6 @@
 ﻿<script setup lang="ts">
 import { nextTick, ref } from 'vue'
+import type { StrategyTab } from '../navigation'
 import type { ScreenQueryPayload, StockContextPayload, StrategyRow } from '../types'
 import BacktestSection from './BacktestSection.vue'
 import ScreenPanel from './ScreenPanel.vue'
@@ -14,26 +15,28 @@ import StrategyLibrary from './StrategyLibrary.vue'
  *
  * 两块都用 v-show 而不是 v-if：切回来时筛选结果和回测参数都还在。
  */
-const tab = ref<'screen' | 'backtest' | 'library'>('screen')
+defineProps<{ tab: StrategyTab; backtestOrigin?: 'screen' | 'library' }>()
 const backtest = ref<InstanceType<typeof BacktestSection> | null>(null)
 const screener = ref<InstanceType<typeof ScreenPanel> | null>(null)
 const json = ref('')
 const jsonNote = ref('')
 
 const emit = defineEmits<{
+  (e: 'tab', tab: StrategyTab, from?: 'screen' | 'library'): void
+  (e: 'return-source'): void
   (e: 'select', symbol: string): void
   (e: 'context', payload: StockContextPayload): void
 }>()
 
 async function onBacktest(query: ScreenQueryPayload) {
-  tab.value = 'backtest'
+  emit('tab', 'backtest', 'screen')
   await nextTick()
   await backtest.value?.runWith(query)
 }
 
 /** 策略库点「用它回测」：带入条件 + 该策略的推荐参数并直接开跑。 */
 async function onLibraryBacktest(row: StrategyRow) {
-  tab.value = 'backtest'
+  emit('tab', 'backtest', 'library')
   await nextTick()
   await backtest.value?.playStrategy(row)
 }
@@ -54,47 +57,15 @@ async function runFromJson() {
     jsonNote.value = '条件里至少要有一个 filter'
     return
   }
-  tab.value = 'backtest'
   await nextTick()
   await backtest.value?.runWith(parsed)
   jsonNote.value = '已按粘贴的条件回测'
 }
 
-async function switchTab(next: 'screen' | 'backtest' | 'library') {
-  tab.value = next
-  await nextTick()
-}
 </script>
 
 <template>
   <div class="section-stack">
-    <div class="strategy-tabs">
-      <button
-        type="button"
-        class="strategy-tab"
-        :class="{ active: tab === 'screen' }"
-        @click="switchTab('screen')"
-      >
-        选股（当前截面）
-      </button>
-      <button
-        type="button"
-        class="strategy-tab"
-        :class="{ active: tab === 'backtest' }"
-        @click="switchTab('backtest')"
-      >
-        回测（历史验证）
-      </button>
-      <button
-        type="button"
-        class="strategy-tab"
-        :class="{ active: tab === 'library' }"
-        @click="switchTab('library')"
-      >
-        策略库
-      </button>
-    </div>
-
     <div v-show="tab === 'library'">
       <StrategyLibrary @backtest="onLibraryBacktest" @grades-updated="screener?.loadPresets()" />
     </div>
@@ -129,7 +100,13 @@ async function switchTab(next: 'screen' | 'backtest' | 'library') {
         ref="backtest"
         @select="emit('select', $event)"
         @context="emit('context', $event)"
-      />
+      >
+        <template #actions>
+          <button v-if="backtestOrigin" class="btn ghost" @click="emit('return-source')">
+            {{ backtestOrigin === 'screen' ? '返回原筛选' : '返回策略库' }}
+          </button>
+        </template>
+      </BacktestSection>
     </div>
   </div>
 </template>

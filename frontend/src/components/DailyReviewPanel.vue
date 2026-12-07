@@ -450,7 +450,7 @@ function shortState(value?: string | null) {
 .daily-hero { padding: 12px 14px; background: var(--bg-soft); }
 .daily-hero-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .daily-summary { margin-top: 10px; }
-.daily-summary p { margin: 5px 0 0; line-height: 1.7; font-size: 13px; }
+.daily-summary p { margin: 5px 0 0; line-height: 1.7; font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
 .daily-label { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .daily-state-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 .daily-state-card { padding: 10px 12px; border-left: 3px solid var(--accent); }

@@ -1,0 +1,72 @@
+/* Shared daytime presentation. Component styles still own layout and column semantics. */
+[data-theme='light'] {
+  & body { background: var(--bg); }
+  & .brand-mark { background: var(--accent); }
+  & .theme-option.active { color: var(--accent-text); box-shadow: none; }
+
+  & .btn:not(.ghost) { background: var(--accent); color: white; }
+  & .btn:not(.ghost):enabled:hover { background: var(--accent-text); }
+  & .app-frame :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  & :is(.section-host, .detail-stack) h2 { font-size: var(--notebook-title); line-height: 1.3; }
+  & :is(.section-host, .detail-stack) h3 { font-size: var(--notebook-heading); }
+  & .section-host .overall-head h3 { font-size: var(--notebook-title); }
+  & :is(.markdown, .daily-summary, .overall-summary-card) {
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  & :is(.markdown, .daily-summary p, .daily-state-card p) {
+    font-size: var(--notebook-prose);
+    line-height: var(--notebook-leading);
+  }
+  & .markdown :is(h1, h2, h3) {
+    padding-left: 0;
+    border-left: none;
+  }
+  & .markdown h1 { font-size: var(--notebook-title); }
+  & .markdown :is(h2, h3) { font-size: var(--notebook-heading); }
+  & .markdown > :is(p, ul, ol, blockquote),
+  & .daily-state-card p { max-width: var(--notebook-measure); }
+  & .markdown :is(table, pre) { display: block; max-width: 100%; overflow-x: auto; }
+  & .markdown table { border-collapse: collapse; }
+  & .markdown :is(th, td) { border-bottom: 1px solid var(--border-soft); padding: 6px 10px; }
+  & .daily-summary {
+    padding-block: 12px;
+    border-top: 2px solid var(--accent);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  & .daily-summary .daily-label {
+    color: var(--text);
+    font-size: var(--notebook-heading);
+    letter-spacing: normal;
+  }
+  & .daily-state-grid .daily-state-card { border-left: 1px solid var(--border-soft); }
+  & .daily-state-head strong:is(.up, .down) { color: var(--text); }
+  & .daily-hero .badge.down { color: var(--warn-text); }
+
+  & :is(.screen-table, .overall-table, .history-table, .watch-row, .markdown table) {
+    font-variant-numeric: tabular-nums;
+  }
+  & :is(.screen-table-wrap, .overall-table-wrap, .topic-mini-wrap) {
+    max-width: 100%;
+    border-color: var(--border-soft);
+    background: var(--panel);
+  }
+  & :is(.screen-table, .history-table) :is(th, td) {
+    border-bottom-color: var(--border-soft);
+  }
+  & :is(.screen-table, .history-table) th { background: var(--panel-2); color: var(--muted); }
+  & :is(.screen-table, .history-table, .markdown table) tbody tr:hover {
+    background: var(--accent-soft);
+  }
+  & :is(.screen-row:hover, .watch-row:hover) { background: var(--accent-soft); }
+  & .books .screen-table tr.selected { background: var(--accent-soft-2); }
+  & .topic-verdict:is(.up, .down) {
+    color: var(--accent-text);
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+  }
+}

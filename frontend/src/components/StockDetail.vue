@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
+import type { DetailView } from '../navigation'
 import type {
   ChartData,
   IntradayData,
@@ -19,6 +20,7 @@ const props = defineProps<{
   watching: boolean
   busy: boolean
   kind?: 'stock' | 'index'
+  initialView?: DetailView
 }>()
 
 const isIndex = computed(() => props.kind === 'index')
@@ -26,10 +28,10 @@ const isIndex = computed(() => props.kind === 'index')
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'toggle-watch'): void
-  (e: 'research'): void
+  (e: 'research', mode: 'quick' | 'deep'): void
 }>()
 
-type ChartTab = 'intraday' | 'day' | 'week' | 'month'
+type ChartTab = DetailView['tab']
 
 const RANGES: { key: StockRange; label: string }[] = [
   { key: '3m', label: '3月' },
@@ -58,8 +60,9 @@ const detail = ref<StockDetailData | null>(null)
 const intraday = ref<IntradayData | null>(null)
 const loading = ref(false)
 const error = ref('')
-const tab = ref<ChartTab>('intraday')
-const span = ref<StockRange>('1y')
+const tab = ref<ChartTab>(props.initialView?.tab ?? (isIndex.value ? 'day' : 'intraday'))
+const span = ref<StockRange>(props.initialView?.span ?? '1y')
+defineExpose({ captureView: (): DetailView => ({ tab: tab.value, span: span.value }) })
 const historyBars = ref<StockBar[]>([])
 const historyLoading = ref(false)
 const historyError = ref('')
@@ -322,10 +325,7 @@ async function load(symbol: string) {
 
 watch(
   () => props.symbol,
-  (symbol) => {
-    tab.value = isIndex.value ? 'day' : 'intraday'
-    void load(symbol)
-  },
+  (symbol) => { void load(symbol) },
   { immediate: true },
 )
 </script>
@@ -383,8 +383,11 @@ watch(
             <button class="btn" :disabled="busy || loading" @click="emit('toggle-watch')">
               {{ watching ? '移出自选' : '加入自选' }}
             </button>
-            <button class="btn ghost" :disabled="!detail" @click="emit('research')">
-              开始推演
+            <button class="btn ghost" :disabled="!detail" @click="emit('research', 'quick')">
+              技术快诊
+            </button>
+            <button class="btn ghost" :disabled="!detail" @click="emit('research', 'deep')">
+              深度推演
             </button>
           </div>
         </div>
@@ -504,7 +507,7 @@ watch(
             <h3 style="margin: 0">最近推演</h3>
             <div class="sub-meta" style="margin-top: 4px">多智能体推演的风险裁定与建议仓位</div>
           </div>
-          <button class="btn ghost" @click="emit('research')">打开推演</button>
+          <button class="btn ghost" @click="emit('research', 'deep')">打开推演</button>
         </div>
         <div v-if="runs.length" class="run-list">
           <div class="run-row head">

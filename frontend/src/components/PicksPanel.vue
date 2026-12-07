@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { onActivated, ref } from 'vue'
+import { nextTick, onActivated, ref } from 'vue'
 import { api, picksApi } from '../api'
 import type { PickAgent, PickBatch, PickHistory, PickItem, PickIntent } from '../picks'
 import type { ScreenField } from '../types'
 
-const emit = defineEmits<{ (e: 'select', symbol: string): void }>()
+const emit = defineEmits<{
+  (e: 'select', pick: { symbol: string; name: string; date?: string }): void
+  (e: 'ready'): void
+}>()
 const current = ref<PickBatch | null>(null)
 const history = ref<PickHistory | null>(null)
 const pending = ref<'load' | 'generate' | null>(null)
@@ -14,6 +17,7 @@ const currentError = ref('')
 const historyError = ref('')
 const hasLoaded = ref(false)
 const historyOpen = ref(false)
+const historyTable = ref<HTMLDivElement | null>(null)
 const groupLabels = { short: '短线', mid: '中线', long: '长线' }
 const fields = ref<Record<string, ScreenField>>({})
 
@@ -105,9 +109,34 @@ async function sync(action: 'load' | 'generate' | 'force' = 'load') {
     hasLoaded.value = true
   } finally {
     pending.value = null
+    await nextTick()
+    emit('ready')
   }
 }
 onActivated(() => { void sync(); void loadFields() })
+
+function captureView() {
+  return { open: historyOpen.value, left: historyTable.value?.scrollLeft ?? 0 }
+}
+
+async function restoreView(view?: ReturnType<typeof captureView>, date?: string) {
+  if (view) historyOpen.value = view.open
+  else if (date && date !== current.value?.trade_date) historyOpen.value = true
+  await nextTick()
+  const table = historyTable.value
+  if (table && view) table.scrollLeft = view.left
+  if (!view && date) {
+    const column = Array.from(table?.querySelectorAll<HTMLElement>('[data-pick-date]') ?? [])
+      .find(cell => cell.dataset.pickDate === date)
+    if (table && column) table.scrollLeft += column.getBoundingClientRect().left - table.getBoundingClientRect().left
+    const anchor = column ?? (date === current.value?.trade_date ? currentCard.value : table)
+    anchor?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  return hasLoaded.value
+}
+
+const currentCard = ref<HTMLElement | null>(null)
+defineExpose({ captureView, restoreView })
 </script>
 
 <template>
@@ -119,7 +148,7 @@ onActivated(() => { void sync(); void loadFields() })
       </div>
     </header>
 
-    <section class="picks-card">
+    <section ref="currentCard" class="picks-card">
       <div class="batch-header">
         <div>
           <h3>{{ current?.target_is_today ? '今日早盘' : '下一交易日早盘' }} <span v-if="current" class="target-date">{{ current.for_date ?? '目标日期待确认' }}</span></h3>
@@ -160,7 +189,7 @@ onActivated(() => { void sync(); void loadFields() })
             <span v-if="pick.intent" class="intent-badge" :class="intentTone(pick.intent)">{{ pick.intent.action }}</span>
             <span class="mode">{{ operationMode(pick) }}</span>
             <span v-if="pick.industry" class="muted">{{ pick.industry }}</span>
-            <button class="btn ghost stock-open" :aria-label="`查看个股：${pick.name} ${pick.symbol}`" @click="emit('select', pick.symbol)">查看个股</button>
+            <button class="btn ghost stock-open" :aria-label="`查看个股：${pick.name} ${pick.symbol}`" @click="emit('select', { symbol: pick.symbol, name: pick.name, date: current?.trade_date })">查看个股</button>
           </div>
           <details class="pick-details">
             <summary>查看详情</summary>
@@ -232,7 +261,7 @@ onActivated(() => { void sync(); void loadFields() })
         历史清单加载失败：{{ historyError }}<template v-if="history">（下方为上次加载的历史）</template>
       </p>
       <p v-else-if="hasLoaded && !history?.days.length" class="muted">暂无历史交易日。</p>
-      <div v-if="historyOpen && history?.days.length" class="history-table-wrap">
+      <div v-if="historyOpen && history?.days.length" ref="historyTable" class="history-table-wrap">
         <table class="history-table">
           <thead>
             <tr>
@@ -241,7 +270,7 @@ onActivated(() => { void sync(); void loadFields() })
           </thead>
           <tbody>
             <tr>
-              <td v-for="day in history.days" :key="day.trade_date" class="history-date-cell">
+              <td v-for="day in history.days" :key="day.trade_date" :data-pick-date="day.trade_date" class="history-date-cell">
                 <div class="history-target">
                   目标 {{ day.for_date || '—' }}
                   <span v-if="day.picks.length" class="history-avg">
@@ -250,7 +279,7 @@ onActivated(() => { void sync(); void loadFields() })
                 </div>
                 <div v-if="day.picks.length" class="history-picks">
                   <div v-for="pick in day.picks" :key="pick.id" class="history-pick">
-                    <button class="history-stock" @click="emit('select', pick.symbol)">
+                    <button class="history-stock" @click="emit('select', { symbol: pick.symbol, name: pick.name, date: day.trade_date })">
                       {{ pick.name }} <span class="muted">{{ pick.symbol }}</span>
                     </button>
                     <div class="history-pick-meta">

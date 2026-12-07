@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import type { FactorTab } from '../navigation'
 import FactorLibraryPanel from './FactorLibraryPanel.vue'
 import FactorMinePanel from './FactorMinePanel.vue'
 import FactorPanel from './FactorPanel.vue'
 import FactorPortfolioPanel from './FactorPortfolioPanel.vue'
 import FactorZooPanel from './FactorZooPanel.vue'
 
-type FactorTab = 'library' | 'evaluate' | 'mine' | 'zoo' | 'portfolio'
-
-const tab = ref<FactorTab>('evaluate')
+defineProps<{ tab: FactorTab }>()
+const emit = defineEmits<{ (e: 'tab', value: FactorTab): void }>()
 const presetFactor = ref('')
 
 const tabs: Array<{ key: FactorTab; label: string }> = [
@@ -20,12 +20,12 @@ const tabs: Array<{ key: FactorTab; label: string }> = [
 ]
 
 function openZoo() {
-  tab.value = 'zoo'
+  emit('tab', 'zoo')
 }
 
 function openPortfolio(name: string) {
   presetFactor.value = name
-  tab.value = 'portfolio'
+  emit('tab', 'portfolio')
 }
 </script>
 
@@ -40,7 +40,7 @@ function openPortfolio(name: string) {
         class="chip"
         :class="{ active: tab === item.key }"
         :aria-selected="tab === item.key"
-        @click="tab = item.key"
+        @click="emit('tab', item.key)"
       >
         {{ item.label }}
       </button>

@@ -37,29 +37,34 @@
 /* 閻ц棄銇夐敍姘閻х晫鐒婇棃?+ 閻у€熷闂堛垺婢橀敍灞惧畾鐠哄矁澹婇崝鐘崇箒娴犮儰绻氱拠浣割嚠濮ｆ柨瀹抽妴?*/
 [data-theme='light'] {
   color-scheme: light;
-  --bg: #f6f7f9;
-  --bg-soft: #eef1f5;
+  --bg: #f5f7f8;
+  --bg-soft: #f5f7f8;
   --panel: #ffffff;
-  --panel-2: #f7f9fb;
-  --border: #d5dce5;
-  --border-soft: #e4e9ef;
-  --text: #17212b;
-  --text-soft: #384653;
-  --muted: #667585;
-  --accent: #1f6fd0;
-  --accent-text: #14508f;
-  --accent-soft: rgba(31, 111, 208, 0.1);
-  --accent-soft-2: rgba(31, 111, 208, 0.18);
-  --accent-line: rgba(31, 111, 208, 0.4);
+  --panel-2: #f1f5f5;
+  --border: #cad5d7;
+  --border-soft: #dce4e5;
+  --text: #18242b;
+  --text-soft: #384951;
+  --muted: #516369;
+  --accent: #176b70;
+  --accent-text: #14595d;
+  --accent-soft: #e8f2f1;
+  --accent-soft-2: #dbeceb;
+  --accent-line: #90b9b8;
   --up: #d23b3b;
   --down: #0e8f5d;
   --warn: #b07312;
   --warn-text: #7a4f06;
   --up-text: #9f1f1f;
   --code-bg: rgba(23, 33, 43, 0.06);
-  --scroll-thumb: #c2ccd7;
-  --bg-glow: rgba(31, 111, 208, 0.05);
-  --shadow: 0 8px 24px rgba(20, 35, 50, 0.08);
+  --scroll-thumb: var(--border);
+  --bg-glow: transparent;
+  --shadow: none;
+  --notebook-title: 24px;
+  --notebook-heading: 18px;
+  --notebook-prose: 15px;
+  --notebook-measure: 42em;
+  --notebook-leading: 1.7;
 }
 
 * {
@@ -2336,6 +2341,10 @@ details.note summary {
   gap: 3px;
 }
 
+.nav-list > .nav-utility {
+  margin-top: auto;
+}
+
 .nav-item {
   position: relative;
   display: flex;
@@ -2536,6 +2545,7 @@ details.note summary {
 .index-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-block-start: 16px;
   gap: 12px;
 }
 
@@ -2576,6 +2586,10 @@ details.note summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+
+.index-grid + .market-grid {
+  margin-block-start: 16px;
 }
 
 .market-card {

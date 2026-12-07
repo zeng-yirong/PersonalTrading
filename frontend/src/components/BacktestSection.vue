@@ -28,6 +28,8 @@ defineExpose({ runWith, playStrategy })
 
 <template>
   <div class="section-stack">
-    <BacktestPanel ref="backtest" @select="emit('select', $event)" @context="emit('context', $event)" />
+    <BacktestPanel ref="backtest" @select="emit('select', $event)" @context="emit('context', $event)">
+      <template #actions><slot name="actions" /></template>
+    </BacktestPanel>
   </div>
 </template>

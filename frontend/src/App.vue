@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import { applyTheme, readTheme } from './theme'
+import { readAppLocation, readViewState, workspaceFor, writeLocation } from './navigation'
+import type { AgentTab, AppLocation, FactorTab, MarketTab, StrategyTab, TopicTab, ViewState } from './navigation'
 import type {
   MarketOverview,
   SearchResult,
@@ -23,14 +25,22 @@ import SectionBoundary from './components/SectionBoundary.vue'
 import StockContextMenu from './components/StockContextMenu.vue'
 import StockDetail from './components/StockDetail.vue'
 import TopicSection from './components/TopicSection.vue'
+import TodayPanel from './components/TodayPanel.vue'
 
 const theme = ref<ThemeMode>(readTheme())
-const section = ref<SectionKey>('market')
-const topicTab = ref<'single' | 'overall' | 'daily'>('daily')
-const detailSymbol = ref<string | null>(null)
-const detailKind = ref<'stock' | 'index'>('stock')
-const currentSymbol = ref<string | null>(null)
-const currentName = ref('')
+const initial = readAppLocation()
+const section = ref<SectionKey>(initial.section)
+const topicTab = ref(initial.topicTab)
+const marketTab = ref<MarketTab>(initial.marketTab ?? 'overview')
+const strategyTab = ref<StrategyTab>(initial.strategyTab ?? 'screen')
+const agentTab = ref<AgentTab>(initial.agentTab ?? 'deep')
+const factorTab = ref<FactorTab>(initial.factorTab ?? 'evaluate')
+const workspace = computed(() => workspaceFor(section.value))
+const returnTo = ref<ViewState['returnTo']>(readViewState()?.returnTo)
+const detailSymbol = ref<string | null>(initial.detail?.symbol ?? null)
+const detailKind = ref(initial.detail?.kind ?? 'stock')
+const currentSymbol = ref<string | null>(detailSymbol.value ?? initial.researchSymbol ?? null)
+const currentName = ref(readViewState()?.name ?? '')
 
 const watchlist = ref<WatchlistItem[]>([])
 const overview = ref<MarketOverview | null>(null)
@@ -42,7 +52,53 @@ const watchBusy = ref(false)
 const toast = ref('')
 
 const contentScroll = ref<HTMLDivElement | null>(null)
-let savedSectionScroll = 0
+const picksPanel = ref<InstanceType<typeof PicksPanel> | null>(null)
+const detailPanel = ref<InstanceType<typeof StockDetail> | null>(null)
+const detailView = ref(readViewState()?.detailView)
+
+type WorkspaceLink =
+  | { label: string; section: 'topic'; tab: TopicTab }
+  | { label: string; section: 'strategy'; tab: StrategyTab }
+  | { label: string; section: 'today' | 'picks' | 'agent' | 'factor'; tab?: never }
+
+const workspaceLinks = computed<WorkspaceLink[]>(() => {
+  if (workspace.value === 'today') return [
+    { label: '今日简报', section: 'today' }, { label: '今日推荐', section: 'picks' },
+  ]
+  if (workspace.value === 'topic') return [
+    { label: '今日复盘', section: 'topic', tab: 'daily' },
+    { label: '主题研究', section: 'topic', tab: 'single' },
+    { label: '整体研究', section: 'topic', tab: 'overall' },
+    { label: '个股推演', section: 'agent' },
+  ]
+  if (workspace.value === 'strategy') return [
+    { label: '选股', section: 'strategy', tab: 'screen' },
+    { label: '回测', section: 'strategy', tab: 'backtest' },
+    { label: '策略库', section: 'strategy', tab: 'library' },
+    { label: '因子研究', section: 'factor' },
+  ]
+  return []
+})
+
+function isWorkspaceLinkActive(link: WorkspaceLink) {
+  return link.section === section.value
+    && (link.section !== 'topic' || link.tab === topicTab.value)
+    && (link.section !== 'strategy' || link.tab === strategyTab.value)
+}
+
+function openWorkspaceLink(link: WorkspaceLink) {
+  if (link.section === 'topic') navigate('topic', link.tab)
+  else if (link.section === 'strategy') {
+    if (!isWorkspaceLinkActive(link)) transition({
+      ...locationNow(), section: 'strategy', strategyTab: link.tab,
+    })
+  } else navigate(link.section)
+}
+let navigationId = 0
+let pendingPicksRestore: (() => void) | undefined
+let closingDetail = false
+let pickDate = initial.pickDate
+const priorScrollRestoration = window.history.scrollRestoration
 
 const menu = reactive({
   open: false,
@@ -115,20 +171,90 @@ async function loadOverview() {
   }
 }
 
-function openDetail(symbol: string, name = '', kind: 'stock' | 'index' = 'stock') {
+function locationNow(): AppLocation {
+  return {
+    section: section.value,
+    topicTab: topicTab.value,
+    marketTab: marketTab.value,
+    strategyTab: strategyTab.value,
+    agentTab: agentTab.value,
+    factorTab: factorTab.value,
+    researchSymbol: section.value === 'agent' ? currentSymbol.value ?? undefined : undefined,
+    pickDate,
+    ...(detailSymbol.value ? { detail: { symbol: detailSymbol.value, kind: detailKind.value } } : {}),
+  }
+}
+
+function captureLocation(date = pickDate) {
+  const view: ViewState = { ...readViewState(), top: contentScroll.value?.scrollTop ?? 0 }
+  if (section.value === 'picks' && !detailSymbol.value) view.picks = picksPanel.value?.captureView()
+  if (detailSymbol.value) view.detailView = detailPanel.value?.captureView()
+  writeLocation('replace', { ...locationNow(), pickDate: date }, view)
+}
+
+function restoreLocation(location: AppLocation, view?: ViewState) {
+  const id = ++navigationId
+  pendingPicksRestore = undefined
+  section.value = location.section
+  if (location.section === 'topic') topicTab.value = location.topicTab
+  if (location.section === 'market') marketTab.value = location.marketTab ?? 'overview'
+  if (location.section === 'strategy') strategyTab.value = location.strategyTab ?? 'screen'
+  if (location.section === 'agent') agentTab.value = location.agentTab ?? 'deep'
+  if (location.section === 'factor') factorTab.value = location.factorTab ?? 'evaluate'
+  returnTo.value = view?.returnTo
+  pickDate = location.pickDate
+  detailKind.value = location.detail?.kind ?? 'stock'
+  detailView.value = view?.detailView
+  detailSymbol.value = location.detail?.symbol ?? null
+  if (location.detail) {
+    currentSymbol.value = location.detail.symbol
+    currentName.value = view?.name || watchlistName(location.detail.symbol)
+  } else if (location.section === 'agent') {
+    currentSymbol.value = location.researchSymbol ?? null
+    currentName.value = view?.name || (currentSymbol.value ? watchlistName(currentSymbol.value) : '')
+  }
+  menu.open = false
+  const restore = async (allowRetry = true) => {
+    if (id !== navigationId) return
+    let picksReady = true
+    if (location.section === 'picks' && !location.detail) {
+      picksReady = await picksPanel.value?.restoreView(view?.picks, location.pickDate) ?? false
+    }
+    if (id !== navigationId || !contentScroll.value) return
+    if (view?.picks || !location.pickDate || location.detail) {
+      contentScroll.value.scrollTop = view?.top ?? 0
+    }
+    // On reload the recommendation rows may not exist yet; retry when they arrive.
+    if (allowRetry && !picksReady) {
+      pendingPicksRestore = () => { void restore(false) }
+    }
+  }
+  void nextTick(restore)
+}
+
+function onPicksReady() {
+  const retry = pendingPicksRestore
+  pendingPicksRestore = undefined
+  retry?.()
+}
+
+function onPopState() {
+  closingDetail = false
+  restoreLocation(readAppLocation(), readViewState())
+}
+
+function openDetail(symbol: string, name = '', kind: 'stock' | 'index' = 'stock', date?: string) {
   // 指数代码带交易所后缀（000300.SH），不能像个股那样去掉
   const target = kind === 'index' ? symbol : bareSymbol(symbol)
   if (!target) return
-  detailKind.value = kind
-  savedSectionScroll = contentScroll.value?.scrollTop ?? 0
-  currentSymbol.value = target
-  currentName.value = name || watchlistName(target)
-  detailSymbol.value = target
-  menu.open = false
+  if (detailSymbol.value === target && detailKind.value === kind) return
+  const fromDetail = Boolean(detailSymbol.value)
+  const view: ViewState = { top: 0, name, hasListEntry: !fromDetail || readViewState()?.hasListEntry }
+  captureLocation(date)
+  const next = { ...locationNow(), pickDate: date ?? pickDate, detail: { symbol: target, kind } }
+  writeLocation(fromDetail ? 'replace' : 'push', next, view)
   error.value = ''
-  void nextTick(() => {
-    contentScroll.value?.scrollTo({ top: 0 })
-  })
+  restoreLocation(next, view)
 }
 
 function onSelectSymbol(symbol: string) {
@@ -139,12 +265,19 @@ function onSelectRef(payload: StockRef) {
   openDetail(payload.symbol, payload.name, payload.kind ?? 'stock')
 }
 
+function onPickSelect(pick: { symbol: string; name: string; date?: string }) {
+  openDetail(pick.symbol, pick.name, 'stock', pick.date)
+}
+
 function closeDetail() {
-  detailSymbol.value = null
-  menu.open = false
-  void nextTick(() => {
-    if (contentScroll.value) contentScroll.value.scrollTop = savedSectionScroll
-  })
+  if (closingDetail) return
+  if (readViewState()?.hasListEntry) {
+    goBack()
+    return
+  }
+  const next = { ...locationNow(), detail: undefined }
+  writeLocation('replace', next, { top: 0 })
+  restoreLocation(next)
 }
 
 function toggleCurrentWatch() {
@@ -153,40 +286,74 @@ function toggleCurrentWatch() {
   void toggleWatch(symbol, currentName.value)
 }
 
-function startResearch() {
-  if (!currentSymbol.value || detailKind.value === 'index') return
-  detailSymbol.value = null
-  menu.open = false
-  section.value = 'agent'
-  void nextTick(() => {
-    contentScroll.value?.scrollTo({ top: 0 })
-  })
+function transition(location: AppLocation, view: ViewState = { top: 0 }, replace = false) {
+  if (!replace) captureLocation()
+  writeLocation(replace ? 'replace' : 'push', location, view)
+  restoreLocation(location, view)
 }
 
-function onAgentSelect(payload: StockRef) {
+function startResearch(tab: AgentTab = 'deep') {
+  if (!detailSymbol.value || detailKind.value === 'index') return
+  transition(
+    { section: 'agent', topicTab: topicTab.value, agentTab: tab, researchSymbol: detailSymbol.value },
+    { top: 0, name: currentName.value, returnTo: 'detail' },
+  )
+}
+
+function onAgentSelect(payload: StockRef, tab = agentTab.value) {
   const target = bareSymbol(payload.symbol)
   if (!target) return
-  currentSymbol.value = target
-  currentName.value = payload.name || watchlistName(target)
-  detailSymbol.value = null
-  section.value = 'agent'
-  void nextTick(() => {
-    contentScroll.value?.scrollTo({ top: 0 })
-  })
+  changeAgentTab(tab, target, payload.name)
 }
 
-function navigate(next: SectionKey) {
-  section.value = next
-  detailSymbol.value = null
-  menu.open = false
-  void nextTick(() => {
-    contentScroll.value?.scrollTo({ top: 0 })
-  })
+function changeAgentTab(tab: AgentTab, symbol = currentSymbol.value, name = currentName.value) {
+  if (tab === agentTab.value && symbol === currentSymbol.value) return
+  const location = { ...locationNow(), agentTab: tab, researchSymbol: symbol ?? undefined }
+  // Keep the originating detail immediately behind all modes of this research visit.
+  transition(location, { top: 0, name, returnTo: returnTo.value }, returnTo.value === 'detail')
+}
+
+function backToDetail() {
+  if (returnTo.value === 'detail') goBack()
+  else if (currentSymbol.value) {
+    const location: AppLocation = {
+      section: 'market', topicTab: topicTab.value, marketTab: marketTab.value,
+      detail: { symbol: currentSymbol.value, kind: 'stock' },
+    }
+    transition(location, { top: 0, name: currentName.value }, true)
+  }
+}
+
+function goBack() {
+  if (closingDetail) return
+  captureLocation()
+  closingDetail = true
+  window.history.back()
+}
+
+function changeMarketTab(tab: MarketTab) {
+  if (tab !== marketTab.value) transition({ ...locationNow(), marketTab: tab })
+}
+
+function changeStrategyTab(tab: StrategyTab, from?: 'screen' | 'library') {
+  if (tab !== strategyTab.value) transition({ ...locationNow(), strategyTab: tab }, { top: 0, returnTo: from })
+}
+
+function changeFactorTab(tab: FactorTab) {
+  if (tab !== factorTab.value) transition({ ...locationNow(), factorTab: tab })
+}
+
+function navigate(next: SectionKey, tab = topicTab.value) {
+  if (next === section.value && !detailSymbol.value && (next !== 'topic' || tab === topicTab.value)) return
+  transition({
+    section: next, topicTab: tab, marketTab: marketTab.value, strategyTab: strategyTab.value,
+    agentTab: agentTab.value, factorTab: factorTab.value,
+    researchSymbol: next === 'agent' ? currentSymbol.value ?? undefined : undefined,
+  }, { top: 0, name: next === 'agent' ? currentName.value : undefined })
 }
 
 function openDaily() {
-  topicTab.value = 'daily'
-  navigate('topic')
+  navigate('topic', 'daily')
 }
 
 async function addToWatchlist(payload: StockRef) {
@@ -307,6 +474,9 @@ function onResize() {
 }
 
 onMounted(() => {
+  window.history.scrollRestoration = 'manual'
+  window.addEventListener('popstate', onPopState)
+  restoreLocation(initial, readViewState())
   void loadWatchlist()
   void loadOverview()
   window.addEventListener('keydown', onKeydown)
@@ -316,6 +486,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.history.scrollRestoration = priorScrollRestoration
+  window.removeEventListener('popstate', onPopState)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerdown', onPointerDown)
   window.removeEventListener('scroll', onScroll, true)
@@ -327,7 +499,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-frame">
     <AppSidebar
-      :section="section"
+      :section="workspace"
       :theme="theme"
       :as-of="overview?.as_of || ''"
       @navigate="navigate"
@@ -339,10 +511,29 @@ onBeforeUnmount(() => {
         <div v-if="error" class="error-bar">{{ error }}</div>
 
         <div v-show="!detailSymbol" class="section-host">
+          <nav v-if="workspaceLinks.length" class="strategy-tabs workspace-tabs" aria-label="工作区导航">
+            <button
+              v-for="link in workspaceLinks"
+              :key="link.label"
+              type="button"
+              class="strategy-tab"
+              :class="{ active: isWorkspaceLinkActive(link) }"
+              :aria-current="isWorkspaceLinkActive(link) ? 'page' : undefined"
+              @click="openWorkspaceLink(link)"
+            >{{ link.label }}</button>
+          </nav>
           <SectionBoundary :section-key="section">
-            <KeepAlive :max="8">
+            <KeepAlive :max="9">
+            <TodayPanel
+              v-if="section === 'today'"
+              :market-as-of="overview?.as_of || ''"
+              @daily="openDaily"
+              @picks="navigate('picks')"
+            />
             <MarketsPanel
-              v-if="section === 'market'"
+              v-else-if="section === 'market'"
+              :tab="marketTab"
+              @tab="changeMarketTab"
               :overview="overview"
               :overview-loading="overviewLoading"
               :overview-error="overviewError"
@@ -360,10 +551,14 @@ onBeforeUnmount(() => {
             />
             <StrategyPanel
               v-else-if="section === 'strategy'"
+              :tab="strategyTab"
+              :backtest-origin="returnTo === 'screen' || returnTo === 'library' ? returnTo : undefined"
+              @tab="changeStrategyTab"
+              @return-source="goBack"
               @select="onSelectSymbol"
               @context="openContext"
             />
-            <PicksPanel v-else-if="section === 'picks'" @select="onSelectSymbol" />
+            <PicksPanel v-else-if="section === 'picks'" ref="picksPanel" @select="onPickSelect" @ready="onPicksReady" />
             <PaperPanel
               v-else-if="section === 'paper'"
               @select="onSelectSymbol"
@@ -371,15 +566,19 @@ onBeforeUnmount(() => {
             />
             <TopicSection
               v-else-if="section === 'topic'"
-              v-model:active-tab="topicTab"
+              :active-tab="topicTab"
               @context="openContext"
             />
-            <FactorSection v-else-if="section === 'factor'" />
+            <FactorSection v-else-if="section === 'factor'" :tab="factorTab" @tab="changeFactorTab" />
             <AgentSection
               v-else-if="section === 'agent'"
               :symbol="currentSymbol"
               :name="currentName"
+              :view="agentTab"
+              :return-to-detail="returnTo === 'detail'"
               @select="onAgentSelect"
+              @tab="changeAgentTab"
+              @return-detail="backToDetail"
             />
             <OpsPanel v-else />
             </KeepAlive>
@@ -388,7 +587,10 @@ onBeforeUnmount(() => {
 
         <StockDetail
           v-if="detailSymbol"
+          :key="`${detailKind}:${detailSymbol}`"
+          ref="detailPanel"
           :symbol="detailSymbol"
+          :initial-view="detailView"
           :kind="detailKind"
           :name="currentName"
           :watching="detailWatching"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import type { AgentTab } from '../navigation'
 import { api } from '../api'
 import type { SearchResult, StockRef } from '../types'
 import AgentPanel from './AgentPanel.vue'
@@ -9,17 +10,20 @@ import ResearchPanel from './ResearchPanel.vue'
 defineProps<{
   symbol: string | null
   name: string
+  view: AgentTab
+  returnToDetail: boolean
 }>()
 
 const emit = defineEmits<{
-  (e: 'select', payload: StockRef): void
+  (e: 'select', payload: StockRef, view?: AgentTab): void
+  (e: 'tab', view: AgentTab): void
+  (e: 'return-detail'): void
 }>()
 
 const query = ref('')
 const results = ref<SearchResult[]>([])
 const searching = ref(false)
 const searchError = ref('')
-const view = ref<'deep' | 'quick' | 'scan'>('deep')
 
 async function search() {
   const text = query.value.trim()
@@ -43,8 +47,7 @@ function pick(item: SearchResult) {
 }
 
 function onScanSelect(payload: StockRef) {
-  view.value = 'quick'
-  emit('select', payload)
+  emit('select', payload, 'quick')
 }
 </script>
 
@@ -59,6 +62,9 @@ function onScanSelect(payload: StockRef) {
             <template v-else>输入代码或名称，选中后下方直接开跑</template>
           </div>
         </div>
+        <button v-if="returnToDetail || symbol" class="btn ghost" @click="emit('return-detail')">
+          返回个股详情
+        </button>
       </div>
       <div class="agent-pick-row">
         <input
@@ -92,7 +98,7 @@ function onScanSelect(payload: StockRef) {
         type="button"
         class="chip"
         :class="{ active: view === 'deep' }"
-        @click="view = 'deep'"
+        @click="emit('tab', 'deep')"
       >
         深度模式
       </button>
@@ -100,7 +106,7 @@ function onScanSelect(payload: StockRef) {
         type="button"
         class="chip"
         :class="{ active: view === 'quick' }"
-        @click="view = 'quick'"
+        @click="emit('tab', 'quick')"
       >
         技术快诊
       </button>
@@ -108,7 +114,7 @@ function onScanSelect(payload: StockRef) {
         type="button"
         class="chip"
         :class="{ active: view === 'scan' }"
-        @click="view = 'scan'"
+        @click="emit('tab', 'scan')"
       >
         批量快诊
       </button>
