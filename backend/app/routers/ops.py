@@ -12,12 +12,25 @@ from app.data import fingerprint, store
 from app.data.backfill import BackfillError
 from app.data.backfill import run as run_backfill
 from app.data.datasets import BY_NAME
-from app.ops import health, ledger
+from app.ops import health, ledger, skill_history
 from app.ops import review as review_job
 
 router = APIRouter(prefix="/api", tags=["ops"])
 
 KINDS = ("推演", "主题", "回测", "成交")
+
+
+@router.get("/ops/skills")
+def ops_skills() -> list[dict[str, Any]]:
+    return skill_history.catalog()
+
+
+@router.get("/ops/skills/{skill_id}")
+def ops_skill_detail(skill_id: str) -> dict[str, Any]:
+    result = skill_history.detail(skill_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Skill 不存在")
+    return result
 
 
 @router.get("/ledger/chain/{run_id}")

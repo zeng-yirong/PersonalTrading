@@ -17,6 +17,12 @@ from app import exits
 
 
 # ------------------------------------------------------------------ 规则本身
+def test_preregistered_mid_stop_is_a_preset_not_the_default():
+    assert exits.PREREGISTERED_MID_STOP_LOSS_PCT == 10.0
+    assert exits.recommended("mid") == exits.parse({"stop_loss_pct": 10})
+    assert not exits.parse({}).active
+
+
 def test_zero_means_off_and_an_empty_rule_never_fires():
     rule = exits.parse({})
     assert not rule.active

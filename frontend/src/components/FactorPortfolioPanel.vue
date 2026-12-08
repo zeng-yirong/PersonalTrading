@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
-import * as echarts from 'echarts'
+import * as echarts from '../charts'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import type { FactorLibraryItem, FactorPortfolioResult } from '../types'

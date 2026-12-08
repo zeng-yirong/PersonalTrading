@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
-import * as echarts from 'echarts'
+import * as echarts from '../charts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import MetricHelp from './MetricHelp.vue'
+import ResearchCommentary from './ResearchCommentary.vue'
 import type {
   FactorIcPoint,
   FactorMeta,
@@ -800,6 +801,11 @@ onChartThemeChange(() => {
           </div>
         </div>
 
+        <ResearchCommentary
+          :key="`${result.id}:${selectedFactor.name}`"
+          label="复核当前因子"
+          :request="() => api.factorCommentary(result!.id, selectedFactor!.name)"
+        />
         <div class="factor-charts">
           <div class="factor-chart-block">
             <div class="factor-chart-title">IC 时序（逐截面秩相关，虚线为零轴）</div>

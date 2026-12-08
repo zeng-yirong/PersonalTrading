@@ -3,10 +3,57 @@ import type { SectionKey, StockRange } from './types'
 export type TopicTab = 'single' | 'overall' | 'daily'
 export type MarketTab = 'overview' | 'watchlist' | 'universe'
 export type StrategyTab = 'screen' | 'backtest' | 'library'
+export type PaperTab = 'positions' | 'review' | 'evolution'
+export type OpsTab = 'ledger' | 'cost' | 'health' | 'memory' | 'experience' | 'skills'
 export type AgentTab = 'deep' | 'quick' | 'scan'
 export type FactorTab = 'library' | 'evaluate' | 'mine' | 'zoo' | 'portfolio'
 export type SecurityKind = 'stock' | 'index'
 export type WorkspaceKey = Exclude<SectionKey, 'picks' | 'agent' | 'factor'>
+
+export type WorkspaceLink =
+  | { label: string; section: 'topic'; tab: TopicTab }
+  | { label: string; section: 'strategy'; tab: StrategyTab }
+  | { label: string; section: 'market'; tab: MarketTab }
+  | { label: string; section: 'paper'; tab: PaperTab }
+  | { label: string; section: 'ops'; tab: OpsTab }
+  | { label: string; section: 'today' | 'picks' | 'agent' | 'factor'; tab?: never }
+
+export const workspaceLinks: Readonly<Record<WorkspaceKey, readonly WorkspaceLink[]>> = {
+  today: [
+    { label: '今日简报', section: 'today' },
+    { label: '今日推荐', section: 'picks' },
+  ],
+  market: [
+    { label: '大盘', section: 'market', tab: 'overview' },
+    { label: '自选', section: 'market', tab: 'watchlist' },
+    { label: '全市场', section: 'market', tab: 'universe' },
+  ],
+  topic: [
+    { label: '今日复盘', section: 'topic', tab: 'daily' },
+    { label: '主题研究', section: 'topic', tab: 'single' },
+    { label: '整体研究', section: 'topic', tab: 'overall' },
+    { label: '个股推演', section: 'agent' },
+  ],
+  strategy: [
+    { label: '选股', section: 'strategy', tab: 'screen' },
+    { label: '回测', section: 'strategy', tab: 'backtest' },
+    { label: '策略库', section: 'strategy', tab: 'library' },
+    { label: '因子研究', section: 'factor' },
+  ],
+  paper: [
+    { label: '持仓与计划', section: 'paper', tab: 'positions' },
+    { label: '每日复盘', section: 'paper', tab: 'review' },
+    { label: '策略演化', section: 'paper', tab: 'evolution' },
+  ],
+  ops: [
+    { label: '账本', section: 'ops', tab: 'ledger' },
+    { label: '成本', section: 'ops', tab: 'cost' },
+    { label: '数据健康', section: 'ops', tab: 'health' },
+    { label: '记忆', section: 'ops', tab: 'memory' },
+    { label: '经验', section: 'ops', tab: 'experience' },
+    { label: 'Skill 管理', section: 'ops', tab: 'skills' },
+  ],
+}
 
 export function workspaceFor(section: SectionKey): WorkspaceKey {
   if (section === 'picks') return 'today'
@@ -24,6 +71,8 @@ export interface AppLocation {
   topicTab: TopicTab
   marketTab?: MarketTab
   strategyTab?: StrategyTab
+  paperTab?: PaperTab
+  opsTab?: OpsTab
   agentTab?: AgentTab
   factorTab?: FactorTab
   researchSymbol?: string
@@ -44,6 +93,8 @@ const sections: readonly SectionKey[] = ['today', 'market', 'strategy', 'picks',
 const topicTabs: readonly TopicTab[] = ['daily', 'single', 'overall']
 const marketTabs: readonly MarketTab[] = ['overview', 'watchlist', 'universe']
 const strategyTabs: readonly StrategyTab[] = ['screen', 'backtest', 'library']
+const paperTabs: readonly PaperTab[] = ['positions', 'review', 'evolution']
+const opsTabs: readonly OpsTab[] = ['ledger', 'cost', 'health', 'memory', 'experience', 'skills']
 const agentTabs: readonly AgentTab[] = ['deep', 'quick', 'scan']
 const factorTabs: readonly FactorTab[] = ['library', 'evaluate', 'mine', 'zoo', 'portfolio']
 
@@ -64,6 +115,8 @@ export function readAppLocation(url = new URL(window.location.href)): AppLocatio
     topicTab,
     marketTab: marketTabs.find(key => key === tab) ?? 'overview',
     strategyTab: strategyTabs.find(key => key === tab) ?? 'screen',
+    paperTab: paperTabs.find(key => key === tab) ?? 'positions',
+    opsTab: opsTabs.find(key => key === tab) ?? 'ledger',
     agentTab: agentTabs.find(key => key === tab) ?? 'deep',
     factorTab: factorTabs.find(key => key === tab) ?? 'evaluate',
     ...(validSymbol && (isResearch ? { researchSymbol: validSymbol } : { detail: { symbol: validSymbol, kind } })),
@@ -78,7 +131,7 @@ export function appUrl(location: AppLocation) {
   if (location.section !== 'today' || location.detail) params.set('section', location.section)
   const tab = {
     topic: location.topicTab, market: location.marketTab, strategy: location.strategyTab, agent: location.agentTab,
-    today: undefined, picks: undefined, paper: undefined, factor: location.factorTab, ops: undefined,
+    today: undefined, picks: undefined, paper: location.paperTab, factor: location.factorTab, ops: location.opsTab,
   }[location.section]
   if (tab) params.set('tab', tab)
   if (location.detail) {

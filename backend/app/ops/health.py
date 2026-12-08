@@ -8,13 +8,15 @@ recent median is a broken day, not a market event.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 from app.data import fingerprint, store
 
 # (table, label, expected lag in trading days, date column)
 CALENDAR_MIN_DAYS = 25          # 少于这个剩余交易日数，T+20 复盘开始断档
+MARKET_TZ = timezone(timedelta(hours=8))
+SYNC_DUE = time(18, 30)  # 18:00 日更启动，预留 30 分钟写入
 TABLES: tuple[tuple[str, str, int, str], ...] = (
     ("daily", "日线", 0, "trade_date"),
     ("daily_basic", "每日指标", 0, "trade_date"),
@@ -36,45 +38,49 @@ TABLES: tuple[tuple[str, str, int, str], ...] = (
 )
 
 
-def snapshot() -> dict[str, Any]:
+def snapshot(*, now: datetime | None = None) -> dict[str, Any]:
+    now = now.astimezone(MARKET_TZ) if now is not None else datetime.now(MARKET_TZ)
     with store.session(read_only=True) as conn:
-        as_of = conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
-        if as_of is None:
-            return {
-                "as_of": None,
-                "tables": [],
-                "issues": ["面板为空，请先运行 scripts/sync_market.py"],
-                "checked_at": _now(),
-            }
-        tables = [_table(conn, name, label, lag, column) for name, label, lag, column in TABLES]
+        as_of = (conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
+                 if store.table_exists(conn, "daily") else None)
+        tables = [_table(conn, name, label, lag, column, as_of) for name, label, lag, column in TABLES]
         issues, partial = _partial_days(conn)
         recent = _recent_sync(conn)
-        calendar = _calendar_coverage(conn, as_of)
+        calendar = _calendar_coverage(conn, as_of or now.date())
+        expected, panel_lag = _panel_freshness(conn, as_of, now, calendar["last"])
 
     stale = [item for item in tables if item["status"] == "stale"]
     empty = [item for item in tables if item["status"] == "empty"]
+    missing = [item for item in tables if item["status"] == "missing"]
     issues = [
-        f"{item['label']}（{item['table']}）滞后 {item['lag_days']} 个交易日" for item in stale
-    ] + [f"{item['label']}（{item['table']}）没有数据" for item in empty] + issues
+        f"{item['label']}（{item['table']}）比面板日线滞后 {item['lag_days']} 个交易日" for item in stale
+    ] + [f"{item['label']}（{item['table']}）没有数据" for item in empty
+    ] + [f"{item['label']}（{item['table']}）缺表" for item in missing] + issues
+    if expected is None:
+        issues.insert(0, "交易日历覆盖不足，无法判断应同步的交易日")
+    elif panel_lag:
+        issues.insert(0, f"行情面板滞后 {panel_lag} 个交易日：应同步到 {expected}，日线仅到 {as_of}")
     if calendar["open_days_left"] < CALENDAR_MIN_DAYS:
         issues.append(
             f"交易日历只覆盖到 {calendar['last']}，仅剩 {calendar['open_days_left']} 个交易日；"
             "T+5/T+20 复盘会从那里断档（日更会自动重试刷新）"
         )
     return {
-        "as_of": as_of.isoformat(),
-        "checked_at": _now(),
+        "as_of": as_of.isoformat() if as_of else None,
+        "expected_as_of": expected.isoformat() if expected else None,
+        "panel_lag_days": panel_lag,
+        "checked_at": now.isoformat(timespec="seconds"),
         "tables": tables,
         "calendar": calendar,
         "partial_days": partial,
         "recent_sync": recent,
         "issues": issues,
         "ok": not issues,
-        "fingerprint": fingerprint.current(),
+        "fingerprint": fingerprint.current() if as_of else None,
     }
 
 
-def _table(conn, name: str, label: str, expected_lag: int, column: str) -> dict[str, Any]:
+def _table(conn, name: str, label: str, expected_lag: int, column: str, as_of) -> dict[str, Any]:
     if not store.table_exists(conn, name):
         return {
             "table": name, "label": label, "last_date": None, "rows": 0,
@@ -88,24 +94,42 @@ def _table(conn, name: str, label: str, expected_lag: int, column: str) -> dict[
             "table": name, "label": label, "last_date": None, "rows": rows,
             "lag_days": None, "status": "empty", "expected_lag": expected_lag,
         }
-    lag = conn.execute(
-        "SELECT COUNT(*) FROM calendar WHERE is_open AND cal_date > ? AND cal_date <= ?",
-        [last, conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]],
-    ).fetchone()[0]
-    status = "ok" if int(lag) <= expected_lag else "stale"
+    lag = (_trading_lag(conn, last, as_of)
+           if as_of is not None and store.table_exists(conn, "calendar") else None)
+    status = "unknown" if lag is None else "ok" if lag <= expected_lag else "stale"
     return {
         "table": name,
         "label": label,
         "last_date": last.isoformat(),
         "rows": rows,
-        "lag_days": int(lag),
+        "lag_days": lag,
         "status": status,
         "expected_lag": expected_lag,
     }
 
 
+def _trading_lag(conn, last, through) -> int:
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM calendar WHERE is_open AND cal_date > ? AND cal_date <= ?",
+        [last, through],
+    ).fetchone()[0])
+
+
+def _panel_freshness(conn, as_of, now, calendar_last):
+    due = now.date() if now.time() >= SYNC_DUE else now.date() - timedelta(days=1)
+    if not calendar_last or calendar_last < due.isoformat():
+        return None, None
+    expected = conn.execute(
+        "SELECT MAX(cal_date) FROM calendar WHERE is_open AND cal_date <= ?", [due],
+    ).fetchone()[0]
+    lag = _trading_lag(conn, as_of, expected) if as_of and expected else None
+    return expected, lag
+
+
 def _calendar_coverage(conn, as_of) -> dict[str, Any]:
     """How far the trade calendar reaches — review jobs need future dates."""
+    if not store.table_exists(conn, "calendar"):
+        return {"last": None, "open_days_left": 0}
     row = conn.execute("SELECT MAX(cal_date) FROM calendar").fetchone()
     last = row[0] if row else None
     left = conn.execute(
@@ -147,6 +171,8 @@ def _partial_days(conn) -> tuple[list[str], list[dict[str, Any]]]:
 
 
 def _recent_sync(conn) -> list[dict[str, Any]]:
+    if not store.table_exists(conn, "sync_log"):
+        return []
     rows = conn.execute(
         "SELECT job, status, rows, started_at FROM sync_log ORDER BY started_at DESC LIMIT 20"
     ).fetchall()
@@ -161,7 +187,3 @@ def _recent_sync(conn) -> list[dict[str, Any]]:
             }
         )
     return output
-
-
-def _now() -> str:
-    return datetime.now().astimezone().isoformat(timespec="seconds")

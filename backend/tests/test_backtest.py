@@ -642,3 +642,30 @@ def test_http_contract(panel):
         "/api/backtest/run",
         json={"query": {"filters": [{"field": "pe_pct_3y", "op": "<", "value": 30}]}},
     ).status_code == 400
+
+
+def test_commentary_uses_displayed_metrics_without_rerunning(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.agents import commentary
+    from app.main import app
+
+    seen = []
+
+    async def fake_comment(metrics, title):
+        seen.append((metrics, title))
+        return {"rubric": commentary.rubric_backtest(metrics), "text": "", "error": "模型不可用"}
+
+    monkeypatch.setattr(commentary, "comment_backtest", fake_comment)
+    client = TestClient(app)
+    metrics = {"periods": 20, "excess_cagr_pct": None, "max_drawdown_pct": -5.0, "hit_rate_pct": None}
+    response = client.post("/api/backtest/commentary", json={
+        "title": "固定结果", "metrics": {**metrics, "nav": [1, 2]},
+    })
+    assert response.status_code == 200
+    assert seen == [(metrics, "固定结果")]
+    assert response.json()["rubric"][1]["passed"] is False
+    assert response.json()["error"] == "模型不可用"
+    assert client.post("/api/backtest/commentary", json={
+        "metrics": {**metrics, "periods": -1},
+    }).status_code == 422

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
-import * as echarts from 'echarts'
+import * as echarts from '../charts'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
+import ResearchCommentary from './ResearchCommentary.vue'
 import type {
   BacktestMeta,
   BacktestRequest,
@@ -65,6 +66,7 @@ const loading = ref(false)
 const loadingText = ref('')
 const error = ref('')
 const result = ref<BacktestResult | null>(null)
+const resultRevision = ref(0)
 const budgetCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const p of result.value?.periods ?? []) {
@@ -291,6 +293,7 @@ function renderChart() {
 
 async function applyResult(data: BacktestResult) {
   result.value = data
+  resultRevision.value++
   selectedPeriod.value = null
   await nextTick()
   renderChart()
@@ -505,20 +508,24 @@ onChartThemeChange(() => {
 </script>
 
 <template>
-  <section ref="root" class="panel card">
-    <div class="research-head">
+  <section ref="root" class="workbench-page backtest-page">
+    <header class="workbench-head">
       <div>
-        <h3 style="margin: 0">回测</h3>
+        <p class="workbench-kicker">策略实验室</p>
+        <h2>回测</h2>
+        <p class="workbench-meta">回测行情截至 {{ meta?.panel.end || '—' }}</p>
       </div>
-      <div style="display: flex; align-items: center; gap: 8px">
+      <div class="workbench-actions">
         <slot name="actions" />
         <button class="btn" :disabled="loading || !pendingQuery" @click="run">
           {{ loading ? '回测中…' : '开始回测' }}
         </button>
       </div>
-    </div>
+    </header>
 
-    <div class="backtest-controls" :class="{ 'with-fixed-cap': budgetMode === 'fixed' }">
+    <section class="workbench-surface backtest-config" aria-labelledby="backtest-config-title">
+    <h3 id="backtest-config-title">回测参数</h3>
+    <div class="backtest-controls">
       <div class="backtest-strategy">
         <div class="backtest-field">
           <label for="backtest-strategy">策略</label>
@@ -607,6 +614,12 @@ onChartThemeChange(() => {
           step="1"
         />
       </div>
+    </div>
+    <slot name="condition-editor" />
+
+    <fieldset class="backtest-exits">
+      <legend>退出规则</legend>
+      <div class="backtest-controls">
       <div class="backtest-field">
         <label for="backtest-stop">止损（%）</label>
         <input id="backtest-stop" v-model.number="stopLoss" type="number" min="0" max="50" step="0.5" @input="exitPreset = ''" />
@@ -632,14 +645,15 @@ onChartThemeChange(() => {
           </option>
         </select>
       </div>
-    </div>
+      </div>
 
     <div v-if="activePreset" class="sub-meta" style="margin-top: 6px">
       {{ activePreset.label }}：{{ activePreset.evidence }}
     </div>
     <div class="sub-meta" style="margin-top: 6px">
-      退出规则：0 = 关闭。收盘判定、次日按成交模式卖出（T+1；不使用盘中最低价，跳空按实际成交价）。
+      0 = 关闭。收盘判定、次日按成交模式卖出（T+1；不使用盘中最低价，跳空按实际成交价）。
     </div>
+    </fieldset>
 
     <div v-if="pendingQuery" class="sub-meta" style="margin-top: 8px">
       当前条件：{{ querySummary }}｜初始资金 {{ money(initialCash, 0) }} 元｜基准
@@ -649,11 +663,12 @@ onChartThemeChange(() => {
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
 
     <div v-if="loadingText" class="loading" style="margin-top: 10px">{{ loadingText }}</div>
+    </section>
 
-    <template v-if="result">
+    <section v-if="result" class="workbench-surface backtest-output" aria-labelledby="backtest-result-title">
       <div ref="resultHead" class="backtest-result-head">
         <div>
-          <strong>{{ result.title }}</strong>
+          <h3 id="backtest-result-title">{{ result.title }}</h3>
           <span v-if="result.id" class="badge" style="margin-left: 8px">#{{ result.id }}</span>
           <div class="sub-meta" style="margin: 4px 0 0">
             {{ result.metrics.start }} → {{ result.metrics.end }}｜{{
@@ -672,6 +687,11 @@ onChartThemeChange(() => {
         </span>
       </div>
 
+      <ResearchCommentary
+        :key="resultRevision"
+        label="复核本次回测"
+        :request="() => api.backtestCommentary(result!)"
+      />
       <div class="backtest-metrics">
         <div class="backtest-stat">
           <span class="backtest-stat-label">策略收益</span>
@@ -729,16 +749,18 @@ onChartThemeChange(() => {
         </ul>
       </div>
 
-      <div v-if="result.comparisons?.length" class="screen-table-wrap">
+      <div v-if="result.comparisons?.length">
         <p class="sub-meta">市场预算分布：{{ budgetCounts }}</p>
         <p class="sub-meta">同一份候选，仅在调仓日调整预算。事后参照用固定上限匹配平均实际仓位；受整手等限制不一定完全相等，并非可交易信号。</p>
-        <table class="screen-table">
+        <div class="screen-table-wrap">
+        <table class="screen-table backtest-comparison-table">
           <thead><tr><th>仓位策略</th><th>总收益</th><th>最大回撤</th><th>平均仓位</th><th>年化换手</th><th>费用（元）</th></tr></thead>
           <tbody><tr v-for="c in [{label: meta?.budget_profiles?.find(p => p.version === result?.spec.budget_mode)?.label ?? result.spec.budget_mode ?? '市场动态', metrics: result.metrics}, ...result.comparisons]" :key="c.label">
             <td>{{ c.label }}</td><td>{{ pct(c.metrics.total_return_pct) }}</td><td>{{ pct(c.metrics.max_drawdown_pct) }}</td>
             <td>{{ num(c.metrics.exposure_pct) }}%</td><td>{{ num(c.metrics.turnover_pct) }}%</td><td>{{ money(c.metrics.fees, 2) }}</td>
           </tr></tbody>
         </table>
+        </div>
       </div>
       <div v-if="result.nav.length > 1" ref="chartEl" class="backtest-nav"></div>
       <div v-else class="loading" style="margin-top: 12px">净值数据不足，无法绘制曲线。</div>
@@ -756,7 +778,7 @@ onChartThemeChange(() => {
           </span>
         </div>
         <div class="screen-table-wrap">
-          <table class="screen-table">
+          <table class="screen-table backtest-period-table">
             <thead>
               <tr>
                 <th>#</th>
@@ -790,7 +812,7 @@ onChartThemeChange(() => {
                   <td class="backtest-note">{{ period.note || '—' }}</td>
                 </tr>
                 <tr v-if="selectedPeriod === period.index" class="backtest-holdings">
-                  <td colspan="11">
+                  <td colspan="10">
                     <div v-if="period.budget" class="sub-meta">
                       {{ stateLabel[period.budget.state] }}（{{ period.budget.version }}<template v-if="period.budget.score != null">，综合 {{ period.budget.score }} 分</template>）：{{ period.budget.reasons.join('；') }}<br />
                       原始候选：{{ period.candidates?.map(p => `${p.name} ${p.symbol}${period.unfilled?.[p.symbol] ? '（' + period.unfilled[p.symbol] + '）' : ''}`).join('、') || '无' }}
@@ -841,6 +863,6 @@ onChartThemeChange(() => {
         <summary>查看回测参数</summary>
         <pre>{{ JSON.stringify(result.spec, null, 2) }}</pre>
       </details>
-    </template>
+    </section>
   </section>
 </template>

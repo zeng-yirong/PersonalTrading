@@ -2,22 +2,30 @@
 import {computed, onMounted, ref, watch} from 'vue'
 import {tradingAgentName} from '../paper'
 import {api} from '../api'
+import {workspaceLinks} from '../navigation'
+import type {PaperTab} from '../navigation'
 import type {EvolutionProposal, PaperBook, PaperHealth, PaperJournalEntry, PaperReport, PaperSkillEvolution} from '../paper'
 import type {StockContextPayload} from '../types'
 import PaperDayReview from './PaperDayReview.vue'
 import PaperReturns from './PaperReturns.vue'
 import ManualPaperDetails from './ManualPaperDetails.vue'
+const props=defineProps<{tab:PaperTab}>()
 const emit=defineEmits<{(e:'select',symbol:string):void;(e:'context',p:StockContextPayload):void}>()
 const books=ref<PaperBook[]>([]), journal=ref<PaperJournalEntry[]>([]), health=ref<PaperHealth|null>(null), proposals=ref<EvolutionProposal[]>([])
 const skillEvolution=ref<PaperSkillEvolution|null>(null), skillError=ref('')
+const journalLoading=ref(false), journalError=ref('')
 const skillStatus:Record<string,string>={testing:'前瞻对照中',ready:'待复核并自动发布',active:'已生效',rejected:'未通过',stale:'基线已变更',rolled_back:'已回滚'}
-const slot=ref(0), tab=ref('持仓与计划'), busy=ref(false), error=ref(''), message=ref('')
+const slot=ref(0), busy=ref(false), error=ref(''), message=ref('')
 const archives=ref<Record<number,PaperReport[]>>({}), archiveErrors=ref<Record<number,string>>({})
-const history=computed(()=>archives.value[slot.value]||[]), historyError=computed(()=>archiveErrors.value[slot.value])
 const autoBooks=computed(()=>books.value.filter(b=>b.slot>0))
+const activeSlot=computed(()=>autoBooks.value.some(b=>b.slot===slot.value) ? slot.value
+  : props.tab==='positions' ? 0 : autoBooks.value[0]?.slot ?? 0)
+const history=computed(()=>archives.value[activeSlot.value]||[]), historyError=computed(()=>archiveErrors.value[activeSlot.value])
+const pageTitle=computed(()=>workspaceLinks.paper.find(link=>link.tab===props.tab)?.label)
+const positionsVisited=ref(props.tab==='positions')
 const manual=ref<InstanceType<typeof ManualPaperDetails>|null>(null)
 const symbol=ref(''), shares=ref(100), side=ref('buy')
-const book=computed(()=>autoBooks.value.find(b=>b.slot===slot.value))
+const book=computed(()=>autoBooks.value.find(b=>b.slot===activeSlot.value))
 const detailRows=computed(()=>{
  const b=book.value;if(!b)return []
  const ids=new Set([...b.positions.map(p=>p.symbol),...b.orders.map(o=>o.symbol)])
@@ -29,16 +37,26 @@ const signed=(v:number|null|undefined)=>v==null?'—':`${v>0?'+':''}${num(v)}%`
 const action=(n:number|undefined)=>n==null?'—':n===0?'维持':`${n>0?'买入':'卖出'} ${num(Math.abs(n),0)} 股`
 const decisionLabel:Record<string,string>={keep:'保持',tune:'调参',rotate:'轮换',derisk:'降仓',revert:'回滚',reject:'否决',blocked:'冷却'}
 const proposalStatus:Record<string,string>={candidate:'候选（待验证）',validated:'已验证',promoted:'已生效',rejected:'已否决',rolled_back:'已回滚'}
-async function loadJournal(){const id=slot.value;journal.value=[];if(id)try{const rows=(await api.paperJournal(id)).journal;if(slot.value===id)journal.value=rows}catch{if(slot.value===id)journal.value=[]}}
+let journalRequest=0
+async function loadJournal(){
+ const request=++journalRequest,id=activeSlot.value
+ journal.value=[]
+ journalError.value=''
+ journalLoading.value=!!id&&props.tab==='evolution'
+ if(!id||props.tab!=='evolution')return
+ try{const rows=(await api.paperJournal(id)).journal;if(journalRequest===request)journal.value=rows}
+ catch(e){if(journalRequest===request)journalError.value=String(e)}
+ finally{if(journalRequest===request)journalLoading.value=false}
+}
 async function refresh(){
  books.value=(await api.paperBooks()).books
  await Promise.all([
    ...autoBooks.value.map(async b=>{try{archives.value[b.slot]=await api.paperHistory(b.slot);delete archiveErrors.value[b.slot]}catch(e){archiveErrors.value[b.slot]=String(e)}}),
-   loadJournal(), api.paperHealth().then(r=>health.value=r),api.evolutionProposals().then(r=>proposals.value=r.proposals),
+   api.paperHealth().then(r=>health.value=r),api.evolutionProposals().then(r=>proposals.value=r.proposals),
    api.paperSkillEvolution().then(r=>{skillEvolution.value=r;skillError.value=''}).catch(e=>{skillEvolution.value=null;skillError.value=String(e)})
  ])
 }
-async function refreshAccount(){await Promise.all([refresh(),manual.value?.load()])}
+async function refreshAccount(){await Promise.all([refresh(),props.tab==='positions'?manual.value?.load():loadJournal()])}
 async function perform(fn:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await fn()}catch(e){error.value=String(e)}finally{busy.value=false}}
 async function rollbackSkill(id:number){
  const reason=window.prompt('确认回滚自动仓决策 Skill？请输入原因。')
@@ -48,17 +66,34 @@ async function rollbackSkill(id:number){
 async function catchUp(){await perform(async()=>{const r=await api.paperCatchup();message.value=r.ok?(r.skipped?`无需补跑：${r.reason||''}`:'补跑完成'):`补跑未完成：${r.reason||''}`;await Promise.all([refresh(),manual.value?.load()])})}
 async function closeDay(){await perform(async()=>{const r=await api.paperClose();if(r.errors.length)error.value=r.errors.join('；');else message.value=r.warnings?.length?r.warnings.join('；'):`${r.day} 复盘已完成`;await Promise.all([refresh(),manual.value?.load()])})}
 async function trade(){const code=symbol.value.trim();if(!/^\d{6}$/.test(code)||!Number.isInteger(shares.value)||shares.value<=0){error.value='请输入六位证券代码和正整数股数';return}if(!window.confirm(`确认模拟${side.value==='buy'?'买入':'卖出'} ${code} ${shares.value} 股？按本地面板最新收盘价成交。`))return;await perform(async()=>{const r=await api.paperTrade(code,side.value,shares.value);message.value=`${r.trade_date} 已成交，价格 ${r.price}，费用 ${r.fee} 元`;await Promise.all([refresh(),manual.value?.load()])})}
-watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>perform(refresh))
+watch([activeSlot,()=>props.tab],()=>{if(props.tab==='positions')positionsVisited.value=true;void loadJournal()})
+onMounted(()=>perform(refresh))
 </script>
 <template>
-<section class="panel card books">
-<header class="manual-title"><div><small>模拟持仓 / 手动账户</small><h2>我的手动组合</h2></div><button class="btn ghost" :disabled="busy" @click="perform(refreshAccount)">刷新账户</button></header>
+<section class="workbench-page books">
+<header class="workbench-head">
+  <div>
+    <p class="workbench-kicker">模拟组合</p>
+    <h2>{{pageTitle}}</h2>
+    <p class="workbench-meta">行情数据日 {{health?.day||'—'}}</p>
+  </div>
+  <div class="workbench-actions">
+    <button type="button" class="btn ghost" :disabled="busy" @click="perform(refreshAccount)">{{busy?'处理中…':'刷新'}}</button>
+    <button v-if="tab==='review'" type="button" class="btn" :disabled="busy" @click="closeDay">运行收盘复盘</button>
+  </div>
+</header>
+<p v-if="error" class="error-bar" role="alert">{{error}}</p><p v-if="message" role="status">{{message}}</p>
+
+<section v-if="positionsVisited" v-show="tab==='positions'" class="workbench-surface">
+<h3>我的手动组合</h3>
 <p class="sub-meta">买入受默认市场仓位上限约束，卖出不受限制。</p>
 <form @submit.prevent="trade"><select v-model="side" aria-label="方向"><option value="buy">模拟买入</option><option value="sell">模拟卖出</option></select><input v-model="symbol" placeholder="六位证券代码" aria-label="证券代码" maxlength="6" required><input v-model.number="shares" type="number" min="1" aria-label="股数" required> 股 <button class="btn" :disabled="busy">确认委托</button>
 </form>
-<p v-if="error" class="error-bar" role="alert">{{error}}</p><p v-if="message" role="status">{{message}}</p>
 <ManualPaperDetails ref="manual" @select="emit('select',$event)" @context="emit('context',$event)"/>
-<section class="auto-section"><header><div><small>独立记账 · 账户固定，策略可变</small><h2>自动模拟组合</h2></div><button class="btn ghost" :disabled="busy" @click="closeDay">{{busy?'处理中…':'运行收盘复盘'}}</button></header>
+</section>
+
+<section v-if="tab==='review'" class="workbench-surface">
+<h3>收盘复盘状态</h3>
 <div v-if="health" class="health" role="status">
   <span :class="{ok: health.closed && !health.missing.length, warn: health.closed && health.missing.length}">
     数据日 {{health.day||'—'}} · 复盘至 {{health.last_review||'—'}}
@@ -70,9 +105,15 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
   <span v-if="health.state.last_error" class="err">上次失败：{{health.state.last_error}}</span>
   <button class="btn ghost" :disabled="busy || !health.can_catchup" @click="catchUp">补跑</button>
 </div>
+<p v-else class="sub-meta">{{busy?'正在读取复盘状态…':'暂无复盘状态。'}}</p>
+</section>
+
+<section v-if="positionsVisited" v-show="tab==='positions'" class="workbench-surface">
+<h3>自动模拟组合</h3>
+<p class="sub-meta">独立记账 · 账户固定，策略可变</p>
 <PaperReturns :books="autoBooks" :archives="archives" :errors="archiveErrors"/>
 <div class="screen-table-wrap">
-<table class="screen-table">
+<table class="screen-table account-table">
 <thead>
 <tr><th>交易账户</th><th>当前策略</th><th>周期</th><th>仓位</th><th>总资产</th><th>当日收益</th><th>累计收益</th><th>超额 · 沪深300</th><th>次日计划</th>
 </tr>
@@ -83,6 +124,10 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
 </tbody>
 </table>
 </div>
+</section>
+
+<section v-if="tab==='evolution'" class="workbench-surface">
+<h3>策略版本与提案</h3>
 <details class="compare">
 <summary>决策 Skill · {{skillEvolution?.active || '进化与版本记录'}}</summary>
 <p v-if="skillError" class="sub-meta">无法读取 Skill 状态：{{skillError}}</p>
@@ -110,15 +155,23 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
 </div>
 <small>候选提案会注入每周自适应候选池，只有通过双窗口 +2pp / 回撤门槛才生效；生效后落后影子 3pp 自动回滚。</small>
 </details>
+</section>
+
+<section v-if="book || tab!=='positions'" class="workbench-surface">
+<div v-if="tab!=='positions'" class="account-picker">
+  <label for="paper-account">自动组合</label>
+  <select id="paper-account" :value="activeSlot" :disabled="!autoBooks.length" @change="slot=Number(($event.target as HTMLSelectElement).value)">
+    <option v-if="!autoBooks.length" value="0">{{busy?'正在读取…':'暂无自动组合'}}</option>
+    <option v-for="item in autoBooks" :key="item.slot" :value="item.slot">{{tradingAgentName(item.slot)}}</option>
+  </select>
+</div>
 <template v-if="book">
 <header>
 <div><h3>{{tradingAgentName(book.slot)}}</h3><small>当前策略：{{book.name}}<em v-if="book.version"> v{{book.version }}</em> · </small><small>{{book.label||'手动'}} · 可用现金 {{num(book.cash)}} 元 · 最近复盘 {{book.day||'—'}} · 计划交易日 {{book.next_day||'—'}}</small>
 </div>
 </header>
 <p v-if="book.error" class="error-bar">{{book.error}}（下方为上次成功记录）</p>
-<nav><button v-for="t in ['持仓与计划','每日复盘','策略演化']" :key="t" class="btn" :class="{ghost:tab!==t}" @click="tab=t">{{t}}</button>
-</nav>
-<template v-if="tab==='持仓与计划'">
+<template v-if="tab==='positions'">
 
 <p>{{book.note||(slot?'首次收盘复盘后生成计划。':'手动账户不会自动下单。')}}</p>
 <div class="screen-table-wrap">
@@ -136,11 +189,13 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
 <p v-if="!detailRows.length">暂无持仓或委托。</p>
 <p v-if="book.risk">收盘预算<template v-if="book.risk.version==='market_v5_2d'">（v5 · 升仓两日确认）</template>：{{book.risk.cap_pct==null?'数据不足，不据此清仓':pct(book.risk.cap_pct)}} · {{book.risk.cap_pct!=null && book.risk.applied===false?'非调仓日，不据此改仓':book.risk.allow_add?'可在预算内加仓':'禁止新增风险'}} <small>{{book.risk.reasons?.join('；')}}</small></p>
 </template>
-<template v-else-if="tab==='每日复盘'">
-<PaperDayReview :history="history" :history-error="historyError" :slot="slot"/>
+<template v-else-if="tab==='review'">
+<PaperDayReview :history="history" :history-error="historyError" :slot="activeSlot"/>
 </template>
-<template v-else-if="tab==='策略演化'">
-<p v-if="!journal.length">还没有自动调整记录：新版本只在两个窗口都跑赢现任 +2pp 时才会生效。</p>
+<template v-else>
+<p v-if="journalLoading" class="loading">正在读取自动调整记录…</p>
+<p v-else-if="journalError" class="error-bar" role="status">自动调整记录读取失败：{{journalError}}</p>
+<p v-else-if="!journal.length">还没有自动调整记录：新版本只在两个窗口都跑赢现任 +2pp 时才会生效。</p>
 <article v-for="j in journal" :key="j.id">
 <h4>{{j.day}} · {{decisionLabel[j.decision]||j.decision}}<small> · {{j.decided_by==='auto'?'自动':'人工'}}</small></h4>
 <p>{{j.reason}}</p>
@@ -152,4 +207,38 @@ watch(slot,()=>{tab.value='持仓与计划';void loadJournal()});onMounted(()=>p
 </section>
 </section>
 </template>
-<style scoped>.books header,.books nav,.books form{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0}.books header{justify-content:space-between}.books h3{margin:0 0 4px}.books small{color:var(--muted,#8595aa)}.books input{width:120px}.pick{background:none;border:none;color:inherit;cursor:pointer;text-align:left}.pick em,h3 em{font-style:normal;color:var(--muted,#8595aa);font-size:.85em}.selected{background:rgba(75,145,225,.14)}.books tbody tr{cursor:pointer}.books article{border-left:2px solid #5179a4;padding-left:16px}.compare{margin:14px 0}.compare summary{cursor:pointer;color:var(--muted,#8595aa);margin-bottom:8px}.compare small{display:block;margin-top:6px}.health{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 10px;font-size:.9em;color:var(--muted,#8595aa)}.health .ok{color:#3f9d6b}.health .warn{color:#c9892f}.health .err{color:#c05050}.manual-title h2,.auto-section h2{margin:4px 0}.auto-section{margin-top:28px;padding-top:16px;border-top:1px solid #43546b}.books form{padding:12px;background:rgba(75,145,225,.08);border-radius:8px}</style>
+<style scoped>
+.books h3 { margin: 0 0 4px; }
+.books small { color: var(--muted); }
+.books form, .account-picker, .health {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.books form { margin: 12px 0; padding: 12px; background: var(--bg-soft); border-radius: 8px; }
+.books form input { width: 120px; }
+.books form :is(input, select), .account-picker select {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--panel);
+}
+.account-picker { margin-bottom: 16px; }
+.pick { background: none; border: 0; color: inherit; cursor: pointer; text-align: left; }
+.books em { font-style: normal; color: var(--muted); font-size: .85em; }
+.account-table tbody tr { cursor: pointer; }
+.account-table tr.selected { background: var(--accent-soft); }
+.books .screen-table { font-variant-numeric: tabular-nums; }
+.books article { border-left: 2px solid var(--border); padding-left: 16px; }
+.compare { margin: 12px 0; }
+.compare summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+.compare small { display: block; margin-top: 6px; }
+.health { margin: 8px 0; color: var(--muted); }
+.health .ok { color: var(--text); }
+.health .warn { color: var(--warn-text); }
+.health .err { color: var(--up-text); }
+</style>

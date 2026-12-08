@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import { applyTheme, readTheme } from './theme'
-import { readAppLocation, readViewState, workspaceFor, writeLocation } from './navigation'
-import type { AgentTab, AppLocation, FactorTab, MarketTab, StrategyTab, TopicTab, ViewState } from './navigation'
+import { readAppLocation, readViewState, workspaceFor, workspaceLinks, writeLocation } from './navigation'
+import type { AgentTab, AppLocation, FactorTab, MarketTab, OpsTab, PaperTab, StrategyTab, TopicTab, ViewState, WorkspaceKey, WorkspaceLink } from './navigation'
 import type {
   MarketOverview,
   SearchResult,
@@ -14,18 +14,20 @@ import type {
   WatchlistItem,
 } from './types'
 import AppSidebar from './components/AppSidebar.vue'
-import AgentSection from './components/AgentSection.vue'
-import StrategyPanel from './components/StrategyPanel.vue'
-import PicksPanel from './components/PicksPanel.vue'
-import PaperPanel from './components/PaperPanel.vue'
-import FactorSection from './components/FactorSection.vue'
-import MarketsPanel from './components/MarketsPanel.vue'
-import OpsPanel from './components/OpsPanel.vue'
 import SectionBoundary from './components/SectionBoundary.vue'
 import StockContextMenu from './components/StockContextMenu.vue'
-import StockDetail from './components/StockDetail.vue'
-import TopicSection from './components/TopicSection.vue'
 import TodayPanel from './components/TodayPanel.vue'
+import WorkspaceLoading from './components/WorkspaceLoading.vue'
+
+const AgentSection = defineAsyncComponent({ loader: () => import('./components/AgentSection.vue'), loadingComponent: WorkspaceLoading })
+const StrategyPanel = defineAsyncComponent({ loader: () => import('./components/StrategyPanel.vue'), loadingComponent: WorkspaceLoading })
+const PicksPanel = defineAsyncComponent({ loader: () => import('./components/PicksPanel.vue'), loadingComponent: WorkspaceLoading })
+const PaperPanel = defineAsyncComponent({ loader: () => import('./components/PaperPanel.vue'), loadingComponent: WorkspaceLoading })
+const FactorSection = defineAsyncComponent({ loader: () => import('./components/FactorSection.vue'), loadingComponent: WorkspaceLoading })
+const MarketsPanel = defineAsyncComponent({ loader: () => import('./components/MarketsPanel.vue'), loadingComponent: WorkspaceLoading })
+const OpsPanel = defineAsyncComponent({ loader: () => import('./components/OpsPanel.vue'), loadingComponent: WorkspaceLoading })
+const StockDetail = defineAsyncComponent({ loader: () => import('./components/StockDetail.vue'), loadingComponent: WorkspaceLoading })
+const TopicSection = defineAsyncComponent({ loader: () => import('./components/TopicSection.vue'), loadingComponent: WorkspaceLoading })
 
 const theme = ref<ThemeMode>(readTheme())
 const initial = readAppLocation()
@@ -33,6 +35,8 @@ const section = ref<SectionKey>(initial.section)
 const topicTab = ref(initial.topicTab)
 const marketTab = ref<MarketTab>(initial.marketTab ?? 'overview')
 const strategyTab = ref<StrategyTab>(initial.strategyTab ?? 'screen')
+const paperTab = ref<PaperTab>(initial.paperTab ?? 'positions')
+const opsTab = ref<OpsTab>(initial.opsTab ?? 'ledger')
 const agentTab = ref<AgentTab>(initial.agentTab ?? 'deep')
 const factorTab = ref<FactorTab>(initial.factorTab ?? 'evaluate')
 const workspace = computed(() => workspaceFor(section.value))
@@ -56,41 +60,31 @@ const picksPanel = ref<InstanceType<typeof PicksPanel> | null>(null)
 const detailPanel = ref<InstanceType<typeof StockDetail> | null>(null)
 const detailView = ref(readViewState()?.detailView)
 
-type WorkspaceLink =
-  | { label: string; section: 'topic'; tab: TopicTab }
-  | { label: string; section: 'strategy'; tab: StrategyTab }
-  | { label: string; section: 'today' | 'picks' | 'agent' | 'factor'; tab?: never }
-
-const workspaceLinks = computed<WorkspaceLink[]>(() => {
-  if (workspace.value === 'today') return [
-    { label: '今日简报', section: 'today' }, { label: '今日推荐', section: 'picks' },
-  ]
-  if (workspace.value === 'topic') return [
-    { label: '今日复盘', section: 'topic', tab: 'daily' },
-    { label: '主题研究', section: 'topic', tab: 'single' },
-    { label: '整体研究', section: 'topic', tab: 'overall' },
-    { label: '个股推演', section: 'agent' },
-  ]
-  if (workspace.value === 'strategy') return [
-    { label: '选股', section: 'strategy', tab: 'screen' },
-    { label: '回测', section: 'strategy', tab: 'backtest' },
-    { label: '策略库', section: 'strategy', tab: 'library' },
-    { label: '因子研究', section: 'factor' },
-  ]
-  return []
-})
+const activeWorkspaceLink = computed(() => workspaceLinks[workspace.value].find(isWorkspaceLinkActive))
 
 function isWorkspaceLinkActive(link: WorkspaceLink) {
   return link.section === section.value
     && (link.section !== 'topic' || link.tab === topicTab.value)
     && (link.section !== 'strategy' || link.tab === strategyTab.value)
+    && (link.section !== 'market' || link.tab === marketTab.value)
+    && (link.section !== 'paper' || link.tab === paperTab.value)
+    && (link.section !== 'ops' || link.tab === opsTab.value)
+}
+
+function openWorkspace(next: WorkspaceKey) {
+  if (next !== workspace.value) navigate(next)
 }
 
 function openWorkspaceLink(link: WorkspaceLink) {
   if (link.section === 'topic') navigate('topic', link.tab)
-  else if (link.section === 'strategy') {
-    if (!isWorkspaceLinkActive(link)) transition({
-      ...locationNow(), section: 'strategy', strategyTab: link.tab,
+  else if (link.section === 'strategy' || link.section === 'market' || link.section === 'paper' || link.section === 'ops') {
+    if (isWorkspaceLinkActive(link) && !detailSymbol.value) return
+    transition({
+      ...locationNow(), section: link.section, detail: undefined, pickDate: undefined, researchSymbol: undefined,
+      ...(link.section === 'strategy' && { strategyTab: link.tab }),
+      ...(link.section === 'market' && { marketTab: link.tab }),
+      ...(link.section === 'paper' && { paperTab: link.tab }),
+      ...(link.section === 'ops' && { opsTab: link.tab }),
     })
   } else navigate(link.section)
 }
@@ -177,6 +171,8 @@ function locationNow(): AppLocation {
     topicTab: topicTab.value,
     marketTab: marketTab.value,
     strategyTab: strategyTab.value,
+    paperTab: paperTab.value,
+    opsTab: opsTab.value,
     agentTab: agentTab.value,
     factorTab: factorTab.value,
     researchSymbol: section.value === 'agent' ? currentSymbol.value ?? undefined : undefined,
@@ -199,6 +195,8 @@ function restoreLocation(location: AppLocation, view?: ViewState) {
   if (location.section === 'topic') topicTab.value = location.topicTab
   if (location.section === 'market') marketTab.value = location.marketTab ?? 'overview'
   if (location.section === 'strategy') strategyTab.value = location.strategyTab ?? 'screen'
+  if (location.section === 'paper') paperTab.value = location.paperTab ?? 'positions'
+  if (location.section === 'ops') opsTab.value = location.opsTab ?? 'ledger'
   if (location.section === 'agent') agentTab.value = location.agentTab ?? 'deep'
   if (location.section === 'factor') factorTab.value = location.factorTab ?? 'evaluate'
   returnTo.value = view?.returnTo
@@ -331,10 +329,6 @@ function goBack() {
   window.history.back()
 }
 
-function changeMarketTab(tab: MarketTab) {
-  if (tab !== marketTab.value) transition({ ...locationNow(), marketTab: tab })
-}
-
 function changeStrategyTab(tab: StrategyTab, from?: 'screen' | 'library') {
   if (tab !== strategyTab.value) transition({ ...locationNow(), strategyTab: tab }, { top: 0, returnTo: from })
 }
@@ -347,6 +341,7 @@ function navigate(next: SectionKey, tab = topicTab.value) {
   if (next === section.value && !detailSymbol.value && (next !== 'topic' || tab === topicTab.value)) return
   transition({
     section: next, topicTab: tab, marketTab: marketTab.value, strategyTab: strategyTab.value,
+    paperTab: paperTab.value, opsTab: opsTab.value,
     agentTab: agentTab.value, factorTab: factorTab.value,
     researchSymbol: next === 'agent' ? currentSymbol.value ?? undefined : undefined,
   }, { top: 0, name: next === 'agent' ? currentName.value : undefined })
@@ -500,9 +495,12 @@ onBeforeUnmount(() => {
   <div class="app-frame">
     <AppSidebar
       :section="workspace"
+      :active-link="activeWorkspaceLink"
+      :in-detail="!!detailSymbol"
       :theme="theme"
       :as-of="overview?.as_of || ''"
-      @navigate="navigate"
+      @navigate="openWorkspace"
+      @navigate-link="openWorkspaceLink"
       @theme="setTheme"
     />
 
@@ -511,17 +509,6 @@ onBeforeUnmount(() => {
         <div v-if="error" class="error-bar">{{ error }}</div>
 
         <div v-show="!detailSymbol" class="section-host">
-          <nav v-if="workspaceLinks.length" class="strategy-tabs workspace-tabs" aria-label="工作区导航">
-            <button
-              v-for="link in workspaceLinks"
-              :key="link.label"
-              type="button"
-              class="strategy-tab"
-              :class="{ active: isWorkspaceLinkActive(link) }"
-              :aria-current="isWorkspaceLinkActive(link) ? 'page' : undefined"
-              @click="openWorkspaceLink(link)"
-            >{{ link.label }}</button>
-          </nav>
           <SectionBoundary :section-key="section">
             <KeepAlive :max="9">
             <TodayPanel
@@ -533,7 +520,6 @@ onBeforeUnmount(() => {
             <MarketsPanel
               v-else-if="section === 'market'"
               :tab="marketTab"
-              @tab="changeMarketTab"
               :overview="overview"
               :overview-loading="overviewLoading"
               :overview-error="overviewError"
@@ -561,6 +547,7 @@ onBeforeUnmount(() => {
             <PicksPanel v-else-if="section === 'picks'" ref="picksPanel" @select="onPickSelect" @ready="onPicksReady" />
             <PaperPanel
               v-else-if="section === 'paper'"
+              :tab="paperTab"
               @select="onSelectSymbol"
               @context="openContext"
             />
@@ -580,13 +567,13 @@ onBeforeUnmount(() => {
               @tab="changeAgentTab"
               @return-detail="backToDetail"
             />
-            <OpsPanel v-else />
+            <OpsPanel v-else :tab="opsTab" />
             </KeepAlive>
           </SectionBoundary>
         </div>
 
+        <SectionBoundary v-if="detailSymbol" :section-key="`${detailKind}:${detailSymbol}`">
         <StockDetail
-          v-if="detailSymbol"
           :key="`${detailKind}:${detailSymbol}`"
           ref="detailPanel"
           :symbol="detailSymbol"
@@ -599,6 +586,7 @@ onBeforeUnmount(() => {
           @toggle-watch="toggleCurrentWatch"
           @research="startResearch"
         />
+        </SectionBoundary>
 
         <footer class="footer">
           目标价、期望收益与买卖动作均为模型推算，不保证准确；仅供个人研究使用，据此操作风险自担

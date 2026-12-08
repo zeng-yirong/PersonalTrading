@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import type { WorkspaceKey } from '../navigation'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { workspaceLinks } from '../navigation'
+import type { WorkspaceKey, WorkspaceLink } from '../navigation'
 import type { ThemeMode } from '../types'
 
 interface NavItem {
@@ -8,14 +10,17 @@ interface NavItem {
   icon: string[]
 }
 
-defineProps<{
+const props = defineProps<{
   section: WorkspaceKey
+  activeLink?: WorkspaceLink
+  inDetail: boolean
   theme: ThemeMode
   asOf: string
 }>()
 
 const emit = defineEmits<{
   (e: 'navigate', section: WorkspaceKey): void
+  (e: 'navigate-link', link: WorkspaceLink): void
   (e: 'theme', theme: ThemeMode): void
 }>()
 
@@ -51,9 +56,92 @@ const items: readonly NavItem[] = [
     icon: ['M12 3l7 3v5c0 4.4-2.9 7.6-7 9-4.1-1.4-7-4.6-7-9V6z', 'M9.5 12l1.8 1.8 3.4-3.6'],
   },
 ]
+
+const compact = window.matchMedia('(max-width: 980px)')
+const mobile = ref(compact.matches)
+const drawer = ref<HTMLDialogElement | null>(null)
+const drawerOpen = ref(false)
+const drawerSection = ref<WorkspaceKey>()
+const expanded = computed(() => mobile.value && drawerSection.value ? drawerSection.value : props.section)
+const nav = ref<HTMLElement | null>(null)
+
+watch([expanded, drawerOpen, () => props.activeLink, nav], () => {
+  if (mobile.value && !drawerOpen.value) return
+  const list = nav.value
+  const item = list?.querySelector('.nav-subitem[aria-current]')
+    ?? list?.querySelector('.nav-sublist li:first-child .nav-subitem')
+  if (!list || !item) return
+  const bounds = list.getBoundingClientRect()
+  const row = item.getBoundingClientRect()
+  if (row.top < bounds.top) list.scrollTop += row.top - bounds.top
+  if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom
+}, { flush: 'post' })
+
+function closeDrawer() {
+  if (drawer.value?.open) drawer.value.close()
+  drawerOpen.value = false
+}
+
+function syncLayout(event: MediaQueryListEvent) {
+  if (!event.matches) closeDrawer()
+  mobile.value = event.matches
+}
+
+function openDrawer() {
+  if (!drawer.value || drawer.value.open) return
+  drawerSection.value = props.section
+  drawer.value.showModal()
+  drawerOpen.value = true
+}
+
+function openItem(key: WorkspaceKey) {
+  if (key === expanded.value) return
+  // Previewing a group in the drawer doesn't mount anything until a leaf is selected.
+  if (mobile.value) {
+    drawerSection.value = key
+    return
+  }
+  emit('navigate', key)
+}
+
+function openLink(link: WorkspaceLink) {
+  emit('navigate-link', link)
+  closeDrawer()
+}
+
+onMounted(() => compact.addEventListener('change', syncLayout))
+onBeforeUnmount(() => compact.removeEventListener('change', syncLayout))
 </script>
 
 <template>
+  <div class="mobile-nav">
+    <button
+      class="mobile-nav-toggle"
+      type="button"
+      aria-controls="workspace-drawer"
+      aria-haspopup="dialog"
+      :aria-expanded="drawerOpen"
+      @click="openDrawer"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <path d="M4 6h16M4 12h16M4 18h16" />
+      </svg>
+      导航
+    </button>
+    <span>{{ activeLink?.label ?? items.find(item => item.key === section)?.label }}</span>
+  </div>
+
+  <dialog
+    id="workspace-drawer"
+    ref="drawer"
+    class="workspace-drawer"
+    aria-label="工作区导航"
+    @keydown.esc.stop
+    @close="drawerOpen = false"
+    @click.self="closeDrawer"
+  ></dialog>
+
+  <Teleport v-if="drawer" to="#workspace-drawer" :disabled="!mobile">
   <aside class="nav-sidebar">
     <div class="side-brand">
       <div class="brand-mark">PT</div>
@@ -61,17 +149,18 @@ const items: readonly NavItem[] = [
         <strong>PersonalTrading</strong>
         <span>本地 A 股研究助手</span>
       </div>
+      <button v-if="mobile" type="button" class="drawer-close" aria-label="关闭导航" @click="closeDrawer">×</button>
     </div>
 
-    <nav class="nav-list" aria-label="主导航">
+    <nav ref="nav" class="nav-list" aria-label="主导航">
+      <div v-for="item in items" :key="item.key" :class="{ 'nav-utility': item.key === 'ops' }">
       <button
-        v-for="item in items"
-        :key="item.key"
         type="button"
         class="nav-item"
-        :class="{ active: section === item.key, 'nav-utility': item.key === 'ops' }"
-        :aria-current="section === item.key ? 'page' : undefined"
-        @click="emit('navigate', item.key)"
+        :class="{ 'nav-parent': expanded === item.key }"
+        :aria-expanded="expanded === item.key"
+        :aria-disabled="expanded === item.key ? true : undefined"
+        @click="openItem(item.key)"
       >
         <span class="nav-icon" aria-hidden="true">
           <svg
@@ -86,7 +175,21 @@ const items: readonly NavItem[] = [
           </svg>
         </span>
         <span class="nav-label">{{ item.label }}</span>
+        <svg class="nav-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="m6 4 4 4-4 4" />
+        </svg>
       </button>
+      <ul v-if="expanded === item.key" class="nav-sublist" :aria-label="item.label">
+        <li v-for="link in workspaceLinks[item.key]" :key="link.label">
+          <button
+            type="button"
+            class="nav-subitem"
+            :aria-current="link === activeLink ? (inDetail ? 'location' : 'page') : undefined"
+            @click="openLink(link)"
+          >{{ link.label }}</button>
+        </li>
+      </ul>
+      </div>
     </nav>
 
     <div class="side-bottom">
@@ -120,4 +223,5 @@ const items: readonly NavItem[] = [
       <div class="side-foot">仅供个人研究 · 不构成投资建议</div>
     </div>
   </aside>
+  </Teleport>
 </template>

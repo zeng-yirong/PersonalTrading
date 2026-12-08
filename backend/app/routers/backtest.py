@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, FiniteFloat
 from starlette.concurrency import run_in_threadpool
 
 from app.backtest import service
@@ -46,6 +46,26 @@ class RunModel(BaseModel):
 @router.get("/meta")
 async def meta() -> dict[str, Any]:
     return await run_in_threadpool(service.meta)
+
+
+class CommentaryMetrics(BaseModel):
+    periods: int = Field(ge=0)
+    excess_cagr_pct: FiniteFloat | None = None
+    max_drawdown_pct: FiniteFloat
+    hit_rate_pct: FiniteFloat | None = None
+
+
+class CommentaryModel(BaseModel):
+    title: str = Field(default="", max_length=250)
+    metrics: CommentaryMetrics
+
+
+@router.post("/commentary")
+async def backtest_commentary(payload: CommentaryModel) -> dict[str, Any]:
+    """Comment on the displayed result without rerunning or persisting the backtest."""
+    from app.agents import commentary
+
+    return await commentary.comment_backtest(payload.metrics.model_dump(), payload.title)
 
 
 class BudgetCurveModel(BaseModel):

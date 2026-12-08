@@ -15,9 +15,11 @@ Python 回放，因此可以把"参数网格"铺开而不必等半天。
 from __future__ import annotations
 
 import argparse
+import json
 import statistics
 import sys
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -85,16 +87,16 @@ def arms_for(name: str, rebalance: int):
 
 
 # --------------------------------------------------------------------- 选样本
-def pick_strategies(per_horizon: int) -> dict[str, list[dict]]:
+def pick_strategies(per_horizon: int, through: date | None = None) -> dict[str, list[dict]]:
     library = [item for item in strategy_store.list_strategies()
                if item["status"] in ("watch", "champion")]
-    grades = stability.latest() or {}
+    grades = stability.latest(through=through) or {}
     output: dict[str, list[dict]] = {name: [] for name in HORIZONS}
     for horizon in HORIZONS:
         cohort = [item for item in library if item["horizon"] == horizon]
         # 有成绩的排前面（按近一年中位收益），没有的按 id 兜底，保证可复现。
         def key(item):
-            grade = stability.grade(item, grades) if grades else {}
+            grade = stability.grade(item, grades) or {}
             value = grade.get("median_return_pct")
             return (-(value if isinstance(value, (int, float)) else -1e9), item["id"])
         cohort.sort(key=key)
@@ -223,30 +225,49 @@ def _window_ranges(all_days, days: int, count: int) -> list[tuple[int, list]]:
     return [(index + 1, span[index * size:(index + 1) * size]) for index in range(count)]
 
 
+def _phase_windows(all_days, days: int, count: int, offsets: int, *, complete: bool):
+    tail = max(0, offsets - 1) if complete else 0
+    if complete and len(all_days) < days + tail:
+        raise ValueError(f"完整相位需要 {days + tail} 个交易日，实际只有 {len(all_days)} 个")
+    return _window_ranges(all_days[:-tail] if tail else all_days, days, count)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="止损止盈参数网格（回测量化）")
     parser.add_argument("--days", type=int, default=720)
     parser.add_argument("--windows", type=int, default=1, help="切成几个相邻窗口做同号检验")
     parser.add_argument("--offsets", type=int, default=1,
                         help="起点相位：窗口起点依次后移几个交易日，检验结论是否依赖调仓日历")
+    parser.add_argument("--as-of", type=date.fromisoformat, help="固定数据截止日 YYYY-MM-DD")
+    parser.add_argument("--complete-phases", action="store_true", help="为最后窗口保留后移相位所需的交易日")
     parser.add_argument("--per-horizon", type=int, default=6)
     parser.add_argument("--horizons", default="short,mid,long")
     parser.add_argument("--fill", choices=("close", "open"), default="close")
     parser.add_argument("--arms", default=DEFAULT_ARMS)
     parser.add_argument("--out", default="")
+    parser.add_argument("--out-json", type=Path, help="另存逐策略/窗口/相位结果及跳过项")
     args = parser.parse_args(argv)
+    if min(args.days, args.windows, args.offsets, args.per_horizon) < 1:
+        parser.error("--days、--windows、--offsets、--per-horizon 必须为正数")
 
     horizons = [name.strip() for name in args.horizons.split(",") if name.strip()]
     arms = [name.strip() for name in args.arms.split(",") if name.strip()]
     if "none" not in arms:
         arms = ["none", *arms]
-    end = panel.latest_trade_date()
-    if end is None:
+    latest = panel.latest_trade_date()
+    if latest is None:
         raise SystemExit("面板里没有行情")
+    end = args.as_of or latest
+    if end > latest:
+        raise SystemExit(f"截止日 {end} 晚于面板最新日 {latest}，请先同步数据")
     all_days = panel.get_trade_days(end=end)
-    windows = _window_ranges(all_days, args.days, args.windows)
+    try:
+        windows = _phase_windows(all_days, args.days, args.windows, args.offsets,
+                                 complete=args.complete_phases)
+    except ValueError as exc:
+        parser.error(str(exc))
 
-    picked = pick_strategies(args.per_horizon)
+    picked = pick_strategies(args.per_horizon, through=args.as_of)
     print("窗口：" + " / ".join(f"W{no} {chunk[0]}→{chunk[-1]}" for no, chunk in windows))
     print("样本：" + "、".join(f"{HORIZON_LABEL[h]} {len(picked[h])} 个" for h in horizons))
 
@@ -397,6 +418,15 @@ def main(argv=None) -> int:
     if args.out:
         write_report(Path(args.out), args, windows, used, summaries, stability, maes, mfes, phase)
         print(f"\n报告已写入 {args.out}")
+    if args.out_json:
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps({
+            "as_of": end.isoformat(), "fill": args.fill,
+            "offsets_requested": args.offsets, "complete_phases": args.complete_phases,
+            "picked": {h: [item["id"] for item in picked[h]] for h in horizons},
+            "rows": rows, "skipped": skipped,
+        }, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        print(f"明细已写入 {args.out_json}")
     return 0
 
 

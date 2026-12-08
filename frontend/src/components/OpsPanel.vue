@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
-import * as echarts from 'echarts'
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import * as echarts from '../charts'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { api } from '../api'
+import { workspaceLinks } from '../navigation'
+import type { OpsTab } from '../navigation'
 import MemoryPanel from './MemoryPanel.vue'
 import ExperiencePanel from './ExperiencePanel.vue'
+import SkillHistoryPanel from './SkillHistoryPanel.vue'
+import ResearchCommentary from './ResearchCommentary.vue'
 import type {
   OpsChain,
   OpsEntry,
@@ -19,7 +23,7 @@ import type {
   OpsUsagePoint,
 } from '../types'
 
-type OpsTab = 'ledger' | 'cost' | 'health' | 'memory' | 'experience'
+const props = defineProps<{ tab: OpsTab }>()
 
 interface UsageTipParam {
   dataIndex?: number
@@ -33,14 +37,6 @@ const KIND_FILTERS: Array<{ label: string; value: OpsKind | '' }> = [
   { label: '成交', value: '成交' },
 ]
 
-const TAB_ITEMS: Array<{ label: string; value: OpsTab }> = [
-  { label: '账本', value: 'ledger' },
-  { label: '成本', value: 'cost' },
-  { label: '数据健康', value: 'health' },
-  { label: '记忆', value: 'memory' },
-  { label: '经验', value: 'experience' },
-]
-
 const KIND_CLASS: Record<OpsKind, string> = {
   推演: 'run',
   主题: 'topic',
@@ -51,6 +47,7 @@ const KIND_CLASS: Record<OpsKind, string> = {
 const STATUS_TEXT: Record<OpsTableStatus, string> = {
   ok: '正常',
   stale: '滞后',
+  unknown: '无法判断',
   empty: '空表',
   missing: '缺失',
 }
@@ -62,7 +59,8 @@ const USAGE_COLORS = {
   factors: '#23c483',
 }
 
-const tab = ref<OpsTab>('ledger')
+const pageTitle = computed(() => workspaceLinks.ops.find(link => link.tab === props.tab)?.label)
+const usesOpsData = computed(() => props.tab === 'ledger' || props.tab === 'cost' || props.tab === 'health')
 const kindFilter = ref<OpsKind | ''>('')
 const usageEl = ref<HTMLDivElement | null>(null)
 
@@ -76,6 +74,7 @@ const loading = ref(false)
 const loaded = ref(false)
 const error = ref('')
 const reviewBusy = ref(false)
+const reviewRevision = ref(0)
 const reviewNote = ref('')
 const repairing = ref('')
 const repairNote = ref('')
@@ -196,7 +195,7 @@ function usageTip(params: unknown): string {
 function renderUsageChart() {
   const el = usageEl.value
   const points = usagePoints.value
-  if (!el || !points.length) return
+  if (!el?.clientWidth || !points.length) return
   // The chart lives behind a tab: never draw into a detached node after a switch.
   if (chart && chart.getDom() !== el) disposeChart()
   if (!chart) chart = echarts.init(el, undefined, { renderer: 'canvas' })
@@ -309,6 +308,7 @@ function renderUsageChart() {
 async function load() {
   if (loading.value) return
   loading.value = true
+  reviewRevision.value++
   error.value = ''
   // 五个区块互不依赖：一个挂了不应该把整页藏起来。
   const results = await Promise.allSettled([
@@ -335,7 +335,7 @@ async function load() {
   loaded.value = true
   loading.value = false
   await nextTick()
-  if (tab.value === 'cost') renderUsageChart()
+  if (props.tab === 'cost') renderUsageChart()
 }
 
 async function repairTable(row: OpsHealthTable) {
@@ -370,26 +370,22 @@ async function refreshReviews() {
   }
 }
 
-watch(tab, async () => {
-  if (tab.value !== 'cost') return
-  await nextTick()
-  renderUsageChart()
-})
-
-onMounted(() => {
-  void load()
-})
+watch(() => props.tab, async (tab) => {
+  if (tab !== 'cost') disposeChart()
+  if (usesOpsData.value && !loaded.value) void load()
+  if (tab === 'cost') {
+    await nextTick()
+    if (props.tab === 'cost') renderUsageChart()
+  }
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   disposeChart()
 })
-onDeactivated(() => {
-  chart?.dispose()
-  chart = null
-})
+onDeactivated(disposeChart)
 onActivated(() => {
   void nextTick(() => {
-    if (tab.value === 'cost') renderUsageChart()
+    if (props.tab === 'cost') renderUsageChart()
   })
 })
 
@@ -399,13 +395,14 @@ onChartThemeChange(() => {
 </script>
 
 <template>
-  <section class="panel card ops-panel">
-    <div class="research-head">
+  <section class="workbench-page ops-panel">
+    <header class="workbench-head">
       <div>
-        <h3 style="margin: 0">运维</h3>
-        <div class="sub-meta" style="margin-top: 4px">决策账本 / 成本 / 数据健康</div>
+        <p class="workbench-kicker">数据与运维</p>
+        <h2>{{ pageTitle }}</h2>
+        <p v-if="usesOpsData" class="workbench-meta">数据日 {{ fingerprintView?.as_of || '—' }}</p>
       </div>
-      <div class="ops-head-right">
+      <div v-if="usesOpsData" class="workbench-actions">
         <span
           v-if="fingerprintView"
           class="badge mono"
@@ -413,37 +410,24 @@ onChartThemeChange(() => {
         >
           指纹 {{ fingerprintView.digest }}
         </span>
-        <span v-if="fingerprintView?.as_of" class="badge mono">
-          数据日 {{ fingerprintView.as_of }}
-        </span>
-        <button class="btn ghost" :disabled="loading || reviewBusy" @click="load">
+        <button type="button" class="btn" :disabled="loading || reviewBusy" @click="load">
           {{ loading ? '刷新中…' : '刷新' }}
         </button>
       </div>
-    </div>
+    </header>
+    <div class="workbench-surface">
+    <SkillHistoryPanel v-if="tab === 'skills'" />
+    <MemoryPanel v-else-if="tab === 'memory'" />
+    <ExperiencePanel v-else-if="tab === 'experience'" />
 
-    <div class="ops-tabs">
-      <button
-        v-for="item in TAB_ITEMS"
-        :key="item.value"
-        class="chip ops-tab"
-        :class="{ active: tab === item.value }"
-        @click="tab = item.value"
-      >
-        {{ item.label }}
-        <span v-if="item.value === 'ledger' && counts" class="ops-tab-note">
-          {{ int(counts.runs + counts.topics + counts.backtests + counts.trades) }}
-        </span>
-      </button>
-    </div>
+    <template v-else>
+      <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
+      <div v-if="loading && !loaded" class="loading" style="margin-top: 12px">
+        正在读取决策账本、成本与数据健康…
+      </div>
+    </template>
 
-    <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
-
-    <div v-if="loading && !loaded" class="loading" style="margin-top: 12px">
-      正在读取决策账本、成本与数据健康…
-    </div>
-
-    <template v-if="loaded">
+    <template v-if="usesOpsData && loaded">
       <div v-if="tab === 'ledger'">
         <div class="ops-metrics">
           <div class="ops-stat">
@@ -514,6 +498,14 @@ onChartThemeChange(() => {
             ｜最近刷新 {{ shortTime(reviews.last_refreshed_at) }}
           </span>
         </div>
+
+        <ResearchCommentary
+          v-if="reviews"
+          :key="reviewRevision"
+          label="复核判定统计"
+          :request="api.reviewCommentary"
+          :disabled="loading || reviewBusy"
+        />
 
         <div v-if="visibleEntries.length" class="screen-table-wrap ops-table-wrap">
           <table class="screen-table ops-table ops-ledger-table">
@@ -696,7 +688,7 @@ onChartThemeChange(() => {
           <div class="ops-stat">
             <span class="ops-stat-label">检查时间</span>
             <strong>{{ shortTime(health.checked_at) }}</strong>
-            <span class="ops-stat-note">数据截至 {{ health.as_of || '—' }}</span>
+            <span class="ops-stat-note">数据截至 {{ health.as_of || '—' }} · 应同步到 {{ health.expected_as_of || '无法判断' }}</span>
           </div>
         </div>
 
@@ -808,13 +800,7 @@ onChartThemeChange(() => {
         <div v-if="!health" class="loading" style="margin-top: 12px">暂无数据健康信息。</div>
       </div>
 
-      <div v-else-if="tab === 'memory'">
-        <MemoryPanel />
-      </div>
-
-      <div v-else-if="tab === 'experience'">
-        <ExperiencePanel />
-      </div>
     </template>
+    </div>
   </section>
 </template>

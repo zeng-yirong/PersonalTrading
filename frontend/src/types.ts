@@ -899,6 +899,17 @@ export interface ExitCounts {
   time: number
 }
 
+export interface ResearchCommentary {
+  title: string
+  skill: string
+  verdict: string
+  rubric: { name: string; rule: string; value: number | null; passed: boolean }[]
+  text: string
+  risks?: string[]
+  next?: string
+  error?: string
+}
+
 export interface BacktestMetrics {
   turnover_pct?: number
   start: string
@@ -999,6 +1010,7 @@ export interface BacktestSpec {
 }
 
 export interface BacktestResult {
+  benchmark_endpoints?: boolean
   comparisons?: { label: string; cap_pct: number; metrics: BacktestMetrics; nav: number[] }[]
   id?: number
   created_at?: string | null
@@ -2136,7 +2148,7 @@ export interface OpsUsage {
   series: OpsUsagePoint[]
 }
 
-export type OpsTableStatus = 'ok' | 'stale' | 'empty' | 'missing'
+export type OpsTableStatus = 'ok' | 'stale' | 'empty' | 'missing' | 'unknown'
 
 export interface OpsHealthTable {
   table: string
@@ -2171,7 +2183,9 @@ export interface OpsFingerprint {
 }
 
 export interface OpsHealth {
-  as_of: string
+  as_of: string | null
+  expected_as_of?: string | null
+  panel_lag_days?: number | null
   checked_at: string
   ok: boolean
   tables: OpsHealthTable[]
@@ -2179,7 +2193,7 @@ export interface OpsHealth {
   partial_days: OpsPartialDay[]
   recent_sync: OpsSyncLog[]
   issues: string[]
-  fingerprint: OpsFingerprint
+  fingerprint: OpsFingerprint | null
 }
 
 /** ``POST /data/repair``：一键补某张表最近 N 个交易日的缺口。 */

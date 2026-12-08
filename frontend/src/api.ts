@@ -54,6 +54,7 @@ import type {
   QuickReviewStats,
   QuickScanResult,
   ResearchNote,
+  ResearchCommentary,
   ResearchResponse,
   ScreenField,
   ScreenQueryPayload,
@@ -76,6 +77,7 @@ import type {
   WatchlistMetric,
 } from './types'
 import type { PickBatch, PickGeneration, PickHistory } from './picks'
+import type { OpsSkill, OpsSkillDetail } from './opsSkills'
 const BASE = '/api'
 
 export const picksApi = {
@@ -103,6 +105,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  backtestCommentary: (result: BacktestResult) =>
+    request<ResearchCommentary>('/backtest/commentary', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: result.title.slice(0, 250),
+        metrics: {
+          periods: result.metrics.periods,
+          excess_cagr_pct: result.benchmark_endpoints === true ? result.metrics.excess_cagr_pct : null,
+          max_drawdown_pct: result.metrics.max_drawdown_pct,
+          hit_rate_pct: result.benchmark_endpoints === true ? result.metrics.hit_rate_pct : null,
+        },
+      }),
+    }),
+  factorCommentary: (runId: number, name: string) =>
+    request<ResearchCommentary>(`/factors/runs/${runId}/commentary?${new URLSearchParams({ name })}`, { method: 'POST' }),
+  reviewCommentary: () => request<ResearchCommentary>('/ledger/review/commentary', { method: 'POST' }),
+
   meta: () => request<Meta>('/meta'),
 
   watchlist: () => request<WatchlistItem[]>('/watchlist'),
@@ -406,6 +425,8 @@ export const api = {
     }),
   opsUsage: (days = 14) => request<OpsUsage>(`/usage?days=${days}`),
   opsHealth: () => request<OpsHealth>('/data/health'),
+  opsSkills: () => request<OpsSkill[]>('/ops/skills'),
+  opsSkillDetail: (id: string) => request<OpsSkillDetail>(`/ops/skills/${encodeURIComponent(id)}`),
   memory: (params: { symbol?: string; q?: string; asOf?: string; limit?: number } = {}) => {
     const query = new URLSearchParams()
     if (params.symbol) query.set('symbol', params.symbol)

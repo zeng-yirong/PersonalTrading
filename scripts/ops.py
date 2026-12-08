@@ -181,7 +181,8 @@ def cmd_usage(args: argparse.Namespace) -> int:
 def cmd_health(args: argparse.Namespace) -> int:
     payload = data_health.snapshot()
     fingerprint = payload.get("fingerprint") or {}
-    print(f"面板截至 {payload.get('as_of')}｜指纹 {fingerprint.get('digest')}｜检查于 {payload.get('checked_at')}\n")
+    expected = payload.get("expected_as_of") or "无法判断"
+    print(f"面板截至 {payload.get('as_of')}｜应同步到 {expected}｜指纹 {fingerprint.get('digest')}｜检查于 {payload.get('checked_at')}\n")
     rows = [
         [
             item["label"],
@@ -189,11 +190,11 @@ def cmd_health(args: argparse.Namespace) -> int:
             item["last_date"] or "—",
             f"{item['rows']:,}" if item["rows"] else "0",
             "—" if item["lag_days"] is None else str(item["lag_days"]),
-            {"ok": "正常", "stale": "滞后", "empty": "空", "missing": "缺表"}.get(item["status"], item["status"]),
+            {"ok": "正常", "stale": "滞后", "empty": "空", "missing": "缺表", "unknown": "无法判断"}.get(item["status"], item["status"]),
         ]
         for item in payload["tables"]
     ]
-    _table(["表", "名称", "最新日期", "行数", "滞后(交易日)", "状态"], rows)
+    _table(["表", "名称", "最新日期", "行数", "相对日线滞后", "状态"], rows)
     calendar = payload.get("calendar") or {}
     if calendar.get("last"):
         print(

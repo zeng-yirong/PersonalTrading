@@ -1,6 +1,7 @@
 """每日采集深度模式与手动建议样本（默认只打印计划）。
 
     python scripts/collect_evolution_samples.py --status
+    python scripts/collect_evolution_samples.py --refresh-only  # 只写到期判定，不调用模型
     python scripts/collect_evolution_samples.py --run          # 真正调用模型
     python scripts/collect_evolution_samples.py --run --per-day 3 --rounds 2
 
@@ -19,10 +20,12 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from app.agents import collection, runner  # noqa: E402
+from app.agents import collection  # noqa: E402
 
 
 async def _deep(symbol: str, rounds: int) -> dict:
+    from app.agents import runner
+
     run_id = None
     as_of = ""
     events = 0
@@ -38,7 +41,7 @@ async def _deep(symbol: str, rounds: int) -> dict:
         elif kind == "run_end":
             as_of = event.get("as_of") or as_of
     return {"symbol": symbol, "run_id": run_id, "as_of": as_of,
-            "events": events, "error": error}
+            "events": events, "error": error or ("未生成推演记录" if run_id is None else "")}
 
 
 async def _advice() -> dict:
@@ -89,17 +92,26 @@ def _print_progress(plan: dict) -> None:
     print(f"手动建议：{advice_state}")
 
 
+def _refresh() -> dict:
+    result = collection.refresh()
+    print(f"复盘刷新：{result['reviews']} 条推演，{result['advice']} 条手动建议动作", flush=True)
+    for name, error in result["errors"].items():
+        print(f"  ! {name}: {error}", file=sys.stderr, flush=True)
+    return result
+
+
 async def _run(args: argparse.Namespace) -> int:
     plan = _plan(args)
     if not plan["chosen"] and (args.no_advice or plan["advice_exists_today"]):
         print("没有需要采集的样本。")
-        _print_progress(plan)
-        return 0
 
     results = []
     for symbol in plan["chosen"]:
         print(f"深度模式：{symbol}（{args.rounds} 轮）…", flush=True)
-        result = await _deep(symbol, args.rounds)
+        try:
+            result = await _deep(symbol, args.rounds)
+        except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断到期复盘
+            result = {"symbol": symbol, "error": f"{type(exc).__name__}: {exc}"}
         results.append(result)
         if result["error"]:
             print(f"  ! {result['error']}", flush=True)
@@ -110,12 +122,12 @@ async def _run(args: argparse.Namespace) -> int:
     if not args.no_advice and not plan["advice_exists_today"]:
         print("手动建议：生成一次…", flush=True)
         advice = await _advice()
-        print("  " + ("完成" if advice.get("ok") else advice.get("error", "失败")), flush=True)
+        message = ("完成（规则降级）" if advice.get("degraded") else "完成")
+        print("  " + (message if advice["ok"] else advice.get("error", "失败")), flush=True)
 
     refreshed = {}
     if not args.no_refresh:
-        refreshed = collection.refresh()
-        print(f"复盘刷新：{refreshed}", flush=True)
+        refreshed = _refresh()
 
     after = _plan(args)
     after["chosen"] = []
@@ -123,13 +135,18 @@ async def _run(args: argparse.Namespace) -> int:
     payload = {"deep": results, "advice": advice, "refresh": refreshed, "after": after}
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if not any(item["error"] for item in results) else 1
+    failed = (any(item["error"] for item in results)
+              or (advice is not None and not advice["ok"])
+              or bool(refreshed.get("errors")))
+    return int(failed)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="每日采集深度模式/手动建议样本")
-    parser.add_argument("--status", action="store_true", help="只看进度")
-    parser.add_argument("--run", action="store_true", help="真正调用模型；否则只打印计划")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="只看进度")
+    mode.add_argument("--run", action="store_true", help="真正调用模型；否则只打印计划")
+    mode.add_argument("--refresh-only", action="store_true", help="只刷新到期复盘，不调用模型")
     parser.add_argument("--symbols", default="", help="逗号分隔的标的池；默认内置 30 只")
     parser.add_argument("--per-day", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=2)
@@ -137,6 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-refresh", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.refresh_only:
+        if args.no_refresh:
+            parser.error("--refresh-only 不能与 --no-refresh 同用")
+        refreshed = _refresh()
+        if args.json:
+            print(json.dumps(refreshed, ensure_ascii=False, indent=2))
+        return int(bool(refreshed["errors"]))
 
     if args.status:
         plan = _plan(args)

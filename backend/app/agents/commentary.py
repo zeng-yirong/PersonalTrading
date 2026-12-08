@@ -47,7 +47,7 @@ def rubric_backtest(metrics: dict[str, Any]) -> list[dict[str, Any]]:
             "passed": periods is not None and periods >= MIN_PERIODS,
         },
         {
-            "name": "样本外超额",
+            "name": "回测区间年化超额",
             "rule": "> 0",
             "value": excess,
             "passed": excess is not None and excess > 0,
@@ -59,7 +59,7 @@ def rubric_backtest(metrics: dict[str, Any]) -> list[dict[str, Any]]:
             "passed": drawdown is not None and abs(drawdown) <= MAX_DRAWDOWN_PCT,
         },
         {
-            "name": "胜率",
+            "name": "跑赢基准的期数占比",
             "rule": f"≥ {MIN_WIN_RATE_PCT:g}%",
             "value": win,
             "passed": win is not None and win >= MIN_WIN_RATE_PCT,

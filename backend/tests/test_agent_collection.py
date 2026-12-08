@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.agents import collection
 from app.config import settings
 from app.db import init_db
+from scripts import collect_evolution_samples as cli
 
 
 def test_choose_symbols_skips_today_and_prefers_less_used(monkeypatch):
@@ -30,3 +31,51 @@ def test_manual_progress_is_empty_on_a_fresh_db(tmp_path, monkeypatch):
     assert result["judged"] == 0
     assert result["ready"] is False
     assert collection.today_advice_exists() is False
+
+
+def test_refresh_counts_review_writes_and_runs_both_jobs(monkeypatch):
+    from app.paper import review
+    from app.paper.advice import outcomes
+
+    monkeypatch.setattr(review, "refresh", lambda *, limit: {"written": 21})
+    monkeypatch.setattr(outcomes, "refresh", lambda *, limit, strict: 3 if strict else 0)
+    assert collection.refresh() == {"reviews": 21, "advice": 3, "errors": {}}
+
+    def fail(*, limit):
+        raise ValueError("review failed")
+
+    monkeypatch.setattr(review, "refresh", fail)
+    assert collection.refresh() == {
+        "reviews": 0, "advice": 3, "errors": {"reviews": "ValueError: review failed"},
+    }
+
+
+def test_run_refreshes_even_when_nothing_to_collect(monkeypatch):
+    monkeypatch.setattr(cli, "_plan", lambda args: {"chosen": [], "advice_exists_today": True})
+    monkeypatch.setattr(cli, "_print_progress", lambda plan: None)
+    calls = []
+
+    def refresh():
+        calls.append("refresh")
+        return {"reviews": 12, "advice": 0, "errors": {}}
+
+    monkeypatch.setattr(collection, "refresh", refresh)
+    assert cli.main(["--run"]) == 0
+    assert calls == ["refresh"]
+    assert cli.main(["--run", "--no-refresh"]) == 0
+    assert calls == ["refresh"]
+
+
+def test_refresh_only_bypasses_collection_and_reports_failure(monkeypatch, capsys):
+    def unexpected(*args):
+        raise AssertionError("refresh-only should never plan or collect")
+
+    for name in ("_plan", "_deep", "_advice"):
+        monkeypatch.setattr(cli, name, unexpected)
+    monkeypatch.setattr(collection, "refresh", lambda: {
+        "reviews": 5, "advice": 0, "errors": {"advice": "failed"},
+    })
+    assert cli.main(["--refresh-only", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert '"reviews": 5' in captured.out
+    assert "advice: failed" in captured.err

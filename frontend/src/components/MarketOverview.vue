@@ -110,19 +110,16 @@ function breadthWidth(value: number): string {
 </script>
 
 <template>
-  <section class="panel market-head">
+  <header class="workbench-head">
     <div>
-      <div class="market-title">
-        <h2>今日大盘</h2>
-        <span class="badge">数据日 {{ data?.as_of || '—' }}</span>
-        <span v-if="data?.prev_date" class="badge">上一交易日 {{ data?.prev_date }}</span>
-        <span v-if="loading" class="loading">读取中…</span>
-      </div>
-      <div class="market-sub">
-        指数 · 涨跌家数 · 涨跌停 · 两市成交额 · 主力资金 · 板块轮动 · 热门股
-      </div>
+      <p class="workbench-kicker">行情</p>
+      <h2>今日大盘</h2>
+      <p class="workbench-meta">
+        数据日 {{ data?.as_of || '—' }}
+        <template v-if="data?.prev_date"> · 上一交易日 {{ data.prev_date }}</template>
+      </p>
     </div>
-    <div class="market-actions">
+    <div class="workbench-actions">
       <button
         class="btn primary"
         @click="emit('openDaily')"
@@ -133,7 +130,7 @@ function breadthWidth(value: number): string {
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </div>
-  </section>
+  </header>
 
   <div v-if="error" class="error-bar">{{ error }}</div>
 

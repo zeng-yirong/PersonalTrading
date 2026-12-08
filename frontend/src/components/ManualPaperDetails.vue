@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
-import * as echarts from 'echarts'
+import * as echarts from '../charts'
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '../api'
 import {

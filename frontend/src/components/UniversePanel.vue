@@ -210,29 +210,32 @@ watch(asset, () => {
 </script>
 
 <template>
-  <section class="panel card">
-    <div class="research-head">
+  <section class="workbench-page">
+    <header class="workbench-head">
       <div>
-        <h3 style="margin: 0">全市场</h3>
-        <div class="sub-meta" style="margin-top: 4px">
+        <p class="workbench-kicker">行情</p>
+        <h2>全市场</h2>
+        <p class="workbench-meta">
           A 股、ETF、指数、港股（港股仅恒指）
           <span v-if="data?.as_of"> · 数据日 {{ data.as_of }}</span>
           <span v-if="data"> · 共 {{ data.total.toLocaleString('zh-CN') }} 条</span>
-        </div>
+        </p>
       </div>
-      <div class="market-tabs" style="margin: 0">
+    </header>
+    <div class="workbench-surface">
+      <div class="market-tabs universe-asset-tabs" role="group" aria-label="标的类型">
         <button
           v-for="tab in TABS"
           :key="tab.key"
           type="button"
           class="market-tab"
           :class="{ active: asset === tab.key }"
+          :aria-pressed="asset === tab.key"
           @click="switchAsset(tab.key)"
         >
           {{ tab.label }}
         </button>
       </div>
-    </div>
 
     <div v-if="asset === 'hk'" class="warning-bar universe-note">
       港股个股数据源未开通（Tushare 的 <code>hk_daily</code> / <code>ggt_top10</code> 未购买），
@@ -242,6 +245,7 @@ watch(asset, () => {
     <div class="universe-search">
       <input
         v-model="query"
+        aria-label="搜索标的"
         class="agent-pick-input"
         :placeholder="asset === 'index' ? '按代码或名称搜索指数' : '按代码或名称搜索'"
         @input="onInput"
@@ -306,6 +310,7 @@ watch(asset, () => {
       <button class="btn ghost" :disabled="loading || (data?.page ?? 1) <= 1" @click="goPage(-1)">上一页</button>
       <button class="btn ghost" :disabled="loading || (data?.page ?? 1) >= totalPages" @click="goPage(1)">下一页</button>
       <span class="sub-meta" style="margin: 0">点击行看详情 · 右键或「＋ 自选」加入自选</span>
+    </div>
     </div>
   </section>
 </template>

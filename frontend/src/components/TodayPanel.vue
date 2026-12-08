@@ -42,26 +42,19 @@ onActivated(load)
 </script>
 
 <template>
-  <section class="panel card today-panel">
-    <header class="research-head">
+  <section class="workbench-page today-panel">
+    <header class="workbench-head">
       <div>
+        <p class="workbench-kicker">今日</p>
         <h2>今日简报</h2>
-        <p class="sub-meta">行情数据截至 {{ marketDate ?? '未知' }}</p>
+        <p class="workbench-meta">行情数据截至 {{ marketDate ?? '未知' }}</p>
       </div>
-      <button class="btn ghost" :disabled="loading" @click="load">
+      <button class="btn" type="button" :disabled="loading" @click="load">
         {{ loading ? '读取中…' : '刷新简报' }}
       </button>
     </header>
 
-    <section v-if="budget" class="today-block" aria-label="市场仓位上限">
-      <h3>市场仓位上限：{{ budget.cap_pct == null ? '不可用' : `${budget.cap_pct}%` }}</h3>
-      <p class="sub-meta">预算数据日 {{ budget.as_of || '未知' }} · 上限不等于建议持仓</p>
-      <p v-if="marketDate && budget.as_of && budget.as_of < marketDate" class="warning-bar" role="status">
-        预算日期早于行情数据日。
-      </p>
-    </section>
-
-    <section class="today-block">
+    <section class="workbench-surface today-review">
       <h3>今日复盘</h3>
       <p v-if="reportError" class="error-bar" role="status">暂时无法读取复盘状态。</p>
       <template v-else-if="report">
@@ -76,7 +69,17 @@ onActivated(load)
       <button class="btn ghost" type="button" @click="emit('daily')">打开完整复盘</button>
     </section>
 
-    <section class="today-block">
+    <div class="today-overview">
+    <section v-if="budget" class="workbench-surface today-block">
+      <h3>市场仓位上限</h3>
+      <p class="today-cap">{{ budget.cap_pct == null ? '不可用' : `${budget.cap_pct}%` }}</p>
+      <p class="sub-meta">预算数据日 {{ budget.as_of || '未知' }} · 上限不等于建议持仓</p>
+      <p v-if="marketDate && budget.as_of && budget.as_of < marketDate" class="warning-bar" role="status">
+        预算日期早于行情数据日。
+      </p>
+    </section>
+
+    <section class="workbench-surface today-block">
       <h3>今日推荐</h3>
       <p v-if="picksError" class="error-bar" role="status">暂时无法读取推荐状态。</p>
       <p v-else class="sub-meta">
@@ -86,16 +89,29 @@ onActivated(load)
       </p>
       <button class="btn ghost" type="button" @click="emit('picks')">打开推荐清单</button>
     </section>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.today-panel :is(h2, h3) { margin: 0; }
-.today-block { border-top: 1px solid var(--border-soft); padding-block: 14px; }
-.today-block:last-child { padding-bottom: 0; }
+.today-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+.today-review { border-top: 2px solid var(--accent); }
+.today-panel h3 { margin: 0; }
+.today-cap {
+  margin: 8px 0 0;
+  font-size: 24px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 .today-summary {
-  font-size: var(--notebook-prose, 14px);
-  line-height: var(--notebook-leading, 1.7);
+  max-width: 44em;
+  margin: 16px 0;
+  font-size: 15px;
+  line-height: 1.8;
   white-space: pre-line;
   overflow-wrap: anywhere;
 }

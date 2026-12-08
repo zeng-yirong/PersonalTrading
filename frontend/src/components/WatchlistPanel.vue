@@ -7,6 +7,7 @@ const props = defineProps<{
   items: WatchlistItem[]
   selected: string | null
   busy: boolean
+  asOf?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -127,15 +128,20 @@ function openContext(item: WatchlistItem, event: MouseEvent) {
 </script>
 
 <template>
-  <aside class="panel card watch-panel">
-    <div class="sidebar-head">
-      <h2>
-        自选股<span v-if="items.length" class="sub-meta" style="margin: 0 0 0 6px">{{ items.length }}</span>
-        <span v-if="metricsLoading" class="sub-meta" style="margin: 0 0 0 8px; font-weight: 400">行情…</span>
-      </h2>
+  <section class="workbench-page">
+    <header class="workbench-head">
+      <div>
+        <p class="workbench-kicker">行情</p>
+        <h2>自选股</h2>
+        <p class="workbench-meta">数据日 {{ asOf || '—' }} · {{ items.length }} 个标的<span v-if="metricsLoading"> · 正在读取行情…</span></p>
+      </div>
+    </header>
+    <div class="workbench-surface watch-panel">
+    <div class="watch-tools">
       <div class="search-box">
         <input
           v-model="query"
+          aria-label="添加自选股"
           placeholder="代码 / 名称 / 拼音"
           @input="onInput"
           @keydown.enter.prevent="onEnter"
@@ -209,5 +215,6 @@ function openContext(item: WatchlistItem, event: MouseEvent) {
         </div>
       </template>
     </div>
-  </aside>
+    </div>
+  </section>
 </template>

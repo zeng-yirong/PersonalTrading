@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -63,6 +63,35 @@ def test_fingerprint_is_stable_and_short(panel):
 
 
 # ------------------------------------------------------------------- data health
+def test_health_flags_panel_when_all_tables_are_aligned_but_yesterday_is_missing(panel, monkeypatch):
+    monday = panel[-1] + timedelta(days=1)
+    tuesday = monday + timedelta(days=1)
+    store.upsert_calendar([(monday, True), (tuesday, True)], "test")
+    monkeypatch.setattr(health, "TABLES", (("daily", "日线", 0, "trade_date"),))
+    payload = health.snapshot(now=datetime.combine(tuesday, health.SYNC_DUE, health.MARKET_TZ)
+                              - timedelta(minutes=1))
+    assert payload["as_of"] == panel[-1].isoformat()
+    assert payload["expected_as_of"] == monday.isoformat()
+    assert payload["panel_lag_days"] == 1
+    assert payload["tables"][0]["status"] == "ok"  # 表间对齐不等于面板够新
+    assert any("行情面板滞后 1 个交易日" in issue for issue in payload["issues"])
+
+    after = health.snapshot(now=datetime.combine(tuesday, health.SYNC_DUE, health.MARKET_TZ))
+    assert after["expected_as_of"] == tuesday.isoformat()
+    assert after["panel_lag_days"] == 2
+
+
+def test_health_skips_closed_day_but_reports_missing_table(panel, monkeypatch):
+    closed = panel[-1] + timedelta(days=1)
+    store.upsert_calendar([(closed, False)], "test")
+    monkeypatch.setattr(health, "TABLES", (("no_such_table", "测试表", 0, "trade_date"),))
+    payload = health.snapshot(now=datetime.combine(closed, health.SYNC_DUE, health.MARKET_TZ))
+    assert payload["expected_as_of"] == panel[-1].isoformat()
+    assert payload["panel_lag_days"] == 0
+    assert payload["tables"][0]["status"] == "missing"
+    assert "测试表（no_such_table）缺表" in payload["issues"]
+
+
 def test_health_flags_a_partial_day(panel):
     payload = health.snapshot()
     assert payload["as_of"] == panel[-1].isoformat()

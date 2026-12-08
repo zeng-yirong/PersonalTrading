@@ -106,19 +106,24 @@ def today_advice_exists(day: Optional[str] = None) -> bool:
         return bool(db.execute("SELECT 1 FROM manual_advice WHERE day=?", (day,)).fetchone())
 
 
-def refresh() -> dict[str, int]:
-    """刷新 T+5/T+20 与手动建议判定；失败返回 0，不阻断采集。"""
+def refresh() -> dict[str, Any]:
+    """独立刷新两条反馈链，保留实际写入数及可见的失败信息。"""
     from app.paper import review as review_module
     from app.paper.advice import outcomes
 
     written_reviews = 0
     written_advice = 0
+    errors = {}
     try:
-        written_reviews = int(review_module.refresh(limit=500))
-    except Exception:  # noqa: BLE001 - 采集脚本不应因为复盘失败而中止
-        pass
+        result = review_module.refresh(limit=500)
+        written_reviews = result["written"]
+        experience_error = (result.get("experiences") or {}).get("error")
+        if experience_error:
+            errors["experiences"] = experience_error
+    except Exception as exc:  # noqa: BLE001 - 另一条反馈链仍应运行
+        errors["reviews"] = f"{type(exc).__name__}: {exc}"
     try:
-        written_advice = int(outcomes.refresh(limit=100))
-    except Exception:  # noqa: BLE001
-        pass
-    return {"reviews": written_reviews, "advice": written_advice}
+        written_advice = outcomes.refresh(limit=100, strict=True)
+    except Exception as exc:  # noqa: BLE001
+        errors["advice"] = f"{type(exc).__name__}: {exc}"
+    return {"reviews": written_reviews, "advice": written_advice, "errors": errors}

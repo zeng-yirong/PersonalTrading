@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { chartInk, onChartThemeChange } from '../chartTheme'
 import {computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from '../charts'
 import {tradingAgentName} from '../paper'
 import type {PaperBook,PaperReport} from '../paper'
 const props=defineProps<{books:PaperBook[];archives:Record<number,PaperReport[]>;errors:Record<number,string>}>()

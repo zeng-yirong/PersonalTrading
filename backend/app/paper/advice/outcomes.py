@@ -22,13 +22,15 @@ def _closes(symbol: str, day: date) -> Optional[float]:
     return float(bars[-1]["close"]) if bars else None
 
 
-def _benchmark() -> dict[date, float]:
+def _benchmark(*, strict: bool = False) -> dict[date, float]:
     try:
         with store.session(read_only=True) as conn:
             rows = conn.execute(
                 "SELECT trade_date, close FROM index_daily WHERE ts_code = '000300.SH'"
             ).fetchall()
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         return {}
     return {row[0]: float(row[1]) for row in rows if row[1] is not None}
 
@@ -46,20 +48,24 @@ def _verdict(action: str, ret: Optional[float], stop: float) -> str:
     return "正确" if ret >= -abs(stop) else "错误"
 
 
-def refresh(limit: int = 50) -> int:
+def refresh(limit: int = 50, *, strict: bool = False) -> int:
     """Recompute T+1/T+5 outcomes for every stored advice action."""
     with connection() as conn:
         rows = conn.execute(
             "SELECT id, day, advice_json, risk_level FROM manual_advice ORDER BY id"
         ).fetchall()
+    if not rows:
+        return 0
     try:
         days = store.get_trade_days()
     except Exception:  # noqa: BLE001 - scoring is best-effort when the panel is locked
+        if strict:
+            raise
         return 0
-    if not days or not rows:
+    if not days:
         return 0
     index_of = {day: index for index, day in enumerate(days)}
-    bench = _benchmark()
+    bench = _benchmark(strict=True) if strict else _benchmark()
     written = 0
     for row in rows[-limit:]:
         advice = json.loads(row["advice_json"] or "{}")
@@ -102,6 +108,8 @@ def refresh(limit: int = 50) -> int:
                 try:
                     close = _closes(symbol, target)
                 except Exception:  # noqa: BLE001
+                    if strict:
+                        raise
                     close = None
                 if close is not None:
                     values[f"{key}_return"] = round((close / float(entry) - 1) * 100, 4)
