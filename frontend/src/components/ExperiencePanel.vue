@@ -32,7 +32,7 @@ function statusText(value: string): string {
 }
 
 function precisionText(): string {
-  const value = evaluation.value?.shadow.precision_pct
+  const value = evaluation.value?.shadow?.precision_pct
   return value === null || value === undefined ? '—' : `${value}%`
 }
 
@@ -43,7 +43,7 @@ function coverageText(): string {
 }
 
 function injectedPrecisionText(): string {
-  const value = evaluation.value?.injected.precision_pct
+  const value = evaluation.value?.injected?.precision_pct
   return value === null || value === undefined ? '—' : `${value}%`
 }
 

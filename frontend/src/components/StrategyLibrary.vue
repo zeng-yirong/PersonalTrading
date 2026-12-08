@@ -36,6 +36,25 @@ function selectionOrder(row: StrategyRow) {
 }
 
 const HORIZON_TEXT: Record<string, string> = { short: '短线', mid: '中线', long: '长线' }
+const SOURCE_TEXT = new Map([
+  ['hand', '人工编写'],
+  ['manual', '手动创建'],
+  ['ai_composed', 'AI 组合'],
+  ['ai_fused', 'AI 融合'],
+  ['factor_combo', '因子组合'],
+  ['neighbourhood', '参数变体'],
+  ['profile', '市场画像'],
+])
+
+function sourceCode(row: StrategyRow) {
+  return row.source?.trim() || row.provenance?.origin?.trim() || ''
+}
+
+function sourceText(row: StrategyRow) {
+  const code = sourceCode(row)
+  return SOURCE_TEXT.get(code) ?? (code || '未记录')
+}
+
 const HORIZON_TABS: Array<{ key: 'all' | 'short' | 'mid' | 'long'; label: string }> = [
   { key: 'all', label: '全部' },
   { key: 'short', label: '短线' },
@@ -270,6 +289,7 @@ onMounted(async () => {
         <thead>
           <tr>
             <th>策略</th>
+            <th scope="col">来源</th>
             <th>稳定收益指标（近一年）</th>
             <th v-for="col in returnColumns" :key="col.key"
                 :aria-sort="sortWindow === col.key ? (descending ? 'descending' : 'ascending') : undefined">
@@ -294,6 +314,7 @@ onMounted(async () => {
                 <span class="strategy-horizon">{{ HORIZON_TEXT[row.horizon || 'long'] }}</span>
               </div>
             </td>
+            <td :title="sourceCode(row) || undefined">{{ sourceText(row) }}</td>
             <td class="phase-results">
               <template v-if="row.stability">
                 <div>最差 {{ fmt(row.stability.worst_return_pct, 2) }}</div>
@@ -348,9 +369,9 @@ onMounted(async () => {
             </td>
           </tr>
           <tr v-if="expandedId === row.id" :id="`detail-${row.id}`" class="strategy-detail">
-            <td colspan="6">
+            <td colspan="7">
               <dl>
-                <dt>策略标识</dt><dd>{{ row.id }}<template v-if="row.source"> · 来源：{{ row.source }}</template></dd>
+                <dt>策略标识</dt><dd>{{ row.id }}</dd>
                 <template v-if="row.notes || row.provenance?.rationale || row.query.explanation">
                   <dt>策略思路</dt><dd>{{ row.notes || row.provenance?.rationale || row.query.explanation }}</dd>
                 </template>
@@ -373,7 +394,7 @@ onMounted(async () => {
           </tr>
           </template>
           <tr v-if="!rows.length && !loading">
-            <td colspan="6" class="loading">策略库为空</td>
+            <td colspan="7" class="loading">策略库为空</td>
           </tr>
         </tbody>
       </table>

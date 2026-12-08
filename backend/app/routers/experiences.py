@@ -39,7 +39,12 @@ async def experience_stats() -> dict:
 
 @router.get("/evaluation")
 async def experience_evaluation(limit: int = Query(500, ge=1, le=2000)) -> dict:
-    return {"preflight": experience.preflight(), "shadow": experience.evaluation(limit=limit)}
+    groups = experience.evaluation(limit=limit)
+    return {
+        "preflight": experience.preflight(),
+        "shadow": groups["shadow"],
+        "injected": groups["injected"],
+    }
 
 
 @router.get("/recalls")

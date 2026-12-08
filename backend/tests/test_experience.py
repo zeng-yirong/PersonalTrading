@@ -18,6 +18,18 @@ def app_db(tmp_path, monkeypatch):
     init_db()
 
 
+@pytest.mark.asyncio
+async def test_evaluation_endpoint_returns_both_groups(app_db):
+    from app.routers.experiences import experience_evaluation
+
+    result = await experience_evaluation(limit=25)
+    groups = experience.evaluation(limit=25)
+    assert result["preflight"] == experience.preflight()
+    assert result["shadow"] == groups["shadow"]
+    assert result["injected"] == groups["injected"]
+    assert result["injected"]["precision_pct"] is None
+
+
 def _context(
     day: str,
     *,
