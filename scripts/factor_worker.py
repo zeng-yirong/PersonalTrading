@@ -23,12 +23,21 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from app.data import store  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.data import snapshot  # noqa: E402
 from app.factor import lifecycle, mining, zoo  # noqa: E402
 
 
 def _payload(job: dict) -> dict:
     payload = dict(job.get("payload") or {})
+    # The queue row, not the JSON payload, is the source of truth for these
+    # fields. Without this, an AI job silently ran the default template batch
+    # with budget=300, and the job's own budget/source were ignored.
+    payload.setdefault("source", str(job.get("source") or "templates"))
+    payload.setdefault("budget", int(job.get("budget") or 300))
+    payload.setdefault("batch", job.get("batch"))
+    if job.get("seed") is not None:
+        payload.setdefault("seed", int(job["seed"]))
     for key in ("start", "end"):
         value = payload.get(key)
         if isinstance(value, str) and value:
@@ -54,7 +63,15 @@ def _run(job: dict, worker: str) -> None:
             result = lifecycle.review()
             zoo.finish_job(int(job["id"]), "ok", {"review": result})
         else:
-            mining.run_batch(job_id=int(job["id"]), **_payload(job))
+            # Mining is long-running. Use a checkpointed copy so API market
+            # reads do not collide with this process's DuckDB write lock.
+            research = snapshot.ensure()
+            original = settings.market_db_path
+            settings.market_db_path = str(research)
+            try:
+                mining.run_batch(job_id=int(job["id"]), **_payload(job))
+            finally:
+                settings.market_db_path = original
     except Exception as exc:  # noqa: BLE001 - persist the failure for the API
         zoo.finish_job(
             int(job["id"]), "error", {"error": f"{type(exc).__name__}: {exc}"},
@@ -75,7 +92,6 @@ def main() -> int:
                         help="运行超过该时长且无心跳的任务重新入队")
     args = parser.parse_args()
 
-    store.init_schema()
     zoo.init_schema()
     worker = args.worker_id or f"{socket.gethostname()}:{os.getpid()}"
     reclaimed = zoo.requeue_stale(max_age_seconds=max(60, args.stale_minutes * 60))

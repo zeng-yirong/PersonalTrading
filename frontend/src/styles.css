@@ -748,7 +748,7 @@ details.note summary {
 }
 
 .agent-error {
-  color: #d93025;
+  color: var(--up);
   font-size: 12px;
 }
 
@@ -970,7 +970,19 @@ details.note summary {
 
 .backtest-exits legend { padding: 0; font-weight: 600; }
 .backtest-config .strategy-json { margin: 12px 0 0; }
-.backtest-controls .legacy-schedule input { width: auto; }
+.backtest-controls .legacy-schedule {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.backtest-controls .legacy-schedule input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  flex: 0 0 16px;
+  accent-color: var(--accent);
+}
 .backtest-field {
   display: flex;
   flex-direction: column;

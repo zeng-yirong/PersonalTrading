@@ -118,6 +118,45 @@ def _stats(
     return stats
 
 
+def _regime_metrics(
+    dates: list[date], equity: list[float], benchmark: dict[date, float]
+) -> dict[str, Any]:
+    """Split period returns by a simple benchmark trend regime."""
+    if len(equity) < 4 or not benchmark:
+        return {}
+    def close_for(day: Any) -> Optional[float]:
+        if isinstance(day, str):
+            try:
+                day = date.fromisoformat(day[:10])
+            except ValueError:
+                return None
+        return benchmark.get(day)
+
+    closes = [close_for(day) for day in dates]
+    buckets: dict[str, list[float]] = {"bull": [], "bear": [], "range": []}
+    for index in range(1, len(equity)):
+        lookback = max(0, index - 6)
+        start = closes[lookback]
+        end = closes[index]
+        if start is None or end is None or start <= 0:
+            continue
+        trend = end / start - 1.0
+        regime = "bull" if trend > 0.05 else ("bear" if trend < -0.05 else "range")
+        previous = equity[index - 1]
+        if previous > 0:
+            buckets[regime].append(equity[index] / previous - 1.0)
+    output = {}
+    for regime, returns in buckets.items():
+        if not returns:
+            continue
+        output[regime] = {
+            "periods": len(returns),
+            "avg_return": round(float(np.mean(returns)), 4),
+            "win_rate": round(float(np.mean(np.asarray(returns) > 0)), 4),
+        }
+    return output
+
+
 def _engine_simulate(
     conn,
     *,
@@ -202,6 +241,21 @@ def _engine_simulate(
         "warnings": warnings,
         "engine": "backtest.engine",
     })
+    nav_by_date: dict[date, float] = {}
+    for item in nav_rows:
+        day = item.get("trade_date")
+        if isinstance(day, str):
+            try:
+                day = date.fromisoformat(day[:10])
+            except ValueError:
+                continue
+        if isinstance(day, date):
+            nav_by_date[day] = float(item.get("nav") or 0.0)
+    regime_dates = [day for day in grid if day in nav_by_date]
+    regime_equity = [nav_by_date[day] for day in regime_dates]
+    regimes = _regime_metrics(regime_dates, regime_equity, bench)
+    if regimes:
+        metrics["regimes"] = regimes
     return {
         "metrics": metrics,
         "equity": equity,

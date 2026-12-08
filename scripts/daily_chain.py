@@ -74,15 +74,23 @@ def step_paper_review(tries: int = 2, delay: float = 30.0) -> dict:
 def step_factors() -> dict:
     """Refresh the daily production factor panel after the market data lands."""
     try:
+        from app.data import snapshot
         from app.factor import daily, daily_sql
 
         result = daily_sql.compute(days=1)
         state = daily.monitor()
+        snapshot_note = ""
+        try:
+            snapshot.refresh()
+            snapshot_note = " / 研究快照已刷新"
+        except Exception as exc:  # noqa: BLE001 - snapshot is an optimization
+            snapshot_note = f" / 研究快照失败：{type(exc).__name__}: {exc}"
         return {
             "ok": True,
             "line": (
                 f"因子面板：{result['rows']} 行 / {result['symbols']} 只 / "
                 f"覆盖 {result['coverage'] * 100:.1f}% / 最新 {state.get('last')}"
+                f"{snapshot_note}"
             ),
         }
     except Exception as exc:  # noqa: BLE001 - factor refresh must not stop the chain

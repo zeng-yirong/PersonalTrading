@@ -19,7 +19,19 @@
 
 - 因子库详情与最新评估：表格支持点击行后**在当前行下方展开**详情；新增「最新IC / ICIR / t值 / 分层价差」列，数据来自新表 `factor_latest`（保存评估时同步写入，避免每次 meta 解析整包 IC 序列）；来源筛选/搜索保留；评估日期与推荐参数只放在详情里，不占表格列；表格改用固定布局与列宽，「说明」列可换行显示
 
-- 自动因子挖掘：新增 `factor_auto_mine.py` 独立调度器与 `auto_mine` 服务；交易日 18:30 模板 50 + AI 1，周六 09:00 模板 300 + GP 50 + AI 3 + review；`mining_jobs` 增加 `trigger/schedule_key` 幂等键，新增 worker 心跳表，worker 支持 `review` 任务；前端「自动挖掘」增加状态卡、暂停/启用、立即运行、AI tokens、失败告警；晋级增加跨任务每周 ≤5、类别 ≤1、相关性 >0.9 去重；不做 Windows 登录自启（见 todo.md）
+- 挖掘评估参数：自动挖掘不再所有候选固定 20/20，而是按公式类型（估值/质量/成长 60/60，资金/情绪/流动性/动量技术 20/20）分组评估；每组独立构建截面和前瞻，再统一 FDR/晋级；每日 AI 从 1 增至 3；每周晋级上限从 5 增至 10（模板 4 + GP 4 + AI 2）
+
+- 因子动物园 P1/P2：champion 增加 Sharpe/最大回撤/年化换手门槛；OOS 指标 45 天新鲜度检查；与 champion 相关性 >0.9 阻止晋级；新增 paused 状态、人工备注和暂停/恢复；市场状态（牛/熊/震荡）分层指标；候选池自动补位；champion 生产列监控（最新日期/覆盖率）
+
+- 因子动物园 P0：`watch` 按因子最近评估参数/类别推荐参数运行组合，不再固定 20/30；`review` 自动对 validated 跑组合观察；zoo API/表格新增 OOS ICIR、组合超额、年龄、最近事件、blocker；历史 `自动挖掘` 类别按公式重新归类；每周每类别晋级上限 3
+
+- 合格候选池：`mining_candidates.status=qualified` 现在汇总到因子动物园「合格候选池」，展示公式、IS/OOS ICIR、全样本 IC、来源和任务；支持 `POST /api/factors/qualified/{hash}/promote` 手动晋级为 validated；晋级后写 `factor_zoo/factor_metrics/factor_events` 并标记候选 promoted
+
+- 自动挖掘 worker 修复：此前队列任务的 `source/budget/batch/seed` 没有传给 `mining.run_batch`，导致 AI 任务实际跑模板、且忽略任务预算；现在以 `mining_jobs` 行为准；通过门槛但因每日 `promote=0`/周上限/相关性被挡下的候选标记为 `qualified`，不再误记为 `rejected`
+
+- 行情库并发修复：新增 `app/data/snapshot.py` 与 `scripts/market_snapshot.py`，worker 挖掘改用 checkpoint 后的 `market_research.duckdb` 快照，避免长时间占用 `market.duckdb` 导致后端「市场数据库被其他进程占用」；每日因子面板更新后自动刷新快照
+
+- 自动因子挖掘：新增 `factor_auto_mine.py` 独立调度器与 `auto_mine` 服务；交易日 18:30 模板 50 + AI 3，周六 09:00 模板 300 + GP 50 + AI 3 + review；`mining_jobs` 增加 `trigger/schedule_key` 幂等键，新增 worker 心跳表，worker 支持 `review` 任务；前端「自动挖掘」增加状态卡、暂停/启用、立即运行、AI tokens、失败告警；晋级增加跨任务每周 ≤10、类别 ≤3、相关性 >0.9 去重；不做 Windows 登录自启（见 todo.md）
 
 - 因子评估历史瘦身：`factor_runs` 只保留最近 5 次，保存/读取时都会裁剪；前端历史列表和 API 默认/上限都按 5 条，旧记录已清理
 

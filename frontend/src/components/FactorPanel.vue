@@ -20,6 +20,18 @@ interface RankedFactor extends FactorResultItem {
   rank: number
 }
 
+type ResultSortKey =
+  | 'rank'
+  | 'name'
+  | 'category'
+  | 'params'
+  | 'coverage'
+  | 'ic_mean'
+  | 'icir'
+  | 't_stat'
+  | 'positive_ratio'
+  | 'spread_pct'
+
 interface TooltipParam {
   dataIndex?: number
 }
@@ -60,6 +72,8 @@ const result = ref<FactorRunResult | null>(null)
 const runs = ref<FactorRunSummary[]>([])
 const selectedName = ref<string | null>(null)
 const category = ref('')
+const resultSortKey = ref<ResultSortKey | ''>('')
+const resultSortDir = ref<'asc' | 'desc'>('desc')
 const elapsedMs = ref<number | null>(null)
 
 let icChart: echarts.ECharts | null = null
@@ -114,9 +128,44 @@ const categories = computed<Array<{ name: string; count: number }>>(() => {
   return Array.from(counts, ([name, count]) => ({ name, count }))
 })
 
+function resultSortValue(item: RankedFactor, key: ResultSortKey): string | number | null {
+  if (key === 'name') return item.label || item.name
+  if (key === 'category') return item.category
+  if (key === 'params') return (item.rebalance ?? 0) * 1000 + item.horizon
+  const value = item[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function toggleResultSort(key: ResultSortKey) {
+  if (resultSortKey.value === key) {
+    resultSortDir.value = resultSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    resultSortKey.value = key
+    resultSortDir.value = key === 'name' || key === 'category' ? 'asc' : 'desc'
+  }
+}
+
+function resultSortMark(key: ResultSortKey): string {
+  if (resultSortKey.value !== key) return ''
+  return resultSortDir.value === 'asc' ? ' ↑' : ' ↓'
+}
+
 const visibleFactors = computed<RankedFactor[]>(() => {
-  if (!category.value) return rankedFactors.value
-  return rankedFactors.value.filter((item) => item.category === category.value)
+  const filtered = category.value
+    ? rankedFactors.value.filter((item) => item.category === category.value)
+    : [...rankedFactors.value]
+  if (!resultSortKey.value) return filtered
+  return filtered.sort((left, right) => {
+    const a = resultSortValue(left, resultSortKey.value as ResultSortKey)
+    const b = resultSortValue(right, resultSortKey.value as ResultSortKey)
+    if (a === null && b === null) return 0
+    if (a === null) return 1
+    if (b === null) return -1
+    const base = typeof a === 'string' && typeof b === 'string'
+      ? a.localeCompare(b, 'zh-CN')
+      : Number(a) - Number(b)
+    return resultSortDir.value === 'asc' ? base : -base
+  })
 })
 
 const selectedFactor = computed<FactorResultItem | null>(() => {
@@ -600,8 +649,8 @@ onChartThemeChange(() => {
       <div class="factor-field factor-auto-param">
         <label>参数模式</label>
         <label class="factor-check">
-          <input v-model="autoParams" type="checkbox" />
-          每个因子用推荐参数
+          <input v-model="autoParams" class="factor-checkbox" type="checkbox" />
+          <span>每个因子用推荐参数</span>
         </label>
       </div>
       <div class="factor-field">
@@ -667,11 +716,6 @@ onChartThemeChange(() => {
         {{ meta.limits.min_sections }} 个有效截面
       </span>
     </div>
-    <div class="sub-meta" style="margin-top: 4px">
-      参数建议：价值/质量/成长/低波/规模用 20/20 或 60/60；短反转用 5/5；资金/事件用 20/60。
-      不要只挑“最高 IC”的那组参数，优先看邻近参数是否同号、是否稳定。
-    </div>
-
     <MetricHelp scope="factor" style="margin-top: 10px" />
 
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
@@ -726,16 +770,16 @@ onChartThemeChange(() => {
         <table class="screen-table factor-table">
           <thead>
             <tr>
-              <th>#</th>
-              <th>因子</th>
-              <th>类别</th>
-              <th>参数</th>
-              <th>覆盖</th>
-              <th>IC均值</th>
-              <th>ICIR</th>
-              <th>t值</th>
-              <th>正IC占比</th>
-              <th>分层价差</th>
+              <th class="sortable" @click="toggleResultSort('rank')">#{{ resultSortMark('rank') }}</th>
+              <th class="sortable" @click="toggleResultSort('name')">因子{{ resultSortMark('name') }}</th>
+              <th class="sortable" @click="toggleResultSort('category')">类别{{ resultSortMark('category') }}</th>
+              <th class="sortable" @click="toggleResultSort('params')">参数{{ resultSortMark('params') }}</th>
+              <th class="sortable" @click="toggleResultSort('coverage')">覆盖{{ resultSortMark('coverage') }}</th>
+              <th class="sortable" @click="toggleResultSort('ic_mean')">IC均值{{ resultSortMark('ic_mean') }}</th>
+              <th class="sortable" @click="toggleResultSort('icir')">ICIR{{ resultSortMark('icir') }}</th>
+              <th class="sortable" @click="toggleResultSort('t_stat')">t值{{ resultSortMark('t_stat') }}</th>
+              <th class="sortable" @click="toggleResultSort('positive_ratio')">正IC占比{{ resultSortMark('positive_ratio') }}</th>
+              <th class="sortable" @click="toggleResultSort('spread_pct')">分层价差{{ resultSortMark('spread_pct') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -888,23 +932,50 @@ onChartThemeChange(() => {
 }
 .factor-picker label {
   font-size: 12px;
-  color: #8fa0b5;
+  color: var(--muted);
 }
 .factor-auto-param .factor-check {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  padding-top: 6px;
-  color: #e8eef6;
+  min-height: 34px;
+  padding: 0;
+  color: var(--text);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+.factor-auto-param .factor-checkbox {
+  width: 16px !important;
+  height: 16px;
+  min-width: 16px;
+  padding: 0 !important;
+  margin: 0;
+  flex: 0 0 16px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  accent-color: var(--accent);
+}
+.factor-auto-param .factor-check span {
+  line-height: 1.2;
 }
 .factor-picker select {
   width: 100%;
   min-height: 130px;
-  background: #0f151d;
-  border: 1px solid #223041;
-  color: #e8eef6;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: 5px 8px;
   border-radius: 4px;
+}
+.factor-table th.sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.factor-table th.sortable:hover {
+  color: var(--text);
 }
 </style>

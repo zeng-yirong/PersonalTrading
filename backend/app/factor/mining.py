@@ -173,7 +173,11 @@ def _family(formula: str) -> str:
         return "情绪"
     if any(token in text for token in ("turnover", "amount", "volume")):
         return "流动性"
-    if any(token in text for token in ("ret_", "mom", "gap_ma", "macd", "rsi")):
+    if any(token in text for token in (
+        "ret_", "mom", "gap_ma", "macd", "rsi",
+        "a_vstd", "a_corr", "a_kbar", "a_qtl", "a_vma", "a_wvma",
+        "a_rsqr", "a_cntd", "a_sumd",
+    )):
         return "动量/技术"
     return "自动挖掘"
 
@@ -203,6 +207,29 @@ def _max_correlation(item: dict[str, Any], loaded, existing: list[dict[str, Any]
     return max_corr
 
 
+FAMILY_PARAMS: dict[str, tuple[int, int]] = {
+    "估值": (60, 60),
+    "质量": (60, 60),
+    "成长": (60, 60),
+    "资金": (20, 20),
+    "情绪": (20, 20),
+    "流动性": (20, 20),
+    "动量/技术": (20, 20),
+    "自动挖掘": (20, 20),
+}
+
+MAX_WEEKLY_PROMOTIONS = 10
+MAX_CATEGORY_PROMOTIONS_WEEK = 3
+
+
+def family_of(formula: str) -> str:
+    return _family(formula)
+
+
+def _params_for_family(family: str) -> tuple[int, int]:
+    return FAMILY_PARAMS.get(family, (20, 20))
+
+
 def _week_start() -> str:
     now = datetime.now(timezone.utc).astimezone()
     monday = now - timedelta(days=now.weekday())
@@ -227,6 +254,27 @@ def run_batch(
         raise MiningError("budget 必须 >= 1")
     batch = batch or f"{source}-{date.today():%Y-%m-%d}"
     zoo.init_schema()
+    if source == "templates":
+        candidates = templates(limit=budget)
+    elif source == "gp":
+        candidates = gp.generate(limit=budget, seed=seed)
+    elif source == "ai":
+        candidates = ai.generate(limit=min(int(budget), 20))
+    else:
+        raise MiningError("source 只能是 templates / gp / ai")
+
+    # Each candidate family may need a different evaluation horizon/rebalance.
+    # Group first, then build one feature/forward panel per parameter pair.
+    grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        family = _family(candidate["text"])
+        grouped.setdefault(_params_for_family(family), []).append(candidate)
+
+    job_id = job_id or zoo.create_job(batch, source, budget, seed)
+    evaluated: list[dict[str, Any]] = []
+    loaded_by_group: dict[tuple[int, int], Any] = {}
+    primary_loaded = None
+    skipped_groups = 0
     with store.session() as conn:
         latest = end or conn.execute("SELECT MAX(trade_date) FROM daily").fetchone()[0]
         if latest is None:
@@ -240,42 +288,43 @@ def run_batch(
                 [start, end],
             ).fetchall()
         ]
-        if len(days) < rebalance * 12:
-            raise MiningError("区间太短，至少需要 12 个调仓截面")
-        grid = days[::rebalance]
-        features.build(conn, grid, end)
-        loaded = panel.load_bt_feat(conn, grid)
-        forward = panel.forward_returns(conn, loaded.dates, loaded.symbols, horizon)
-        split = max(1, int(len(loaded.dates) * 0.7))
-
-        if source == "templates":
-            candidates = templates(limit=budget)
-        elif source == "gp":
-            candidates = gp.generate(limit=budget, seed=seed)
-        elif source == "ai":
-            candidates = ai.generate(limit=min(int(budget), 20))
-        else:
-            raise MiningError("source 只能是 templates / gp / ai")
-
-        job_id = job_id or zoo.create_job(batch, source, budget, seed)
-        evaluated: list[dict[str, Any]] = []
-        for candidate in candidates:
-            ast = candidate["ast"]
-            try:
-                values = dsl.evaluate(ast, loaded)
-            except Exception:  # noqa: BLE001 - one bad formula must not stop the batch
+        for (group_rebalance, group_horizon), group in sorted(grouped.items()):
+            if len(days) < group_rebalance * 12:
+                skipped_groups += 1
                 continue
-            item = _evaluate_one(
-                ast, values, forward, split, horizon=horizon, rebalance=rebalance
+            grid = days[::group_rebalance]
+            features.build(conn, grid, end)
+            loaded = panel.load_bt_feat(conn, grid)
+            forward = panel.forward_returns(
+                conn, loaded.dates, loaded.symbols, group_horizon
             )
-            if item is None:
-                continue
-            item.update({
-                "hash": candidate["hash"],
-                "formula_json": json.dumps(dsl.canonical(ast), ensure_ascii=False),
-                "ast": ast,
-            })
-            evaluated.append(item)
+            split = max(1, int(len(loaded.dates) * 0.7))
+            loaded_by_group[(group_rebalance, group_horizon)] = loaded
+            if primary_loaded is None:
+                primary_loaded = loaded
+            for candidate in group:
+                ast = candidate["ast"]
+                try:
+                    values = dsl.evaluate(ast, loaded)
+                except Exception:  # noqa: BLE001 - one bad formula must not stop the batch
+                    continue
+                item = _evaluate_one(
+                    ast, values, forward, split,
+                    horizon=group_horizon, rebalance=group_rebalance,
+                )
+                if item is None:
+                    continue
+                item.update({
+                    "hash": candidate["hash"],
+                    "formula_json": json.dumps(dsl.canonical(ast), ensure_ascii=False),
+                    "ast": ast,
+                    "rebalance": group_rebalance,
+                    "horizon": group_horizon,
+                })
+                evaluated.append(item)
+
+    if not evaluated:
+        raise MiningError("没有任何候选拿到足够的截面（按因子类型的评估参数）")
 
         # FDR across the batch, then the pre-registered economic gates.
         p_values = []
@@ -306,12 +355,15 @@ def run_batch(
         promoted_items: list[dict[str, Any]] = []
         correlation_skipped = 0
         for item in qualified:
-            if promoted >= promote or week_count >= 5:
+            if promoted >= promote or week_count >= MAX_WEEKLY_PROMOTIONS:
                 break
             family = item.get("family") or "自动挖掘"
-            if category_counts.get(family, 0) >= 1:
+            if category_counts.get(family, 0) >= MAX_CATEGORY_PROMOTIONS_WEEK:
                 continue
-            if _max_correlation(item, loaded, existing) > 0.9:
+            loaded = loaded_by_group.get(
+                (item.get("rebalance"), item.get("horizon"))
+            )
+            if loaded is None or _max_correlation(item, loaded, existing) > 0.9:
                 correlation_skipped += 1
                 continue
             name = f"m_{item['hash']}"
@@ -329,10 +381,12 @@ def run_batch(
                 provenance={"job_id": job_id, "batch": batch, "hash": item["hash"]},
             )
             zoo.save_metrics(
-                name, "is", item["is"], rebalance=rebalance, horizon=horizon
+                name, "is", item["is"],
+                rebalance=item["rebalance"], horizon=item["horizon"],
             )
             zoo.save_metrics(
-                name, "oos", item["oos"], rebalance=rebalance, horizon=horizon
+                name, "oos", item["oos"],
+                rebalance=item["rebalance"], horizon=item["horizon"],
             )
             zoo.event(
                 name, "candidate", "validated",
@@ -352,12 +406,17 @@ def run_batch(
             category_counts[family] = category_counts.get(family, 0) + 1
 
         promoted_hashes = {item["hash"] for item in promoted_items}
+        qualified_hashes = {item["hash"] for item in qualified}
         for item in evaluated:
             if item["hash"] in promoted_hashes:
                 continue
+            # A qualified factor that was not promoted (daily promote=0, weekly
+            # cap, or correlation gate) should not be labelled as rejected.
+            is_qualified = item["hash"] in qualified_hashes
             zoo.add_candidate(
                 job_id, item["hash"], item["formula_json"], item["formula"],
-                "coarse", item, "rejected",
+                "qualified" if is_qualified else "coarse",
+                item, "qualified" if is_qualified else "rejected",
             )
 
         stats = {
@@ -365,16 +424,19 @@ def run_batch(
             "evaluated": len(evaluated),
             "qualified": len(qualified),
             "promoted": promoted,
+            "qualified_not_promoted": max(0, len(qualified) - promoted),
             "fdr_accept": int(sum(accepted)),
             "weekly_promotions": week_count,
             "correlation_skipped": correlation_skipped,
+            "param_groups": len(loaded_by_group),
+            "skipped_groups": skipped_groups,
         }
         zoo.finish_job(job_id, "ok", stats)
         return {
             "job_id": job_id,
             "batch": batch,
-            "dates": [day.isoformat() for day in loaded.dates],
-            "symbols": len(loaded.symbols),
+            "dates": [day.isoformat() for day in primary_loaded.dates],
+            "symbols": len(primary_loaded.symbols),
             "stats": stats,
             "promoted": [
                 {"name": f"m_{item['hash']}", "formula": item["formula"],

@@ -406,7 +406,7 @@ onChartThemeChange(() => {
 .advisor-summary small { color: var(--muted, #8595aa); }
 .advisor-stats { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 6px 0; font-size: .85em; color: var(--muted, #8595aa); }
 .advisor-flags { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
-.advisor-flags span { font-size: .8em; padding: 2px 8px; border-radius: 10px; background: rgba(200,120,60,.15); color: #c9892f; }
+.advisor-flags span { font-size: .8em; padding: 2px 8px; border-radius: 10px; background: rgba(200,120,60,.15); color: var(--warn); }
 .advice-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 8px; }
 .advice-list article { border: 1px solid rgba(127,127,127,.2); border-radius: 6px; padding: 10px; }
 .advice-list header { display: flex; gap: 6px; align-items: baseline; }

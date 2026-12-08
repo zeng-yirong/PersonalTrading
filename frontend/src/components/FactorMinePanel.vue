@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
         <div>
           <strong>自动挖掘：{{ autoStatus.enabled ? '已开启' : '已关闭' }}</strong>
           <span class="sub-meta" style="margin-left: 8px">
-            每日 18:30 模板 50 + AI 1；每周六 09:00 模板 300 + GP 50 + AI 3 + review
+            每日 18:30 模板 50 + AI 3；每周六 09:00 模板 300 + GP 50 + AI 3 + review；评估按因子类型自动分组
           </span>
         </div>
         <div style="display: flex; gap: 8px">
@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
         </span>
         <span>
           本周晋级
-          <strong>{{ autoStatus.weekly_promotions.count }} / 5</strong>
+          <strong>{{ autoStatus.weekly_promotions.count }} / 10</strong>
         </span>
         <span>
           AI 今日
@@ -331,10 +331,10 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .auto-card {
-  border: 1px solid #2b3c50;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 10px 12px;
-  background: rgba(15, 21, 29, 0.5);
+  background: var(--bg-soft);
 }
 .auto-card-head {
   display: flex;
@@ -349,17 +349,17 @@ onBeforeUnmount(() => {
   gap: 8px 18px;
   margin-top: 8px;
   font-size: 12px;
-  color: #8fa0b5;
+  color: var(--muted);
 }
 .auto-card-grid strong {
-  color: #e8eef6;
+  color: var(--text);
   font-weight: 500;
 }
 .auto-alerts {
   margin-top: 8px;
   padding: 6px 8px;
-  border-left: 2px solid #b84b4b;
-  color: #ff8c8c;
+  border-left: 2px solid var(--down, #dc2626);
+  color: var(--down, #dc2626);
   font-size: 12px;
   display: flex;
   flex-direction: column;
@@ -376,33 +376,33 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #8fa0b5;
+  color: var(--muted);
 }
 .lab-form input,
 .lab-form select {
-  background: #0f151d;
-  border: 1px solid #223041;
-  color: #e8eef6;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: 5px 8px;
   border-radius: 4px;
 }
 .lab-table-wrap {
   overflow: auto;
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   border-radius: 6px;
 }
 .lab-detail {
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 10px;
-  background: rgba(15, 21, 29, 0.5);
+  background: var(--bg-soft);
 }
 .lab-candidate {
   display: flex;
   gap: 10px;
   padding: 4px 0;
   font-size: 12px;
-  border-bottom: 1px dashed rgba(34, 48, 65, 0.7);
+  border-bottom: 1px dashed var(--border);
 }
 .lab-candidate:last-child {
   border-bottom: none;

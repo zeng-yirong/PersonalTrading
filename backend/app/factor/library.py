@@ -18,6 +18,7 @@ CATEGORIES = ("动量", "技术", "估值", "质量", "成长", "资金", "情�
 RECOMMENDED_BY_CATEGORY: dict[str, tuple[int, int]] = {
     "动量": (20, 20),
     "技术": (20, 20),
+    "动量/技术": (20, 20),
     "估值": (60, 60),
     "质量": (60, 60),
     "成长": (60, 60),
@@ -45,10 +46,14 @@ RECOMMENDED_BY_NAME: dict[str, tuple[int, int]] = {
 }
 
 
+def recommended_params(category: str, name: str = "") -> tuple[int, int]:
+    if name in RECOMMENDED_BY_NAME:
+        return RECOMMENDED_BY_NAME[name]
+    return RECOMMENDED_BY_CATEGORY.get(category, (20, 20))
+
+
 def recommended(factor: "Factor") -> tuple[int, int]:
-    if factor.name in RECOMMENDED_BY_NAME:
-        return RECOMMENDED_BY_NAME[factor.name]
-    return RECOMMENDED_BY_CATEGORY.get(factor.category, (20, 20))
+    return recommended_params(factor.category, factor.name)
 
 
 @dataclass(frozen=True)

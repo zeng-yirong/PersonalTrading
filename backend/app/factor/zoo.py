@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 from app.db import connection, now_iso
 
-STATUSES = ("candidate", "validated", "watch", "champion", "retired", "rejected")
+STATUSES = ("candidate", "validated", "watch", "champion", "paused", "retired", "rejected")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS factor_zoo (
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS factor_zoo (
     status           TEXT NOT NULL DEFAULT 'candidate',
     provenance_json  TEXT,
     data_fingerprint TEXT,
+    note             TEXT,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
     promoted_at      TEXT,
@@ -169,6 +170,11 @@ def init_schema() -> None:
         conn.executescript(SCHEMA)
         # Existing workspaces predate the queue columns; CREATE TABLE IF NOT
         # EXISTS never alters an existing table.
+        zoo_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info('factor_zoo')")
+        }
+        if "note" not in zoo_columns:
+            conn.execute("ALTER TABLE factor_zoo ADD COLUMN note TEXT")
         columns = {row[1] for row in conn.execute("PRAGMA table_info('mining_jobs')")}
         for name, kind in (
             ("payload_json", "TEXT"),
@@ -259,6 +265,22 @@ def event(
             "INSERT INTO factor_events(factor_name, from_status, to_status, reason, "
             "metrics_json, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (name, from_status, to_status, reason, _json(metrics), actor, now_iso()),
+        )
+
+
+def set_category(name: str, category: str) -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE factor_zoo SET category = ? WHERE name = ?",
+            (str(category), str(name)),
+        )
+
+
+def set_note(name: str, note: str) -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE factor_zoo SET note = ?, updated_at = ? WHERE name = ?",
+            (str(note), now_iso(), str(name)),
         )
 
 
@@ -624,6 +646,63 @@ def candidates(job_id: int, status: Optional[str] = None) -> list[dict[str, Any]
         item["metrics"] = json.loads(item.pop("metrics_json") or "{}")
         output.append(item)
     return output
+
+
+def qualified_pool(limit: int = 100) -> list[dict[str, Any]]:
+    """Latest qualified candidate per formula, excluding formulas already in zoo."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT c.*, j.source AS job_source, j.batch AS job_batch, "
+            "j.payload_json FROM mining_candidates c "
+            "JOIN mining_jobs j ON j.id = c.job_id "
+            "WHERE c.status = 'qualified' AND c.id IN ("
+            "  SELECT MAX(id) FROM mining_candidates WHERE status = 'qualified' "
+            "  GROUP BY formula_hash"
+            ") ORDER BY c.created_at DESC, c.id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    output = []
+    for row in rows:
+        item = dict(row)
+        if get(item["formula_hash"]) is not None:
+            continue
+        item["metrics"] = json.loads(item.pop("metrics_json") or "{}")
+        try:
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        except (TypeError, ValueError):
+            item["payload"] = {}
+        item.pop("formula_json", None)
+        output.append(item)
+    return output
+
+
+def candidate_by_hash(formula_hash: str) -> Optional[dict[str, Any]]:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT c.*, j.source AS job_source, j.batch AS job_batch, "
+            "j.payload_json FROM mining_candidates c "
+            "JOIN mining_jobs j ON j.id = c.job_id "
+            "WHERE c.formula_hash = ? AND c.status = 'qualified' "
+            "ORDER BY c.id DESC LIMIT 1",
+            (str(formula_hash),),
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    item["metrics"] = json.loads(item.pop("metrics_json") or "{}")
+    try:
+        item["payload"] = json.loads(item.pop("payload_json") or "{}")
+    except (TypeError, ValueError):
+        item["payload"] = {}
+    return item
+
+
+def mark_candidate(candidate_id: int, status: str, stage: str = "promoted") -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE mining_candidates SET status = ?, stage = ? WHERE id = ?",
+            (status, stage, int(candidate_id)),
+        )
 
 
 def summary() -> dict[str, int]:

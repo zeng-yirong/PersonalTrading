@@ -226,13 +226,13 @@ onChartThemeChange(() => {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #8fa0b5;
+  color: var(--muted);
 }
 .lab-form input,
 .lab-form select {
-  background: #0f151d;
-  border: 1px solid #223041;
-  color: #e8eef6;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: 5px 8px;
   border-radius: 4px;
 }
@@ -241,6 +241,15 @@ onChartThemeChange(() => {
   align-items: center;
   gap: 6px !important;
   padding-bottom: 6px;
+  color: var(--text);
+}
+.lab-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  flex: 0 0 16px;
+  accent-color: var(--accent);
 }
 .lab-metrics {
   display: grid;
@@ -249,17 +258,17 @@ onChartThemeChange(() => {
   margin-top: 4px;
 }
 .lab-metrics > div {
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #8fa0b5;
+  color: var(--muted);
 }
 .lab-metrics strong {
-  color: #e8eef6;
+  color: var(--text);
   font-size: 16px;
 }
 .lab-chart {

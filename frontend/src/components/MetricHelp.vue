@@ -60,26 +60,28 @@ withDefaults(
 
 <style scoped>
 .metric-help {
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: rgba(15, 21, 29, 0.45);
+  background: var(--bg-soft);
   padding: 8px 12px;
   font-size: 12px;
-  color: #b8c4d4;
+  color: var(--text-soft);
 }
 .metric-help summary {
   cursor: pointer;
-  color: #e8eef6;
+  color: var(--text);
   font-weight: 600;
   user-select: none;
 }
 .metric-help-body {
   margin-top: 8px;
   line-height: 1.65;
+  color: var(--text-soft);
+  background: var(--bg-soft);
 }
 .metric-help-body h4 {
   margin: 10px 0 4px;
-  color: #e8eef6;
+  color: var(--text);
   font-size: 13px;
 }
 .metric-help-body p {
@@ -93,20 +95,26 @@ withDefaults(
   width: 100%;
   border-collapse: collapse;
   margin: 6px 0;
+  background: var(--bg-soft);
 }
 .metric-help-body th,
 .metric-help-body td {
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   padding: 4px 8px;
   text-align: left;
 }
 .metric-help-body th {
-  color: #8fa0b5;
+  background: var(--panel-2);
+  color: var(--muted);
   font-weight: 500;
 }
+.metric-help-body td {
+  background: var(--bg-soft);
+  color: var(--text-soft);
+}
 .metric-help-note {
-  color: #8fa0b5;
-  border-left: 2px solid #3b4b60;
+  color: var(--muted);
+  border-left: 2px solid var(--border);
   padding-left: 8px;
 }
 </style>

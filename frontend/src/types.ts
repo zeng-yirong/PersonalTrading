@@ -1777,6 +1777,7 @@ export type FactorStatus =
   | 'validated'
   | 'watch'
   | 'champion'
+  | 'paused'
   | 'retired'
   | 'rejected'
 
@@ -1794,6 +1795,36 @@ export interface FactorZooItem {
   updated_at: string
   promoted_at?: string | null
   retired_at?: string | null
+  note?: string | null
+  oos?: {
+    icir?: number | null
+    ic_mean?: number | null
+    t_nw?: number | null
+    rebalance?: number | null
+    horizon?: number | null
+  }
+  portfolio?: {
+    excess_total?: number | null
+    periods?: number | null
+    regimes?: Record<string, { periods?: number; avg_return?: number; win_rate?: number }>
+    [key: string]: unknown
+  } | null
+  age_days?: number | null
+  blocker?: string
+  production?: {
+    ready?: boolean
+    latest_date?: string | null
+    market_latest?: string | null
+    coverage?: number
+    rows?: number
+    reason?: string
+  } | null
+  last_event?: {
+    created_at?: string
+    to_status?: string
+    reason?: string
+    actor?: string
+  } | null
 }
 
 export interface MiningJob {
@@ -1852,6 +1883,25 @@ export interface MiningCandidate {
 export interface MiningJobDetail {
   job: MiningJob & { payload?: Record<string, unknown> }
   candidates: MiningCandidate[]
+}
+
+export interface QualifiedCandidate {
+  id: number
+  job_id: number
+  formula_hash: string
+  formula_text: string
+  status: string
+  stage: string
+  created_at: string
+  job_source?: string | null
+  job_batch?: string | null
+  metrics: {
+    ic_mean?: number | null
+    family?: string
+    coverage?: number | null
+    is?: { icir?: number | null; ic_mean?: number | null }
+    oos?: { icir?: number | null; ic_mean?: number | null }
+  }
 }
 
 export interface FactorPortfolioRequest {

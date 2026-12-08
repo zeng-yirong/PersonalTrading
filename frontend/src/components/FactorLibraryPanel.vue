@@ -10,6 +10,17 @@ const query = ref('')
 const category = ref('')
 const source = ref('')
 const selected = ref<FactorLibraryItem | null>(null)
+type SortKey =
+  | 'name'
+  | 'category'
+  | 'source'
+  | 'direction'
+  | 'latest_ic'
+  | 'latest_icir'
+  | 'latest_t'
+  | 'latest_spread'
+const sortKey = ref<SortKey>('latest_icir')
+const sortDir = ref<'asc' | 'desc'>('desc')
 
 const sourceLabel: Record<string, string> = {
   panel: '面板因子',
@@ -27,13 +38,49 @@ const sources = computed(() =>
   Array.from(new Set(factors.value.map((item) => item.source || 'panel'))).sort(),
 )
 
+function sortValue(item: FactorLibraryItem, key: SortKey): string | number | null {
+  if (key === 'name') return item.label || item.name
+  if (key === 'category') return item.category
+  if (key === 'source') return item.source || 'panel'
+  if (key === 'direction') return item.direction
+  if (key === 'latest_ic') return latest(item, 'ic_mean')
+  if (key === 'latest_icir') return latest(item, 'icir')
+  if (key === 'latest_t') return latest(item, 't_stat')
+  return latest(item, 'spread_pct')
+}
+
+function toggleSort(key: SortKey) {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortKey.value = key
+    sortDir.value = key === 'name' || key === 'category' || key === 'source' ? 'asc' : 'desc'
+  }
+}
+
+function sortMark(key: SortKey): string {
+  if (sortKey.value !== key) return ''
+  return sortDir.value === 'asc' ? ' ↑' : ' ↓'
+}
+
 const rows = computed(() => {
   const text = query.value.trim().toLowerCase()
-  return factors.value.filter((item) => {
+  const filtered = factors.value.filter((item) => {
     if (category.value && item.category !== category.value) return false
     if (source.value && (item.source || 'panel') !== source.value) return false
     if (!text) return true
     return `${item.name} ${item.label} ${item.note}`.toLowerCase().includes(text)
+  })
+  return [...filtered].sort((left, right) => {
+    const a = sortValue(left, sortKey.value)
+    const b = sortValue(right, sortKey.value)
+    if (a === null && b === null) return 0
+    if (a === null) return 1
+    if (b === null) return -1
+    const base = typeof a === 'string' && typeof b === 'string'
+      ? a.localeCompare(b, 'zh-CN')
+      : Number(a) - Number(b)
+    return sortDir.value === 'asc' ? base : -base
   })
 })
 
@@ -130,14 +177,14 @@ onMounted(load)
         </colgroup>
         <thead>
           <tr>
-            <th>因子</th>
-            <th>类别</th>
-            <th>来源</th>
-            <th>方向</th>
-            <th>最新IC</th>
-            <th>ICIR</th>
-            <th>t值</th>
-            <th>分层价差</th>
+            <th class="sortable" @click="toggleSort('name')">因子{{ sortMark('name') }}</th>
+            <th class="sortable" @click="toggleSort('category')">类别{{ sortMark('category') }}</th>
+            <th class="sortable" @click="toggleSort('source')">来源{{ sortMark('source') }}</th>
+            <th class="sortable" @click="toggleSort('direction')">方向{{ sortMark('direction') }}</th>
+            <th class="sortable" @click="toggleSort('latest_ic')">最新IC{{ sortMark('latest_ic') }}</th>
+            <th class="sortable" @click="toggleSort('latest_icir')">ICIR{{ sortMark('latest_icir') }}</th>
+            <th class="sortable" @click="toggleSort('latest_t')">t值{{ sortMark('latest_t') }}</th>
+            <th class="sortable" @click="toggleSort('latest_spread')">分层价差{{ sortMark('latest_spread') }}</th>
             <th>说明</th>
           </tr>
         </thead>
@@ -251,8 +298,16 @@ onMounted(load)
 .factor-library-table td:nth-child(9) {
   text-align: left;
 }
+.factor-library-table th.sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.factor-library-table th.sortable:hover {
+  color: var(--text);
+}
 .factor-library-note {
-  color: #8fa0b5;
+  color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -261,20 +316,20 @@ onMounted(load)
 }
 .factor-detail-row td {
   padding: 0;
-  background: rgba(15, 21, 29, 0.35);
+  background: var(--bg-soft);
 }
 .factor-detail-row .factor-detail {
   border: none;
-  border-top: 1px solid #2b3c50;
+  border-top: 1px solid var(--border);
   border-radius: 0;
   padding: 12px;
-  background: rgba(15, 21, 29, 0.5);
+  background: var(--bg-soft);
 }
 .factor-detail {
-  border: 1px solid #223041;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 12px;
-  background: rgba(15, 21, 29, 0.5);
+  background: var(--bg-soft);
 }
 .factor-detail-head {
   display: flex;
@@ -296,17 +351,17 @@ onMounted(load)
   flex-wrap: wrap;
   gap: 14px;
   margin-top: 10px;
-  color: #8fa0b5;
+  color: var(--muted);
   font-size: 12px;
 }
 .factor-detail-note {
   margin-top: 10px;
-  border-top: 1px dashed #223041;
+  border-top: 1px dashed var(--border);
   padding-top: 8px;
 }
 .factor-detail-note p {
   margin: 0;
-  color: #d7e1ee;
+  color: var(--text-soft);
   line-height: 1.7;
   white-space: pre-wrap;
 }

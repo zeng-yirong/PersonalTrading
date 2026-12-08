@@ -108,10 +108,10 @@ async def run_detail(run_id: int) -> dict[str, Any]:
 
 @router.get("/zoo")
 async def zoo_list(status: str = Query("", description="candidate/validated/watch/champion/retired")) -> dict[str, Any]:
-    from app.factor import zoo
+    from app.factor import lifecycle, zoo
 
     zoo.init_schema()
-    rows = await run_in_threadpool(zoo.list_factors, status or None)
+    rows = await run_in_threadpool(lifecycle.zoo_rows, status or None)
     return {"count": len(rows), "factors": rows, "summary": zoo.summary()}
 
 
@@ -143,8 +143,12 @@ async def zoo_promote(name: str, payload: PromoteModel) -> dict[str, Any]:
 
 
 class WatchModel(BaseModel):
-    rebalance: int = 20
+    rebalance: Optional[int] = None
     top_n: int = 30
+
+
+class NoteModel(BaseModel):
+    note: str = ""
 
 
 @router.post("/zoo/{name}/watch")
@@ -179,6 +183,16 @@ async def factor_watch_list() -> dict[str, Any]:
 
     rows = await run_in_threadpool(load)
     return {"count": len(rows), "watch": rows}
+
+
+@router.post("/zoo/{name}/note")
+async def zoo_note(name: str, payload: NoteModel) -> dict[str, Any]:
+    from app.factor import zoo
+
+    if zoo.get(name) is None:
+        raise HTTPException(status_code=404, detail=f"未知因子 {name}")
+    await run_in_threadpool(zoo.set_note, name, payload.note)
+    return {"name": name, "note": payload.note}
 
 
 @router.get("/zoo/{name}/attribution")
@@ -255,6 +269,31 @@ async def mine_status(job_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"挖掘任务 {job_id} 不存在")
     rows = await run_in_threadpool(zoo.candidates, job_id)
     return {"job": job, "candidates": rows}
+
+
+@router.get("/qualified")
+async def qualified_pool(limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
+    from app.factor import zoo
+
+    rows = await run_in_threadpool(zoo.qualified_pool, limit)
+    return {"count": len(rows), "candidates": rows}
+
+
+@router.post("/qualified/auto-promote")
+async def auto_promote_qualified(limit: int = Query(10, ge=1, le=10)) -> dict[str, Any]:
+    from app.factor import lifecycle
+
+    return await run_in_threadpool(lifecycle.auto_promote_qualified, limit)
+
+
+@router.post("/qualified/{formula_hash}/promote")
+async def promote_qualified(formula_hash: str) -> dict[str, Any]:
+    from app.factor import lifecycle
+
+    try:
+        return await run_in_threadpool(lifecycle.promote_qualified, formula_hash)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/portfolio/backtest")

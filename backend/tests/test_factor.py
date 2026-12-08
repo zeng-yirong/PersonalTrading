@@ -18,7 +18,7 @@ import pytest
 from app.config import settings
 from app.data import store
 from app.db import init_db
-from app.factor import dsl, evaluate, library, service
+from app.factor import dsl, evaluate, library, lifecycle, service, zoo
 from app.factor.evaluate import FactorError, Spec
 
 
@@ -438,6 +438,25 @@ def test_service_category_filter(panel):
     )
     assert result["factors"]
     assert all(item["category"] == "估值" for item in result["factors"])
+
+
+def test_qualified_pool_can_promote(panel):
+    zoo.init_schema()
+    job_id = zoo.enqueue_job("pool-test", "templates", 1, 7, {"rebalance": 20, "horizon": 20})
+    metrics = {
+        "ic_mean": 0.05, "family": "动量/技术", "complexity": 1,
+        "is": {"icir": 0.4, "ic_mean": 0.06},
+        "oos": {"icir": 0.3, "ic_mean": 0.04},
+    }
+    zoo.add_candidate(
+        job_id, "poolhash", "{}", "(-ret_5)", "qualified", metrics, "qualified"
+    )
+    pool = zoo.qualified_pool()
+    assert [item["formula_hash"] for item in pool] == ["poolhash"]
+    result = lifecycle.promote_qualified("poolhash")
+    assert result["name"] == "m_poolhash"
+    assert zoo.get("m_poolhash")["status"] == "validated"
+    assert zoo.qualified_pool() == []
 
 
 def test_service_auto_params_groups_factors(panel):

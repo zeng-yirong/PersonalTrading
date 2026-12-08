@@ -16,12 +16,12 @@ from app.data import store
 from app.factor import zoo
 
 DAILY_TEMPLATES = 50
-DAILY_AI = 1
+DAILY_AI = 3
 WEEKLY_TEMPLATES = 300
 WEEKLY_GP = 50
 WEEKLY_AI = 3
 WEEKLY_REVIEW = 1
-MAX_PROMOTE_WEEKLY = 5
+MAX_PROMOTE_WEEKLY = 10
 QUEUE_LIMIT = 4
 DAILY_AT = time(18, 30)
 WEEKLY_AT = time(9, 0)
@@ -251,10 +251,10 @@ def run_weekly(force: bool = False) -> dict[str, Any]:
                     schedule_key=f"{batch}-{suffix}", seed=seed):
             ids.append(1)
 
-    add("templates", WEEKLY_TEMPLATES, 2, "templates", date.today().toordinal())
-    add("gp", WEEKLY_GP, 2, "gp")
+    add("templates", WEEKLY_TEMPLATES, 4, "templates", date.today().toordinal())
+    add("gp", WEEKLY_GP, 4, "gp")
     if settings.deepseek_api_key:
-        add("ai", WEEKLY_AI, 1, "ai")
+        add("ai", WEEKLY_AI, 2, "ai")
     add("review", 0, 0, "review")
     return _result("weekly", ids)
 
