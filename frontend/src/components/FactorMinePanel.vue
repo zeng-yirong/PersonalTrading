@@ -177,7 +177,7 @@ onBeforeUnmount(() => {
         <div>
           <strong>自动挖掘：{{ autoStatus.enabled ? '已开启' : '已关闭' }}</strong>
           <span class="sub-meta" style="margin-left: 8px">
-            每日 18:30 模板 50 + AI 3；每周六 09:00 模板 300 + GP 50 + AI 3 + review；评估按因子类型自动分组
+            每日 18:30 模板 50 + AI 3；每周六 09:00 模板 300 + GP 50 + AI 3 + review + governance；评估按因子类型自动分组
           </span>
         </div>
         <div style="display: flex; gap: 8px">

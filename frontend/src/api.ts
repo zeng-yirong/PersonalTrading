@@ -15,6 +15,7 @@ import type {
   FactorPortfolioResult,
   FactorRequest,
   FactorZooItem,
+  GovernanceResponse,
   MiningJob,
   MiningJobDetail,
   QualifiedCandidate,
@@ -290,6 +291,17 @@ export const api = {
   factorZooDetail: (name: string) => request<FactorZooItem & Record<string, unknown>>(
     `/factors/zoo/${encodeURIComponent(name)}`,
   ),
+  factorGovernance: () => request<GovernanceResponse>('/factors/governance'),
+  factorGovernanceReview: () =>
+    request<Record<string, unknown>>('/factors/governance/review', { method: 'POST' }),
+  factorGovernanceUpdate: (
+    name: string,
+    payload: { status?: string; note?: string; owner?: string },
+  ) =>
+    request<Record<string, unknown>>(`/factors/governance/${encodeURIComponent(name)}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   factorNote: (name: string, note: string) =>
     request<Record<string, unknown>>(`/factors/zoo/${encodeURIComponent(name)}/note`, {
       method: 'POST',

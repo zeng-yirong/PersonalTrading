@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
-import type { FactorLibraryItem } from '../types'
+import type { GovernanceItem, GovernanceResponse, GovernanceStatus } from '../types'
 
 const loading = ref(false)
+const reviewing = ref(false)
 const error = ref('')
-const factors = ref<FactorLibraryItem[]>([])
+const notice = ref('')
+const factors = ref<GovernanceItem[]>([])
+const meta = ref<GovernanceResponse | null>(null)
 const query = ref('')
 const category = ref('')
 const source = ref('')
-const selected = ref<FactorLibraryItem | null>(null)
+const statusFilter = ref<'' | GovernanceStatus>('')
+const selected = ref<GovernanceItem | null>(null)
 type SortKey =
   | 'name'
   | 'category'
@@ -19,17 +23,27 @@ type SortKey =
   | 'latest_icir'
   | 'latest_t'
   | 'latest_spread'
+  | 'governance'
 const sortKey = ref<SortKey>('latest_icir')
 const sortDir = ref<'asc' | 'desc'>('desc')
 
 const sourceLabel: Record<string, string> = {
   panel: '面板因子',
   zoo: '自动挖掘',
+  production: '生产因子',
   alpha158: 'Alpha158',
   academic: '学术因子',
   gtja: 'GTJA191',
   fundamental: '基本面/事件',
 }
+const statusLabel: Record<GovernanceStatus, string> = {
+  qualified: '合格',
+  watch: '观察',
+  paused: '停用',
+}
+const statusChoices = computed(() =>
+  Object.entries(meta.value?.statuses ?? statusLabel) as Array<[GovernanceStatus, string]>,
+)
 
 const categories = computed(() =>
   Array.from(new Set(factors.value.map((item) => item.category))).sort(),
@@ -38,11 +52,12 @@ const sources = computed(() =>
   Array.from(new Set(factors.value.map((item) => item.source || 'panel'))).sort(),
 )
 
-function sortValue(item: FactorLibraryItem, key: SortKey): string | number | null {
+function sortValue(item: GovernanceItem, key: SortKey): string | number | null {
   if (key === 'name') return item.label || item.name
   if (key === 'category') return item.category
   if (key === 'source') return item.source || 'panel'
   if (key === 'direction') return item.direction
+  if (key === 'governance') return item.governance_status
   if (key === 'latest_ic') return latest(item, 'ic_mean')
   if (key === 'latest_icir') return latest(item, 'icir')
   if (key === 'latest_t') return latest(item, 't_stat')
@@ -68,8 +83,10 @@ const rows = computed(() => {
   const filtered = factors.value.filter((item) => {
     if (category.value && item.category !== category.value) return false
     if (source.value && (item.source || 'panel') !== source.value) return false
+    if (statusFilter.value && item.governance_status !== statusFilter.value) return false
     if (!text) return true
-    return `${item.name} ${item.label} ${item.note}`.toLowerCase().includes(text)
+    return `${item.name} ${item.label} ${item.note} ${item.governance_note}`
+      .toLowerCase().includes(text)
   })
   return [...filtered].sort((left, right) => {
     const a = sortValue(left, sortKey.value)
@@ -90,7 +107,7 @@ function directionText(value: number): string {
   return '无先验'
 }
 
-function latest(item: FactorLibraryItem, key: keyof NonNullable<FactorLibraryItem['latest']>): number | null {
+function latest(item: GovernanceItem, key: keyof NonNullable<GovernanceItem['latest']>): number | null {
   const value = item.latest?.[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
@@ -108,12 +125,56 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const meta = await api.factorLibrary()
-    factors.value = meta.factors
+    const data = await api.factorGovernance()
+    meta.value = data
+    factors.value = data.factors
+    if (selected.value) {
+      selected.value = data.factors.find((item) => item.name === selected.value?.name) ?? null
+    }
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   } finally {
     loading.value = false
+  }
+}
+
+async function changeStatus(item: GovernanceItem) {
+  try {
+    await api.factorGovernanceUpdate(item.name, { status: item.governance_status })
+    notice.value = `${item.name} → ${statusLabel[item.governance_status] ?? item.governance_status}`
+    await load()
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+    await load()
+  }
+}
+
+async function autoReview() {
+  if (reviewing.value) return
+  reviewing.value = true
+  error.value = ''
+  try {
+    const result = await api.factorGovernanceReview()
+    notice.value = `自动治理评估完成：${JSON.stringify(result).slice(0, 220)}`
+    await load()
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    reviewing.value = false
+  }
+}
+
+async function editGovernance(item: GovernanceItem) {
+  const note = window.prompt(`备注 ${item.name}`, item.governance_note ?? '')
+  if (note === null) return
+  const owner = window.prompt(`负责人 ${item.name}`, item.governance_owner ?? '')
+  if (owner === null) return
+  try {
+    await api.factorGovernanceUpdate(item.name, { note, owner })
+    notice.value = `${item.name} 负责人/备注已更新`
+    await load()
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
   }
 }
 
@@ -126,15 +187,21 @@ onMounted(load)
       <div>
         <h3 style="margin: 0">因子库</h3>
         <div class="sub-meta" style="margin-top: 4px">
-          所有可评估因子：面板、导入因子，以及已通过自动门槛的挖掘因子
+          全库因子目录与治理：面板、导入、自动挖掘、生产因子；只有「合格」可用于组合回测
         </div>
       </div>
-      <button class="btn ghost" :disabled="loading" @click="load">
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
+      <div style="display: flex; gap: 8px">
+        <button class="btn ghost" :disabled="reviewing || loading" @click="autoReview">
+          {{ reviewing ? '评估中…' : '自动治理评估' }}
+        </button>
+        <button class="btn ghost" :disabled="loading" @click="load">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </div>
     </div>
 
     <div v-if="error" class="error-bar" style="margin-top: 10px">{{ error }}</div>
+    <div v-if="notice" class="sub-meta" style="margin-top: 8px">{{ notice }}</div>
 
     <div class="lab-form" style="margin-top: 12px">
       <label>
@@ -157,23 +224,38 @@ onMounted(load)
           </option>
         </select>
       </label>
+      <label>
+        治理状态
+        <select v-model="statusFilter">
+          <option value="">全部</option>
+          <option v-for="[value, label] in statusChoices" :key="value" :value="value">
+            {{ label }}
+          </option>
+        </select>
+      </label>
       <span class="sub-meta" style="margin: 0 0 6px">
         共 {{ factors.length }} 个，当前显示 {{ rows.length }} 个
+        <template v-if="meta">
+          ｜合格 {{ meta.counts.qualified ?? 0 }}｜观察 {{ meta.counts.watch ?? 0 }}｜停用
+          {{ meta.counts.paused ?? 0 }}
+        </template>
       </span>
     </div>
 
     <div class="screen-table-wrap factor-library-wrap">
       <table class="screen-table factor-library-table">
         <colgroup>
-          <col style="width: 22%" />
+          <col style="width: 18%" />
+          <col style="width: 7%" />
           <col style="width: 8%" />
-          <col style="width: 9%" />
-          <col style="width: 8%" />
+          <col style="width: 6%" />
           <col style="width: 8%" />
           <col style="width: 7%" />
-          <col style="width: 7%" />
-          <col style="width: 9%" />
-          <col style="width: 22%" />
+          <col style="width: 6%" />
+          <col style="width: 8%" />
+          <col style="width: 10%" />
+          <col style="width: 8%" />
+          <col style="width: 14%" />
         </colgroup>
         <thead>
           <tr>
@@ -185,6 +267,8 @@ onMounted(load)
             <th class="sortable" @click="toggleSort('latest_icir')">ICIR{{ sortMark('latest_icir') }}</th>
             <th class="sortable" @click="toggleSort('latest_t')">t值{{ sortMark('latest_t') }}</th>
             <th class="sortable" @click="toggleSort('latest_spread')">分层价差{{ sortMark('latest_spread') }}</th>
+            <th class="sortable" @click="toggleSort('governance')">治理{{ sortMark('governance') }}</th>
+            <th>生产</th>
             <th>说明</th>
           </tr>
         </thead>
@@ -208,11 +292,27 @@ onMounted(load)
               <td class="mono">{{ fmt(latest(item, 'icir'), 3) }}</td>
               <td class="mono">{{ fmt(latest(item, 't_stat'), 2) }}</td>
               <td class="mono">{{ fmtPct(latest(item, 'spread_pct')) }}</td>
+              <td @click.stop>
+                <select
+                  v-model="item.governance_status"
+                  class="governance-select"
+                  @change="changeStatus(item)"
+                >
+                  <option v-for="[value, label] in statusChoices" :key="value" :value="value">
+                    {{ label }}
+                  </option>
+                </select>
+              </td>
+              <td>
+                <span :class="item.in_production ? 'up' : 'flat'">
+                  {{ item.in_production ? '已落生产' : '—' }}
+                </span>
+              </td>
               <td class="factor-library-note" :title="item.note">{{ item.note }}</td>
             </tr>
 
             <tr v-if="selected?.name === item.name" class="factor-detail-row">
-              <td colspan="9">
+              <td colspan="11">
                 <div class="factor-detail">
                   <div class="factor-detail-head">
                     <div>
@@ -240,6 +340,10 @@ onMounted(load)
                     <span v-if="selected.recommended">
                       推荐 {{ selected.recommended.rebalance }}/{{ selected.recommended.horizon }}
                     </span>
+                    <span>治理 {{ statusLabel[selected.governance_status] }}</span>
+                    <span>负责人 {{ selected.governance_owner || '—' }}</span>
+                    <span>生产 {{ selected.in_production ? '已落生产' : '未落生产' }}</span>
+                    <button class="btn ghost" @click.stop="editGovernance(selected)">编辑治理</button>
                   </div>
 
                   <div v-if="selected.latest" class="factor-detail-meta">
@@ -254,6 +358,11 @@ onMounted(load)
                   </div>
                   <div v-else class="factor-detail-meta">
                     <span>最新一次因子评估没有包含这个因子</span>
+                  </div>
+
+                  <div v-if="selected.governance_note" class="factor-detail-note">
+                    <div class="sub-meta" style="margin: 0 0 4px">治理备注</div>
+                    <p>{{ selected.governance_note }}</p>
                   </div>
 
                   <div class="factor-detail-note">
@@ -310,6 +419,15 @@ onMounted(load)
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+}
+.governance-select {
+  width: 100%;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-size: 12px;
 }
 .factor-library-wrap .screen-row {
   cursor: pointer;

@@ -76,6 +76,42 @@ async def run_factors(payload: RunModel) -> dict[str, Any]:
         ) from exc
 
 
+@router.get("/governance")
+async def governance_list() -> dict[str, Any]:
+    from app.factor import governance
+
+    return await run_in_threadpool(governance.list_rows)
+
+
+@router.post("/governance/review")
+async def governance_review() -> dict[str, Any]:
+    from app.factor import governance
+
+    return await run_in_threadpool(governance.review)
+
+
+@router.post("/governance/{name}")
+async def governance_update(name: str, payload: GovernanceModel) -> dict[str, Any]:
+    from app.factor import governance
+
+    try:
+        return await run_in_threadpool(
+            lambda: governance.update(
+                name, status=payload.status, note=payload.note, owner=payload.owner
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/governance/{name}/events")
+async def governance_events(name: str) -> dict[str, Any]:
+    from app.factor import governance
+
+    rows = await run_in_threadpool(governance.events, name)
+    return {"count": len(rows), "events": rows}
+
+
 @router.get("/auto-mine/status")
 async def auto_mine_status() -> dict[str, Any]:
     return await run_in_threadpool(auto_mine.status)
@@ -149,6 +185,12 @@ class WatchModel(BaseModel):
 
 class NoteModel(BaseModel):
     note: str = ""
+
+
+class GovernanceModel(BaseModel):
+    status: Optional[str] = None
+    note: Optional[str] = None
+    owner: Optional[str] = None
 
 
 @router.post("/zoo/{name}/watch")
@@ -298,8 +340,14 @@ async def promote_qualified(formula_hash: str) -> dict[str, Any]:
 
 @router.post("/portfolio/backtest")
 async def portfolio_backtest(payload: PortfolioModel) -> dict[str, Any]:
-    from app.factor import portfolio
+    from app.factor import governance, portfolio
 
+    blocked = [name for name in payload.factors if not governance.is_qualified(name)]
+    if blocked:
+        raise HTTPException(
+            status_code=400,
+            detail=f"以下因子不是「合格」状态，不能用于组合：{', '.join(blocked)}",
+        )
     try:
         return await run_in_threadpool(
             lambda: portfolio.backtest(

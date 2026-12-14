@@ -143,6 +143,10 @@ CREATE TABLE IF NOT EXISTS factor_watch (
     last_return  REAL,
     last_date    TEXT,
     detail_json  TEXT,
+    started_at   TEXT,
+    review_count INTEGER NOT NULL DEFAULT 0,
+    forward_excess REAL,
+    forward_periods INTEGER,
     updated_at   TEXT NOT NULL
 );
 
@@ -175,6 +179,17 @@ def init_schema() -> None:
         }
         if "note" not in zoo_columns:
             conn.execute("ALTER TABLE factor_zoo ADD COLUMN note TEXT")
+        watch_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info('factor_watch')")
+        }
+        for name, kind in (
+            ("started_at", "TEXT"),
+            ("review_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("forward_excess", "REAL"),
+            ("forward_periods", "INTEGER"),
+        ):
+            if name not in watch_columns:
+                conn.execute(f"ALTER TABLE factor_watch ADD COLUMN {name} {kind}")
         columns = {row[1] for row in conn.execute("PRAGMA table_info('mining_jobs')")}
         for name, kind in (
             ("payload_json", "TEXT"),

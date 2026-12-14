@@ -8,7 +8,7 @@ it must be in the zoo for the configured cooling-off period.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 import numpy as np
@@ -18,9 +18,12 @@ from app.data import store
 from app.db import connection, now_iso
 from app.factor import dsl, library, mining, panel, portfolio, zoo
 
-WATCH_DAYS = 56          # 8 weeks
-RETIRE_DAYS = 180        # 6 months without a qualifying portfolio
+WATCH_DAYS = 42          # fallback when rebalance is unknown
+RETIRE_DAYS = 180        # fallback for slow factors
 MIN_PERIODS = 12
+WATCH_DAYS_BY_REBALANCE = {5: 28, 10: 28, 20: 42, 60: 84}
+MIN_REVIEWS = 2
+MIN_FORWARD_PERIODS = 1
 MAX_METRIC_AGE_DAYS = 45
 MIN_CHAMPION_SHARPE = 0.50
 MAX_CHAMPION_DRAWDOWN = 0.35
@@ -133,6 +136,38 @@ def latest_metrics(name: str, window: str = "oos") -> Optional[dict[str, Any]]:
     return rows[0]["metrics"] if rows else None
 
 
+def watch_days_for(rebalance: int) -> int:
+    return WATCH_DAYS_BY_REBALANCE.get(int(rebalance), WATCH_DAYS)
+
+
+def retire_days_for(rebalance: int) -> int:
+    return 120 if int(rebalance) <= 10 else RETIRE_DAYS
+
+
+def watch_state(name: str) -> Optional[dict[str, Any]]:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM factor_watch WHERE factor_name = ?", (name,)
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    item["detail"] = json.loads(item.pop("detail_json") or "{}")
+    return item
+
+
+def _forward_gate(watch_row: Optional[dict[str, Any]]) -> tuple[bool, str]:
+    if watch_row is None:
+        return False, "尚未建立观察记录"
+    periods = int(watch_row.get("forward_periods") or 0)
+    excess = watch_row.get("forward_excess")
+    if periods < MIN_FORWARD_PERIODS:
+        return False, f"观察后样本不足（{periods}/{MIN_FORWARD_PERIODS} 期）"
+    if excess is None or excess <= 0:
+        return False, "观察后新增超额 <= 0"
+    return True, "观察后新增超额为正"
+
+
 def metric_age_days(name: str, window: str = "oos") -> Optional[float]:
     rows = zoo.metrics(name, window=window, limit=1)
     if not rows:
@@ -170,10 +205,16 @@ def reclassify_categories() -> int:
 
 def _blocker(row: dict[str, Any], metrics: dict[str, Any],
              portfolio_metrics: Optional[dict[str, Any]],
-             metric_age: Optional[float] = None) -> str:
+             metric_age: Optional[float] = None,
+             watch_row: Optional[dict[str, Any]] = None) -> str:
     status = row.get("status")
     age = _age_days(row.get("promoted_at"))
     icir = metrics.get("icir")
+    rebalance = int(
+        (watch_row or {}).get("rebalance")
+        or metrics.get("rebalance")
+        or 20
+    )
     if status == "paused":
         return "已暂停管理"
     if status == "validated":
@@ -186,13 +227,20 @@ def _blocker(row: dict[str, Any], metrics: dict[str, Any],
             return f"组合期数不足（{periods}/{MIN_PERIODS}）"
         return "可转 watch"
     if status == "watch":
-        if age is None or age < WATCH_DAYS:
-            return f"观察天数不足（{age or 0:.0f}/{WATCH_DAYS}）"
+        min_days = watch_days_for(rebalance)
+        if age is None or age < min_days:
+            return f"观察天数不足（{age or 0:.0f}/{min_days}）"
+        reviews = int((watch_row or {}).get("review_count") or 0)
+        if reviews < MIN_REVIEWS:
+            return f"review 次数不足（{reviews}/{MIN_REVIEWS}）"
         if metric_age is None:
             return "缺少 OOS 指标"
         if metric_age > MAX_METRIC_AGE_DAYS:
             return f"OOS 指标过期（{metric_age:.0f}/{MAX_METRIC_AGE_DAYS} 天）"
         passed, reason = _champion_gate(portfolio_metrics)
+        if not passed:
+            return reason
+        passed, reason = _forward_gate(watch_row)
         return "可晋级 champion" if passed else reason
     if status == "champion":
         if metric_age is None:
@@ -252,9 +300,11 @@ def zoo_rows(status: Optional[str] = None) -> list[dict[str, Any]]:
             metrics.setdefault("horizon", metric_rows[0].get("horizon"))
         portfolio_metrics = latest_portfolio(row["name"])
         events = zoo.events(row["name"], 1)
+        watch_row = watch_state(row["name"])
         item = dict(row)
         item["oos"] = metrics
         item["portfolio"] = portfolio_metrics
+        item["watch"] = watch_row
         item["age_days"] = _age_days(row.get("promoted_at"))
         item["metric_age_days"] = _age_days(
             metric_rows[0].get("created_at") if metric_rows else None
@@ -262,7 +312,7 @@ def zoo_rows(status: Optional[str] = None) -> list[dict[str, Any]]:
         item["last_event"] = events[0] if events else None
         item["production"] = production_status(row["name"]) if row.get("status") == "champion" else None
         item["blocker"] = _blocker(
-            row, metrics, portfolio_metrics, item["metric_age_days"]
+            row, metrics, portfolio_metrics, item["metric_age_days"], watch_row
         )
         output.append(item)
     return output
@@ -378,7 +428,7 @@ def manage_all(*, rebalance: Optional[int] = None, top_n: int = 30) -> dict[str,
             actions.append({"name": name, "action": "error",
                             "reason": f"{type(exc).__name__}: {exc}"})
     updated = update_watch()
-    review_result = review(observe_validated=False)
+    review_result = review(observe_validated=False, refresh_watch=False)
     return {
         "checked": len(zoo.list_factors()),
         "actions": actions,
@@ -387,9 +437,11 @@ def manage_all(*, rebalance: Optional[int] = None, top_n: int = 30) -> dict[str,
     }
 
 
-def review(*, observe_validated: bool = True) -> dict[str, Any]:
+def review(*, observe_validated: bool = True, refresh_watch: bool = True) -> dict[str, Any]:
     """Apply automatic transitions; validated factors are observed first."""
     zoo.init_schema()
+    if refresh_watch:
+        update_watch()
     decisions: list[dict[str, Any]] = []
     for row in zoo.list_factors():
         name = row["name"]
@@ -423,6 +475,11 @@ def review(*, observe_validated: bool = True) -> dict[str, Any]:
             continue
 
         if status == "watch":
+            watch_row = watch_state(name) or {}
+            rebalance = int(watch_row.get("rebalance") or metrics.get("rebalance") or 20)
+            min_days = watch_days_for(rebalance)
+            retire_days = retire_days_for(rebalance)
+            reviews = int(watch_row.get("review_count") or 0)
             age = _age_days(row.get("promoted_at"))
             metric_age = metric_age_days(name)
             if metric_age is not None and metric_age > MAX_METRIC_AGE_DAYS:
@@ -431,15 +488,27 @@ def review(*, observe_validated: bool = True) -> dict[str, Any]:
                     "reason": f"OOS 指标 {metric_age:.0f} 天未更新",
                 })
                 continue
-            if age is not None and age >= RETIRE_DAYS and abs(float(icir or 0.0)) < 0.05:
+            if age is not None and age >= retire_days and abs(float(icir or 0.0)) < 0.05:
                 zoo.set_status(
                     name, "retired",
                     f"观察 {age:.0f} 天且 OOS ICIR {float(icir or 0):+.3f}，自动退役",
                     metrics=metrics, actor="auto:lifecycle",
                 )
                 decisions.append({"name": name, "action": "retired", "reason": "decayed"})
-            elif age is not None and age >= WATCH_DAYS:
+            elif age is not None and age >= min_days:
+                if reviews < MIN_REVIEWS:
+                    decisions.append({
+                        "name": name, "action": "blocked",
+                        "reason": f"review 次数不足（{reviews}/{MIN_REVIEWS}）",
+                    })
+                    continue
                 passed, reason = _champion_gate(portfolio_metrics)
+                if not passed:
+                    decisions.append({
+                        "name": name, "action": "blocked", "reason": reason,
+                    })
+                    continue
+                passed, reason = _forward_gate(watch_row)
                 if not passed:
                     decisions.append({
                         "name": name, "action": "blocked", "reason": reason,
@@ -516,24 +585,27 @@ def watch(name: str, *, rebalance: Optional[int] = None, top_n: int = 30) -> dic
         )
         return {"name": name, "status": "validated",
                 "reason": f"portfolio gate failed: {reason}", "metrics": metrics}
+    stamp = now_iso()
     with connection() as conn:
         conn.execute(
             """
             INSERT INTO factor_watch(
                 factor_name, start_date, rebalance, top_n, status, last_return,
-                last_date, detail_json, updated_at
-            ) VALUES (?, ?, ?, ?, 'watch', ?, ?, ?, ?)
+                last_date, detail_json, started_at, review_count, updated_at
+            ) VALUES (?, ?, ?, ?, 'watch', ?, ?, ?, ?, 1, ?)
             ON CONFLICT(factor_name) DO UPDATE SET
                 status = 'watch',
                 last_return = excluded.last_return,
                 last_date = excluded.last_date,
                 detail_json = excluded.detail_json,
+                started_at = COALESCE(factor_watch.started_at, excluded.started_at),
+                review_count = factor_watch.review_count + 1,
                 updated_at = excluded.updated_at
             """,
             (
                 name, result["dates"][0], int(rebalance), int(top_n),
                 metrics.get("excess_total"), result["dates"][-1],
-                json.dumps(metrics, ensure_ascii=False), now_iso(),
+                json.dumps(metrics, ensure_ascii=False), stamp, stamp,
             ),
         )
     zoo.set_status(name, "watch", "进入模拟观察", metrics=metrics, actor="auto:paper")
@@ -544,24 +616,44 @@ def update_watch() -> dict[str, Any]:
     """Refresh the last portfolio result for every watching factor."""
     with connection() as conn:
         rows = conn.execute(
-            "SELECT factor_name, rebalance, top_n FROM factor_watch WHERE status = 'watch'"
+            "SELECT factor_name, rebalance, top_n, started_at FROM factor_watch "
+            "WHERE status = 'watch'"
         ).fetchall()
     updated = []
     for row in rows:
         name = row["factor_name"]
         try:
+            rebalance = int(row["rebalance"])
+            top_n = int(row["top_n"])
             result = portfolio.backtest(
-                [name], rebalance=int(row["rebalance"]), top_n=int(row["top_n"])
+                [name], rebalance=rebalance, top_n=top_n
             )
         except Exception:  # noqa: BLE001 - one bad factor must not stop the review
             continue
+        zoo_row = zoo.get(name) or {}
+        started_at = row["started_at"] or zoo_row.get("promoted_at") or now_iso()
+        forward_excess = None
+        forward_periods = 0
+        try:
+            start_day = date.fromisoformat(str(started_at)[:10])
+            forward = portfolio.backtest(
+                [name], rebalance=rebalance, top_n=top_n,
+                start=start_day, persist=False,
+            )
+            forward_excess = forward["metrics"].get("excess_total")
+            forward_periods = int(forward["metrics"].get("periods") or 0)
+        except Exception:  # noqa: BLE001 - not enough forward data yet
+            pass
         with connection() as conn:
             conn.execute(
                 "UPDATE factor_watch SET last_return = ?, last_date = ?, "
-                "detail_json = ?, updated_at = ? WHERE factor_name = ?",
+                "detail_json = ?, started_at = ?, review_count = review_count + 1, "
+                "forward_excess = ?, forward_periods = ?, updated_at = ? "
+                "WHERE factor_name = ?",
                 (
                     result["metrics"].get("excess_total"), result["dates"][-1],
-                    json.dumps(result["metrics"], ensure_ascii=False), now_iso(), name,
+                    json.dumps(result["metrics"], ensure_ascii=False), started_at,
+                    forward_excess, forward_periods, now_iso(), name,
                 ),
             )
         updated.append(name)

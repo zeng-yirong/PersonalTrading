@@ -25,7 +25,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 from app.config import settings  # noqa: E402
 from app.data import snapshot  # noqa: E402
-from app.factor import lifecycle, mining, zoo  # noqa: E402
+from app.factor import governance, lifecycle, mining, zoo  # noqa: E402
 
 
 def _payload(job: dict) -> dict:
@@ -62,6 +62,9 @@ def _run(job: dict, worker: str) -> None:
         if job.get("source") == "review":
             result = lifecycle.review()
             zoo.finish_job(int(job["id"]), "ok", {"review": result})
+        elif job.get("source") == "governance":
+            result = governance.review()
+            zoo.finish_job(int(job["id"]), "ok", {"governance": result})
         else:
             # Mining is long-running. Use a checkpointed copy so API market
             # reads do not collide with this process's DuckDB write lock.

@@ -18,7 +18,7 @@ import pytest
 from app.config import settings
 from app.data import store
 from app.db import init_db
-from app.factor import dsl, evaluate, library, lifecycle, service, zoo
+from app.factor import dsl, evaluate, governance, library, lifecycle, mining, service, zoo
 from app.factor.evaluate import FactorError, Spec
 
 
@@ -367,6 +367,28 @@ def test_next_open_uses_entry_and_exit_opens(panel):
     assert close_row[0] != pytest.approx(row[0], abs=1e-6)
 
 
+def test_mining_uses_library_defaults_and_next_open(panel, monkeypatch):
+    candidate = next(item for item in mining.templates() if mining.family_of(item["text"]) == "估值")
+    monkeypatch.setattr(mining, "templates", lambda **kwargs: [candidate])
+    monkeypatch.setitem(library.RECOMMENDED_BY_CATEGORY, "估值", (10, 5))
+    forward_calls = []
+    original = mining.panel.forward_returns
+
+    def capture_forward(conn, dates, symbols, horizon, *, execution="next_open"):
+        forward_calls.append((list(dates), horizon, execution))
+        return original(conn, dates, symbols, horizon, execution=execution)
+
+    monkeypatch.setattr(mining.panel, "forward_returns", capture_forward)
+    monkeypatch.setattr(
+        mining, "_evaluate_one",
+        lambda *args, **kwargs: {"is": {}, "formula": candidate["text"]},
+    )
+    result = mining.run_batch(start=panel[0], end=panel[-1], promote=0)
+
+    assert result["stats"]["evaluated"] == 1
+    assert forward_calls == [(panel[::10], 5, "next_open")]
+
+
 def test_next_open_null_when_entry_bar_is_missing(panel):
     """A suspended stock cannot be entered on the next market day."""
     days = panel
@@ -438,6 +460,28 @@ def test_service_category_filter(panel):
     )
     assert result["factors"]
     assert all(item["category"] == "估值" for item in result["factors"])
+
+
+def test_governance_covers_library_and_production(panel):
+    governance.init_schema()
+    payload = governance.list_rows()
+    assert payload["count"] >= 100
+    assert any(item["source"] == "production" for item in payload["factors"])
+    result = governance.update("ret5", status="watch", note="review", owner="quant")
+    assert result["status"] == "watch"
+    row = next(item for item in governance.list_rows()["factors"] if item["name"] == "ret5")
+    assert row["governance_status"] == "watch"
+    assert row["governance_note"] == "review"
+
+
+def test_governance_only_qualified_is_usable(panel):
+    governance.init_schema()
+    assert governance.is_qualified("m_mom20") is True
+    assert governance.is_qualified("ret5") is False
+    governance.update("ret5", status="qualified")
+    assert governance.is_qualified("ret5") is True
+    governance.update("ret5", status="paused")
+    assert governance.is_qualified("ret5") is False
 
 
 def test_qualified_pool_can_promote(panel):

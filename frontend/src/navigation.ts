@@ -118,7 +118,7 @@ export function readAppLocation(url = new URL(window.location.href)): AppLocatio
     paperTab: paperTabs.find(key => key === tab) ?? 'positions',
     opsTab: opsTabs.find(key => key === tab) ?? 'ledger',
     agentTab: agentTabs.find(key => key === tab) ?? 'deep',
-    factorTab: factorTabs.find(key => key === tab) ?? 'evaluate',
+    factorTab: tab === 'governance' ? 'library' : (factorTabs.find(key => key === tab) ?? 'evaluate'),
     ...(validSymbol && (isResearch ? { researchSymbol: validSymbol } : { detail: { symbol: validSymbol, kind } })),
     ...(section === 'picks' && pickDate && /^\d{4}-\d{2}-\d{2}$/.test(pickDate) ? { pickDate } : {}),
   }

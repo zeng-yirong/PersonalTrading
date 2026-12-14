@@ -1811,6 +1811,13 @@ export interface FactorZooItem {
   } | null
   age_days?: number | null
   blocker?: string
+  watch?: {
+    rebalance?: number | null
+    review_count?: number | null
+    forward_excess?: number | null
+    forward_periods?: number | null
+    started_at?: string | null
+  } | null
   production?: {
     ready?: boolean
     latest_date?: string | null
@@ -1841,6 +1848,24 @@ export interface MiningJob {
   stats?: Record<string, number>
   trigger?: string | null
   schedule_key?: string | null
+}
+
+export type GovernanceStatus = 'qualified' | 'watch' | 'paused'
+
+export interface GovernanceItem extends FactorLibraryItem {
+  governance_status: GovernanceStatus
+  governance_label: string
+  governance_note: string
+  governance_owner: string
+  governance_updated_at?: string | null
+  in_production: boolean
+}
+
+export interface GovernanceResponse {
+  count: number
+  statuses: Record<GovernanceStatus, string>
+  counts: Record<GovernanceStatus, number>
+  factors: GovernanceItem[]
 }
 
 export interface AutoMineStatus {

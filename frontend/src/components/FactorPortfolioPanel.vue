@@ -3,7 +3,7 @@ import { chartInk, onChartThemeChange } from '../chartTheme'
 import * as echarts from '../charts'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
-import type { FactorLibraryItem, FactorPortfolioResult } from '../types'
+import type { FactorPortfolioResult, GovernanceItem } from '../types'
 import MetricHelp from './MetricHelp.vue'
 
 const props = withDefaults(defineProps<{ presetFactor?: string }>(), { presetFactor: '' })
@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{ presetFactor?: string }>(), { presetFac
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
-const library = ref<FactorLibraryItem[]>([])
+const library = ref<GovernanceItem[]>([])
 const portfolio = ref<FactorPortfolioResult | null>(null)
 const chartEl = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
@@ -45,10 +45,18 @@ function signed(value: unknown, digits = 2): string {
 
 async function loadLibrary() {
   try {
-    const meta = await api.factorLibrary()
-    library.value = meta.factors
+    const meta = await api.factorGovernance()
+    library.value = meta.factors.filter(
+      (item) =>
+        item.governance_status === 'qualified'
+        && (item.source === 'production' || item.source === 'zoo'),
+    )
     if (props.presetFactor && !form.value.factors.includes(props.presetFactor)) {
-      form.value.factors.push(props.presetFactor)
+      if (library.value.some((item) => item.name === props.presetFactor)) {
+        form.value.factors.push(props.presetFactor)
+      } else {
+        error.value = `因子 ${props.presetFactor} 不是「合格」状态，不能用于组合`
+      }
     }
   } catch (exc) {
     error.value = `因子库加载失败：${messageOf(exc)}`

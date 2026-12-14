@@ -22,7 +22,7 @@ WEEKLY_GP = 50
 WEEKLY_AI = 3
 WEEKLY_REVIEW = 1
 MAX_PROMOTE_WEEKLY = 10
-QUEUE_LIMIT = 4
+QUEUE_LIMIT = 5
 DAILY_AT = time(18, 30)
 WEEKLY_AT = time(9, 0)
 WEEKLY_WEEKDAY = 5  # Saturday
@@ -144,6 +144,7 @@ def status() -> dict[str, Any]:
             "weekly_gp": WEEKLY_GP,
             "weekly_ai": WEEKLY_AI,
             "weekly_max_promote": MAX_PROMOTE_WEEKLY,
+            "weekly_governance": True,
         },
         "next_run": _next_run(),
         "data": fresh,
@@ -256,6 +257,7 @@ def run_weekly(force: bool = False) -> dict[str, Any]:
     if settings.deepseek_api_key:
         add("ai", WEEKLY_AI, 2, "ai")
     add("review", 0, 0, "review")
+    add("governance", 0, 0, "governance")
     return _result("weekly", ids)
 
 

@@ -24,7 +24,7 @@ import numpy as np
 
 from app.backtest import features
 from app.data import store
-from app.factor import ai, dsl, gp, metrics, panel, zoo
+from app.factor import ai, dsl, gp, library, metrics, panel, zoo
 
 TEMPLATE_BASES: tuple[str, ...] = (
     # Scale-free / already-normalised quantities. Raw levels (amount, total_mv,
@@ -207,27 +207,12 @@ def _max_correlation(item: dict[str, Any], loaded, existing: list[dict[str, Any]
     return max_corr
 
 
-FAMILY_PARAMS: dict[str, tuple[int, int]] = {
-    "估值": (60, 60),
-    "质量": (60, 60),
-    "成长": (60, 60),
-    "资金": (20, 20),
-    "情绪": (20, 20),
-    "流动性": (20, 20),
-    "动量/技术": (20, 20),
-    "自动挖掘": (20, 20),
-}
-
 MAX_WEEKLY_PROMOTIONS = 10
 MAX_CATEGORY_PROMOTIONS_WEEK = 3
 
 
 def family_of(formula: str) -> str:
     return _family(formula)
-
-
-def _params_for_family(family: str) -> tuple[int, int]:
-    return FAMILY_PARAMS.get(family, (20, 20))
 
 
 def _week_start() -> str:
@@ -268,7 +253,7 @@ def run_batch(
     grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for candidate in candidates:
         family = _family(candidate["text"])
-        grouped.setdefault(_params_for_family(family), []).append(candidate)
+        grouped.setdefault(library.recommended_params(family), []).append(candidate)
 
     job_id = job_id or zoo.create_job(batch, source, budget, seed)
     evaluated: list[dict[str, Any]] = []
@@ -323,8 +308,8 @@ def run_batch(
                 })
                 evaluated.append(item)
 
-    if not evaluated:
-        raise MiningError("没有任何候选拿到足够的截面（按因子类型的评估参数）")
+        if not evaluated:
+            raise MiningError("没有任何候选拿到足够的截面（按因子类型的评估参数）")
 
         # FDR across the batch, then the pre-registered economic gates.
         p_values = []

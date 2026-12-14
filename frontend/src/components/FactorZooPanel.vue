@@ -265,6 +265,11 @@ onMounted(() => {
               <span v-if="regimeText(item)" class="sub-meta">
                 市场状态 {{ regimeText(item) }}
               </span>
+              <span v-if="item.watch" class="sub-meta">
+                review {{ item.watch.review_count ?? 0 }} · 观察后
+                {{ item.watch.forward_periods ?? 0 }} 期
+                {{ fmtPct(item.watch.forward_excess) }}
+              </span>
               <span v-if="item.note" class="sub-meta" :title="item.note">
                 备注：{{ item.note.slice(0, 28) }}
               </span>
