@@ -27,7 +27,7 @@ from app.strategy import store
 
 MIN_WATCH_DAYS = 28          # 4 周
 AUTO_ACTOR = "auto:lifecycle"
-WATCH_EXCESS_THRESHOLD = 10.0  # percentage points; strictly greater
+WATCH_EXCESS_THRESHOLD = 0.0   # 2026-12-18 起由 10% 放宽为 0（加速候选→观察）：过门槛且超额为正即可进观察；正式名额仍由 ladder 的 4 周观察期与 6/6/4 名额控制
 
 
 def watch_if_excess(strategy_id: str, excess: Any, *, basis: str,

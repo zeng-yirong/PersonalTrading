@@ -7,17 +7,20 @@ import type { StrategyRow, StrategyStatus } from '../types'
  * 策略库：策略是实体，有状态、有成绩、有留档。
  *
  * 状态机刻意做窄（后端校验）：candidate → watch → champion 是可升级路径，
- * 反向可降级，任何状态可淘汰（要写理由），淘汰后可恢复为观察。
- * 每周排名只决定表格里的顺序，不自动改状态——改状态必须点按钮并留理由。
+ * 反向可降级。淘汰不由界面按钮操作——由系统（ladder / 相关性去重 / retire 规则）
+ * 决定，界面只保留升级/降级的人工调整和重跑。
  */
-const emit = defineEmits<{ (e: 'backtest', row: StrategyRow): void; (e: 'grades-updated'): void }>()
+const emit = defineEmits<{
+  (e: 'backtest', row: StrategyRow): void
+  (e: 'screen', row: StrategyRow): void
+  (e: 'grades-updated'): void
+}>()
 
 const rows = ref<StrategyRow[]>([])
 const loading = ref(false)
 const error = ref('')
 const note = ref('')
 const busy = ref('')
-const retireEnabled = ref(true)          // 淘汰默认关闭，由后端 retire_enabled 决定
 const fullBusy = ref(false)
 const fullNote = ref('')
 const group = ref<'all' | 'short' | 'mid' | 'long'>('all')
@@ -44,6 +47,7 @@ const SOURCE_TEXT = new Map([
   ['factor_combo', '因子组合'],
   ['neighbourhood', '参数变体'],
   ['profile', '市场画像'],
+  ['mined', '条件挖掘'],
 ])
 
 function sourceCode(row: StrategyRow) {
@@ -109,7 +113,6 @@ async function load() {
   try {
     const data = await api.strategies()
     rows.value = data.strategies
-    retireEnabled.value = data.retire_enabled !== false
   } catch (exc) {
     error.value = `策略库加载失败：${exc instanceof Error ? exc.message : String(exc)}`
   } finally {
@@ -164,10 +167,6 @@ function canDowngrade(row: StrategyRow): boolean {
   return row.status === 'champion' || row.status === 'watch'
 }
 
-function canRetire(row: StrategyRow): boolean {
-  return row.status !== 'retired'
-}
-
 async function move(row: StrategyRow, target: StrategyStatus, askReason = false) {
   let reason = ''
   if (askReason || target === 'retired') {
@@ -196,20 +195,6 @@ async function upgrade(row: StrategyRow) {
 async function downgrade(row: StrategyRow) {
   const target: StrategyStatus = row.status === 'champion' ? 'watch' : 'candidate'
   await move(row, target, true)
-}
-
-async function clone(row: StrategyRow) {
-  busy.value = row.id
-  note.value = ''
-  try {
-    const copy = await api.strategyClone(row.id)
-    note.value = `已克隆为 ${copy.id}`
-    await load()
-  } catch (exc) {
-    note.value = `克隆失败：${exc instanceof Error ? exc.message : String(exc)}`
-  } finally {
-    busy.value = ''
-  }
 }
 
 async function rerun(row: StrategyRow) {
@@ -298,7 +283,7 @@ onMounted(async () => {
               </button>
             </th>
             <th>最后复核</th>
-            <th style="min-width: 230px">操作</th>
+            <th class="actions-head">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -332,40 +317,33 @@ onMounted(async () => {
             </td>
             <td class="mono" style="font-size: 11px">{{ (row.last_checked || '').slice(0, 16) || '—' }}</td>
             <td @click.stop>
-              <button
-                type="button"
-                class="chip"
-                :disabled="busy === row.id || !canUpgrade(row)"
-                @click="upgrade(row)"
-              >
-                升级
-              </button>
-              <button
-                type="button"
-                class="chip"
-                :disabled="busy === row.id || !canDowngrade(row)"
-                @click="downgrade(row)"
-              >
-                降级
-              </button>
-              <button
-                type="button"
-                class="chip"
-                :disabled="busy === row.id || !canRetire(row) || !retireEnabled"
-                :title="retireEnabled ? '淘汰策略' : '淘汰功能未启用'"
-                @click="move(row, 'retired')"
-              >
-                淘汰
-              </button>
-              <button type="button" class="chip" :disabled="busy === row.id" @click="clone(row)">
-                克隆
-              </button>
-              <button type="button" class="chip" :disabled="busy === row.id" @click="emit('backtest', row)">
-                用它回测
-              </button>
-              <button type="button" class="chip" :disabled="busy === row.id" @click="rerun(row)">
-                重跑
-              </button>
+              <div class="strategy-actions">
+                <button
+                  type="button"
+                  class="chip"
+                  :disabled="busy === row.id || !canUpgrade(row)"
+                  @click="upgrade(row)"
+                >
+                  升级
+                </button>
+                <button
+                  type="button"
+                  class="chip"
+                  :disabled="busy === row.id || !canDowngrade(row)"
+                  @click="downgrade(row)"
+                >
+                  降级
+                </button>
+                <button type="button" class="chip" :disabled="busy === row.id" @click="emit('screen', row)">
+                  用它选股
+                </button>
+                <button type="button" class="chip" :disabled="busy === row.id" @click="emit('backtest', row)">
+                  用它回测
+                </button>
+                <button type="button" class="chip" :disabled="busy === row.id" @click="rerun(row)">
+                  重跑
+                </button>
+              </div>
             </td>
           </tr>
           <tr v-if="expandedId === row.id" :id="`detail-${row.id}`" class="strategy-detail">
@@ -422,4 +400,8 @@ onMounted(async () => {
 .stability-guide span { font-size: 12px; color: var(--text-soft); }
 .strategy-identity { width: 9rem; min-width: 7rem; max-width: 10rem; white-space: normal; overflow-wrap: anywhere; }
 .phase-results { line-height: 1.55; font-variant-numeric: tabular-nums; }
+/* 表头与单元格对齐方式一致：第 1/2/3 列和表头左对齐，其余右对齐 */
+.strategy-list-window .screen-table th:nth-child(3) { text-align: left; }
+.actions-head { white-space: nowrap; }
+.strategy-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 360px; margin-left: auto; }
 </style>

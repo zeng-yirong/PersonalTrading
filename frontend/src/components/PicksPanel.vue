@@ -236,12 +236,24 @@ defineExpose({ captureView, restoreView })
       </div>
       <footer v-if="current" class="picks-footnote">
         <p v-if="current.fingerprint?.selection" class="muted">
-          选股策略：{{ current.fingerprint.selection.name }}
-          <template v-if="current.fingerprint.selection.grade.end">
-            · 近一年收益中位数 {{ pct(current.fingerprint.selection.grade.median_return_pct) }}
-            · 成绩截至 {{ current.fingerprint.selection.grade.end }}
+          <template v-if="current.fingerprint.selection.strategies?.length">
+            选股策略榜（前 {{ current.fingerprint.selection.strategies.length }} 名）：
+            <template v-for="(item, index) in current.fingerprint.selection.strategies" :key="item.strategy_id || index">
+              <template v-if="index">、</template>{{ index + 1 }}. {{ item.name }}
+              <template v-if="item.grade.end">（近一年中位 {{ pct(item.grade.median_return_pct) }}）</template>
+            </template>
+            <template v-if="current.fingerprint.selection.strategies[0]?.grade.end">
+              · 成绩截至 {{ current.fingerprint.selection.strategies[0].grade.end }}
+            </template>
           </template>
-          <template v-else> · 暂无可用的稳定性成绩</template>
+          <template v-else>
+            选股策略：{{ current.fingerprint.selection.name }}
+            <template v-if="current.fingerprint.selection.grade.end">
+              · 近一年收益中位数 {{ pct(current.fingerprint.selection.grade.median_return_pct) }}
+              · 成绩截至 {{ current.fingerprint.selection.grade.end }}
+            </template>
+            <template v-else> · 暂无可用的稳定性成绩</template>
+          </template>
         </p>
         <p v-if="current.target_is_today" class="muted">基于上一交易日收盘数据，不使用今日盘中数据。若已开盘，请勿将清单视为盘中入场信号。</p>
       </footer>

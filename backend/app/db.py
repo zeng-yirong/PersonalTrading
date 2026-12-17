@@ -292,6 +292,21 @@ CREATE TABLE IF NOT EXISTS strategy_decisions (
 CREATE INDEX IF NOT EXISTS idx_strategy_decisions_batch
     ON strategy_decisions(batch_end, strategy_id);
 
+-- 批量挖掘的一次运行：记录"尝试了多少、过了多少"。没有这个分母，多重检验校正无从谈起。
+CREATE TABLE IF NOT EXISTS strategy_mining_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    config_json TEXT,
+    attempted INTEGER NOT NULL DEFAULT 0,
+    prefiltered INTEGER NOT NULL DEFAULT 0,
+    backtested INTEGER NOT NULL DEFAULT 0,
+    gate_passed INTEGER NOT NULL DEFAULT 0,
+    holdout_passed INTEGER NOT NULL DEFAULT 0,
+    inserted INTEGER NOT NULL DEFAULT 0,
+    elapsed_s REAL,
+    note TEXT
+);
+
 -- F（AI 自构建）的 token 记账。
 CREATE TABLE IF NOT EXISTS ai_generations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

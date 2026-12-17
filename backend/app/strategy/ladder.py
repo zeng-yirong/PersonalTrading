@@ -32,6 +32,8 @@ RULE_VERSION = "ladder-v1"
 
 # 每组最多几个"正式"。名额不是展示需要，而是挑战者机制的前提。
 SLOTS = {"short": 6, "mid": 6, "long": 4}
+# 候选→观察 每周每周期最多转多少条（按组内中位收益排序取前 N）。2026-12-18 新增；# 之前没有这个上限（过门槛+超额>10% 一次全升）。名额按月滚动，不累计。
+WATCH_SLOTS = {"short": 30, "mid": 40, "long": 30}
 DEMOTE_STREAK = 2            # 连续几期不过门槛才降级
 CHALLENGER_MARGIN_PP = 2.0   # 挑战者要比现任最弱正式高多少才顶替
 RANK_KEEP_MULT = 2           # 正式排名掉出 名额×2 连续两期 → 降级
@@ -41,7 +43,8 @@ ACTOR = "auto:ladder"
 ACTION_LABELS = {
     "gate_pass_slot_free": "过门槛且组内有名额 → 升正式",
     "challenger_beats_incumbent": "挑战者领先现任最弱正式 ≥2pp → 顶替",
-    "candidate_qualified": "候选过门槛且超额 >10% → 进观察",
+    "candidate_qualified": "候选过门槛且超额 >0 → 进观察",
+    "watch_slots_full": "过门槛但本周观察名额已满，下周再看",
     "gate_fail_streak": "门槛连续两期不过 → 降一级",
     "rank_streak": "排名连续两期掉出名额×2 → 降一级",
     "slots_full": "过门槛但名额已满，且未领先现任 → 继续观察",
@@ -182,17 +185,26 @@ def plan(today: Optional[date] = None) -> dict[str, Any]:
             else:
                 row["moved"] = ("hold", None, "slots_full")
 
-        # 3) 候选：单期合格即可进观察（降级才要两期）
+        # 3) 候选：单期合格即可进观察（降级才要两期）。每周每组有 WATCH_SLOTS 名额，
+        #    组内已按中位收益排好序，取前 N 条合格的；名额用完的留到下周。
+        watch_cap = WATCH_SLOTS.get(horizon, 0)
+        watch_promoted = 0
         for row in (item for item in rows if item["status"] == "candidate"):
             if row["id"] in done:
                 continue
-            if row["gate"] is True and isinstance(row["excess"], (int, float)) \
-                    and row["excess"] > lifecycle.WATCH_EXCESS_THRESHOLD:
-                row["moved"] = ("promote", "watch", "candidate_qualified")
-            elif row["gate"] is True:
-                row["moved"] = ("hold", None, "gate_pass_rank_outside")
-            else:
-                row["moved"] = ("hold", None, "gate_fail_first")
+            qualified = (
+                row["gate"] is True and isinstance(row["excess"], (int, float))
+                and row["excess"] > lifecycle.WATCH_EXCESS_THRESHOLD
+            )
+            if not qualified:
+                row["moved"] = ("hold", None, "gate_pass_rank_outside" if row["gate"] is True
+                                else "gate_fail_first")
+                continue
+            if watch_promoted >= watch_cap:
+                row["moved"] = ("hold", None, "watch_slots_full")
+                continue
+            row["moved"] = ("promote", "watch", "candidate_qualified")
+            watch_promoted += 1
 
     return _finish(groups, end, stale=False, done=done)
 
@@ -214,7 +226,8 @@ def _finish(groups: dict[str, list[dict[str, Any]]], end: date, *, stale: bool,
                               median_excess_cagr_pct=row["excess"],
                               prior_median_return_pct=row["prior_median"],
                               gate=row["gate"], prior_gate=row["prior_gate"],
-                              watch_weeks=lifecycle.watch_weeks({"watch_since": row["watch_since"]})),
+                              watch_weeks=lifecycle.watch_weeks({"watch_since": row["watch_since"]}),
+                              watch_slots=WATCH_SLOTS.get(row["horizon"], 0)),
             ))
     return {"batch_end": end.isoformat(), "decisions": decisions,
             "rows": [item for rows in groups.values() for item in rows],

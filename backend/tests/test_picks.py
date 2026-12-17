@@ -50,8 +50,13 @@ def test_qualification_uses_watch_and_champion_without_return_gates():
     cohort["candidate"]["median_return_pct"] = 90
     cohort["etf"]["median_return_pct"] = 99
     cohort["two"] = grade
-    assert service.qualified(cohort, day, [candidate, one, two, etf])[0] == [(two, stability.grade(two, cohort))]
-    assert service.qualified({}, day, [candidate, etf, two, one])[0] == [(one, {})]
+    # 榜单取前 3 名观察/正式策略（按近一年中位收益排序）；候选与 ETF 仍被排除。
+    selected, _ = service.qualified(cohort, day, [candidate, one, two, etf])
+    assert [item["id"] for item, _ in selected] == ["two", "one"]
+    assert selected[0] == (two, stability.grade(two, cohort))
+    selected, _ = service.qualified({}, day, [candidate, etf, two, one])
+    assert [item["id"] for item, _ in selected] == ["one", "two"]
+    assert selected[0] == (one, {})
     changed = {**one, "params": {"top_n": 2}}
     assert service.qualified(cohort, day, [changed])[0] == [(changed, {})]
     assert service.qualified({"one": _grade(one, day + timedelta(days=1))}, day, [one])[0] == [(one, {})]
@@ -179,7 +184,7 @@ def test_gate_whitelist_filters_candidates(scenario, monkeypatch):
     assert len(allowed["picks"]) == 2
 
 
-def test_generation_refreshes_to_new_library_winner_and_does_not_backfill(scenario, monkeypatch):
+def test_generation_refreshes_to_new_library_winner_and_uses_runner_up(scenario, monkeypatch):
     client, signal, entry, _, _, one, _ = scenario
     assert len(client.post("/api/picks/generate").json()["picks"]) == 2
     two = _strategy("better", "short")
@@ -190,8 +195,10 @@ def test_generation_refreshes_to_new_library_winner_and_does_not_backfill(scenar
     _save_cohort(signal, {one["id"]: _grade(one, signal), "better": _grade(two, signal, median=30)})
     result = client.post("/api/picks/generate").json()
     assert result["fingerprint"]["selection"]["strategy_id"] == "better"
-    assert not result["picks"] and "不用其他策略补位" in result["reason"]
-    assert store.get(signal)["picks"] == []
+    assert result["fingerprint"]["selection"]["strategy_ids"] == ["better", one["id"]]
+    # 榜单前 3 名一起参评：新榜首没命中时，旧榜首作为第 2 名仍能出票（多策略补位）。
+    assert len(result["picks"]) == 2
+    assert store.get(signal)["picks"] != []
 
 
 @pytest.mark.parametrize("hour", [8, 13])

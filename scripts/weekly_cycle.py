@@ -12,7 +12,8 @@
 * **D 反向画像**：拿最好的观察/正式策略做多期画像，1 条；
 * **F AI 自构建**：2 条（**允许不可复现**，靠 hash 去重 + 门槛 + 人工复核兜底）。
 
-硬约束：每周新增 ≤8 条；候选池 ≥80 时不生成；F 的 token 记入 `ai_generations`。
+硬约束：每周新增 ≤8 条；候选池 ≥1000 时不生成；F 的 token 记入 `ai_generations`。
+另含一步「1c 条件挖掘（自动）」：调用 `strategy.mine.run` 做一批条件组合搜索（≤1000 条候选、t≥1.5、保留期否决），在 1b 稳定性刷新之前入池，使新 mined 策略当轮就有相位成绩。`--no-mining` 可跳过。
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 from app.db import init_db  # noqa: E402
 from app.strategy import dedupe, generator, ladder, lifecycle, retire_rules, store  # noqa: E402
 
-MAX_CANDIDATES = 80
+MAX_CANDIDATES = 1000
 WEEKLY_LIMIT = 8
+WEEKLY_MINING_LIMIT = 1000      # 每周自动条件挖掘生成的候选数
+WEEKLY_MINING_MIN_T = 1.5       # 自动条件挖掘的 t 门槛（与放宽后的实验一致）
 
 
 def _counts() -> dict[str, int]:
@@ -122,6 +125,11 @@ def main(argv: list[str] | None = None) -> int:
         "--sources", default="factor_combo,neighbourhood,profile,ai",
         help="逗号分隔：factor_combo,neighbourhood,profile,ai",
     )
+    parser.add_argument("--mining-limit", type=int, default=WEEKLY_MINING_LIMIT,
+                        help="自动条件挖掘每轮生成多少条候选（默认 1000）")
+    parser.add_argument("--mining-min-t", type=float, default=WEEKLY_MINING_MIN_T,
+                        help="自动条件挖掘的 t 门槛（默认 1.5）")
+    parser.add_argument("--no-mining", action="store_true", help="跳过自动条件挖掘")
     args = parser.parse_args(argv)
     sources = {s.strip() for s in args.sources.split(",") if s.strip()}
     cap = max(1, min(args.n, WEEKLY_LIMIT))
@@ -139,6 +147,29 @@ def main(argv: list[str] | None = None) -> int:
             print("── 1/6 重跑既有策略 ──")
             preset_backtest.main([])
 
+    if not args.no_mining:
+        print("── 1c/6 条件挖掘（自动）──")
+        if args.dry_run:
+            print(f"[计划] 条件挖掘 limit={args.mining_limit}、min_t={args.mining_min_t}、保留期否决、不入池")
+        else:
+            from app.strategy import mine
+
+            try:
+                outcome = mine.run(
+                    limit=args.mining_limit,
+                    seed=int(date.today().strftime("%Y%m%d")),
+                    min_t=args.mining_min_t,
+                    insert_limit=MAX_CANDIDATES,
+                )
+                print(
+                    f"  尝试 {outcome['attempted']} → 候选 {outcome['prefiltered']} "
+                    f"→ 门槛 {outcome['gate_passed']} → 保留期 {outcome['holdout_passed']} "
+                    f"→ 邻域 {outcome['neighbor_passed']} → 多重检验 {outcome['multiple_passed']} "
+                    f"→ 入池 {outcome['inserted']}（{outcome['elapsed_s']}s）"
+                )
+            except Exception as exc:  # noqa: BLE001 - 挖掘失败不阻断周度其余步骤
+                print(f"  条件挖掘失败（继续其余步骤）：{type(exc).__name__}: {exc}")
+
     print("── 1b/6 刷新预设（重跑收益前 10）──")
     if args.dry_run:
         print("[计划] 重跑当前收益前 10，再据此更新选股页预设")
@@ -147,8 +178,9 @@ def main(argv: list[str] | None = None) -> int:
 
         refresh_presets.main(["--top", "10"])
 
-    if before["candidate"] >= MAX_CANDIDATES:
-        print(f"候选池已到 {before['candidate']} 条（上限 {MAX_CANDIDATES}），本周不生成")
+    candidate_now = len(store.list_strategies("candidate"))
+    if candidate_now >= MAX_CANDIDATES:
+        print(f"候选池已到 {candidate_now} 条（上限 {MAX_CANDIDATES}），本周不生成")
         items: list[dict] = []
     else:
         print("── 2/6 多来源生成 ──")

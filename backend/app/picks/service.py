@@ -20,6 +20,7 @@ CLOSE = time(15)
 VERSION = "picks-v4"
 GROUPS = ("short", "mid", "long")
 ELIGIBLE_STATUSES = {"watch", "champion"}
+MAX_STRATEGIES = 3          # 今日推荐取「策略榜」前 3 名观察/正式策略（不再只取第 1 名）
 MIN_AMOUNT = 50_000_000
 LOG = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def qualified(cohort, day, library):
         if end is None or end > day or not isinstance(value, (int, float)) or not isfinite(value):
             row = {}
         eligible.append((strategy, row))
-    selected = sorted(eligible, key=lambda item: stability.sort_key({**item[0], "stability": item[1] or None}))[:1]
+    selected = sorted(eligible, key=lambda item: stability.sort_key({**item[0], "stability": item[1] or None}))[:MAX_STRATEGIES]
     return selected, "" if selected else "策略库没有处于观察或正式状态的选股策略"
 
 
@@ -307,19 +308,29 @@ def _build_batch(day, target, past, force: bool = False):
     retry = False
     if selected:
         strategy, grade = selected[0]
+        strategy_ids = [item["id"] for item, _ in selected]
         selection = {"strategy_id": strategy["id"], "name": strategy["name"], "horizon": strategy["horizon"],
-                     "definition": stability.definition(strategy), "grade": grade}
+                     "definition": stability.definition(strategy), "grade": grade,
+                     "strategy_ids": strategy_ids,
+                     "strategies": [
+                         {"strategy_id": item["id"], "name": item["name"], "horizon": item["horizon"],
+                          "definition": stability.definition(item), "grade": item_grade}
+                         for item, item_grade in selected
+                     ]}
         existing = store.get(day)
         prior_agent = (existing or {}).get("agent") or {}
         prior = (existing or {}).get("fingerprint") or {}
         prior_selection = prior.get("selection") or {}
-        # 缓存键只看「同一信号日 / 同一策略 / 同一份面板数据 / 同一规则版本」。
+        prior_ids = prior_selection.get("strategy_ids")
+        if prior_ids is None:  # 兼容旧指纹（单策略时期只有 strategy_id）
+            prior_ids = [prior_selection.get("strategy_id")] if prior_selection.get("strategy_id") else []
+        # 缓存键只看「同一信号日 / 同一组策略 / 同一份面板数据 / 同一规则版本」。
         # 以前比整个 selection（含中位收益等会随每次重建变化的成绩），导致只要重跑
         # 一次稳定性批次，当天清单就会被判定"变了"而重新问模型。
         cacheable = (
             bool(existing) and existing["status"] == "generated" and bool(existing["picks"])
             and existing["rule_version"] == VERSION
-            and prior_selection.get("strategy_id") == strategy["id"]
+            and prior_ids == strategy_ids
             and prior.get("as_of") == identity.get("as_of")
             and prior.get("digest") == identity.get("digest")
             and prior_agent.get("status") in ("ok", "disabled")
@@ -338,21 +349,44 @@ def _build_batch(day, target, past, force: bool = False):
             panel_day = conn.execute("SELECT MAX(trade_date) FROM daily WHERE trade_date <= ?", [day]).fetchone()[0]
             if snap_day != day or panel_day != day:
                 return store.save(day, target, "not_ready", "面板日期变动，请重试", version=VERSION)
-            pool = candidates(conn, day, past, strategy, grade)
-        if pool and gate:
-            kept = []
-            for item in pool:
-                ok, why = gate_engine.industry_allowed(gate, item.get("industry"))
-                if ok:
-                    kept.append(item)
-                else:
-                    gate_reason = gate_reason or why
-            pool = kept
+            pools = [candidates(conn, day, past, item, item_grade) for item, item_grade in selected]
+        if gate:
+            filtered = []
+            for rows in pools:
+                kept = []
+                for item in rows:
+                    ok, why = gate_engine.industry_allowed(gate, item.get("industry"))
+                    if ok:
+                        kept.append(item)
+                    else:
+                        gate_reason = gate_reason or why
+                filtered.append(kept)
+            pools = filtered
+        # 候选池 = 前 3 条策略各自靠前的若干只；同一代码只保留最优先来源的那一条。
+        pool_limit = max(1, int(settings.picks_agent_pool))
+        per = max(1, pool_limit // max(1, len(selected)))
+        merged: list[dict] = []
+        seen_symbols: set[str] = set()
+        for rows in pools:
+            for row in rows[:per]:
+                symbol = row.get("symbol")
+                if symbol in seen_symbols:
+                    continue
+                seen_symbols.add(symbol)
+                merged.append(row)
+        pool = merged[:pool_limit]
         if pool:
-            picks, agent_meta = review(pool, day, strategy)
+            agent_strategy = {
+                "name": "、".join(item["name"] for item, _ in selected),
+                "horizon": "/".join(dict.fromkeys(item["horizon"] for item, _ in selected)),
+                "invalidation": "；".join(
+                    str(item.get("invalidation") or "")
+                    for item, _ in selected if item.get("invalidation")),
+            }
+            picks, agent_meta = review(pool, day, agent_strategy)
         if not picks:
             reason = gate_reason or (agent_meta or {}).get("reason") or (
-                f"榜首策略「{strategy['name']}」没有命中可推荐标的，不用其他策略补位")
+                f"榜单前 {len(selected)} 条观察/正式策略没有命中可推荐标的，不用其他策略补位")
     identity["selection"] = selection
     saved = store.save(day, target, "generated", reason, version=VERSION,
                        fingerprint=identity, gate=gate, picks=picks, agent=agent_meta,

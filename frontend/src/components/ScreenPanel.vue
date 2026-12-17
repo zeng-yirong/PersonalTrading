@@ -50,7 +50,25 @@ async function loadPresets() {
     /* 接口挂了也要能筛股：退回内置预设 */
   }
 }
-defineExpose({ loadPresets })
+/** 策略库点「用它选股」：按策略的 ScreenQuery DSL 直接跑当前截面。 */
+async function applyStrategy(query: ScreenQueryPayload) {
+  if (loading.value) return
+  loading.value = true
+  error.value = ''
+  selectedPreset.value = null
+  try {
+    result.value = await api.screenerRun(query)
+    text.value = query.title || ''
+    showQuery.value = true
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+    result.value = null
+  } finally {
+    loading.value = false
+  }
+}
+
+defineExpose({ loadPresets, applyStrategy })
 
 const visibleFields = computed(() => {
   if (!result.value) return []

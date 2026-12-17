@@ -73,7 +73,7 @@ def test_clone_copies_the_query_as_candidate(app_db):
     assert copy["status"] == "candidate"
     assert copy["query"] == store.get("high-dividend")["query"]
     assert copy["id"].startswith("cand-")
-    assert "克隆自 high-dividend" in (copy["notes"] or "")
+    assert "复制自 high-dividend" in (copy["notes"] or "")
 
 
 def test_with_metrics_reads_latest_windows_and_trend(app_db):
@@ -193,8 +193,12 @@ def test_paused_can_resume_as_candidate(app_db):
     resumed = store.set_status("low-valuation", "candidate", "同族最优，恢复候选")
     assert resumed["status"] == "candidate"
 
-def test_retire_is_disabled_by_default(app_db):
-    """淘汰默认关闭：API 返回 403，恢复不受影响。"""
+def test_retire_is_disabled_by_default(app_db, monkeypatch):
+    """淘汰默认关闭：API 返回 403，恢复不受影响。
+
+    本地 .env 可能已经把开关打开（用户在界面上启用过淘汰），所以这里显式
+    把 settings 拨回 False，测的是「关闭时的行为」，不是这台机器的配置。
+    """
     import asyncio
 
     import pytest as _pytest
@@ -202,6 +206,7 @@ def test_retire_is_disabled_by_default(app_db):
     from app.config import settings
     from app.routers import strategy as router
 
+    monkeypatch.setattr(settings, "strategy_retire_enabled", False)
     assert settings.strategy_retire_enabled is False
 
     with _pytest.raises(Exception) as excinfo:
@@ -340,8 +345,8 @@ def test_backtest_run_marks_manual_params(app_db, monkeypatch):
 
 
 @pytest.mark.parametrize(("excess", "benchmark_ok", "edited", "promoted"), [
-    (10.0001, True, False, True),
-    (10.0, True, False, False),
+    (0.0001, True, False, True),
+    (0.0, True, False, False),
     (20.0, False, False, False),
     (20.0, True, True, False),
 ])
@@ -488,6 +493,29 @@ def test_entering_watch_records_start_time(app_db):
     assert events[0]["actor"] == "manual"
 
 
+def test_candidate_to_watch_threshold_lowered_and_weekly_quota(app_db, monkeypatch):
+    """2026-12-18：候选→观察放宽为「过门槛且超额>0」，并新增每周观察名额（WATCH_SLOTS）。"""
+    from datetime import date
+
+    from app.strategy import ladder
+
+    a = store.create("候选A", {"filters": [{"field": "close", "op": ">", "value": 5}]}, horizon="mid")
+    b = store.create("候选B", {"filters": [{"field": "close", "op": ">", "value": 4}]}, horizon="mid")
+    c = store.create("候选C", {"filters": [{"field": "close", "op": ">", "value": 3}]}, horizon="mid")
+    save_phase_fixture({a["id"]: 30.0, b["id"]: 20.0, c["id"]: 10.0}, gate=True, excess=1.0,
+                       end="2026-12-01")
+    monkeypatch.setattr(ladder, "WATCH_SLOTS", {"short": 10, "mid": 2, "long": 10})
+    result = ladder.run(apply_changes=True, today=date(2026, 12, 2))
+
+    # 超额只有 1%：旧门槛 >10% 过不了；新门槛 >0 即可（门槛只由 gate + 正超额决定）。
+    assert store.get(a["id"])["status"] == "watch"
+    assert store.get(b["id"])["status"] == "watch"
+    # 每周名额只有 2 条：按组内中位收益排第 3 的留下，并写清原因。
+    assert store.get(c["id"])["status"] == "candidate"
+    row = next(d for d in result["decisions"] if d["strategy_id"] == c["id"])
+    assert row["reason_code"] == "watch_slots_full"
+
+
 def test_ladder_promotes_watch_after_four_weeks(app_db):
     from datetime import date
 
@@ -566,9 +594,9 @@ def test_ladder_promotes_candidate_on_a_single_period(app_db):
     ladder.run(apply_changes=True, today=date(2026, 12, 3))
     assert store.get("low-valuation")["status"] == "watch"
 
-    # 超额不够就不升
+    # 超额不为正就不升（2026-12-18 起门槛由 >10% 放宽为 >0）
     store.set_status("high-dividend", "candidate", "转候选")
-    save_phase_fixture({"high-dividend": 3.0}, gate=True, excess=4.0, end="2026-12-08")
+    save_phase_fixture({"high-dividend": 3.0}, gate=True, excess=-1.0, end="2026-12-08")
     ladder.run(apply_changes=True, today=date(2026, 12, 9))
     assert store.get("high-dividend")["status"] == "candidate"
 
@@ -1015,6 +1043,28 @@ def test_ai_generation_paths_enable_compose_by_default(empty_db, monkeypatch):
     assert weekly_cycle._generate({"ai"}, batch="test") == []
     assert weekly_cycle._generate({"ai"}, batch="test", use_compose_skill=False) == []
     assert calls == [True, False, True, False]
+
+
+def test_weekly_cycle_runs_condition_mining_by_default(empty_db, monkeypatch, capsys):
+    """自动条件挖掘已接进周度周期：默认跑，--no-mining 可跳过，dry-run 不调用。"""
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import weekly_cycle
+    from app.strategy import mine
+
+    calls = []
+    monkeypatch.setattr(mine, "run", lambda **kwargs: calls.append(kwargs) or {
+        "attempted": 0, "prefiltered": 0, "gate_passed": 0, "holdout_passed": 0,
+        "neighbor_passed": 0, "multiple_passed": 0, "inserted": 0, "elapsed_s": 0.0,
+    })
+
+    assert weekly_cycle.main(["--dry-run", "--no-rerun", "--sources", ""]) == 0
+    assert "1c/6 条件挖掘" in capsys.readouterr().out
+    assert calls == []            # dry-run 不写库
+
+    assert weekly_cycle.main(["--dry-run", "--no-rerun", "--sources", "", "--no-mining"]) == 0
+    assert "1c/6 条件挖掘" not in capsys.readouterr().out
 
 
 def test_compose_comparison_keeps_experimental_candidates_out_of_library(empty_db, monkeypatch):

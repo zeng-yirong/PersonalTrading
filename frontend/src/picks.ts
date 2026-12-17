@@ -60,6 +60,20 @@ export interface PickItem {
   }[]
 }
 
+export interface PickSelection {
+  strategy_id?: string
+  name: string
+  horizon?: string
+  grade: { end?: string; median_return_pct?: number }
+  strategy_ids?: string[]
+  strategies?: {
+    strategy_id?: string
+    name: string
+    horizon?: string
+    grade: { end?: string; median_return_pct?: number }
+  }[] | null
+}
+
 export interface PickBatch {
   degraded?: string | null
   trade_date: string
@@ -71,7 +85,7 @@ export interface PickBatch {
   fingerprint?: {
     digest: string
     as_of: string
-    selection?: { name: string; grade: { end?: string; median_return_pct?: number } } | null
+    selection?: PickSelection | null
   } | null
   ranking_batch_id?: number | null
   gate?: { status: string } | null

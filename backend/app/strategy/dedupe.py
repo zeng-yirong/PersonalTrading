@@ -5,7 +5,7 @@ B 来源一次就生成了 5 条「量价相关」组合（+15%、回撤 −5%�
 就是在骗自己。
 
 规则：
-* 日收益相关 ≥ 阈值（默认 0.8）视为同一族；
+* 日收益相关 ≥ 阈值（默认 0.9）视为同一族；
 * 每族只留**回测效果最好**的一条（近一年超额最高，同分再看状态与 id）；
 * 其余转 ``paused``（不是淘汰——淘汰默认关闭，且这些条件本身没错，只是重复）。
 """
@@ -19,7 +19,7 @@ from typing import Any, Optional
 from app.db import connection
 from app.strategy import store
 
-DEFAULT_THRESHOLD = 0.8
+DEFAULT_THRESHOLD = 0.9
 MIN_OVERLAP = 20          # 重叠交易日少于这个数就不下相关性结论
 
 

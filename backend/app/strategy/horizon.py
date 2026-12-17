@@ -54,6 +54,30 @@ GATES: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+# 挖掘专用门槛：一次性从历史里生成几千条候选时，按原门槛放行会放进大量侥幸样本。
+# 这些常数与 GATES 并存、只用于「挖掘入池」这一关，不改变策略库的升降级门槛。
+MINING_GATES: dict[str, list[dict[str, Any]]] = {
+    "short": [
+        {"key": "trades", "op": ">=", "value": 300, "label": "交易笔数 ≥300"},
+        {"key": "hit_rate_pct", "op": ">=", "value": 48, "label": "胜率 ≥48%"},
+        {"key": "win_loss_ratio", "op": ">=", "value": 1.45, "label": "盈亏比 ≥1.45"},
+        {"key": "fee_drag_pct", "op": "<=", "value": 20, "label": "年化费用拖累 ≤20%"},
+        {"key": "max_drawdown_pct", "op": ">=", "value": -30, "label": "最大回撤 ≥-30%"},
+    ],
+    "mid": [
+        {"key": "trades", "op": ">=", "value": 80, "label": "交易笔数 ≥80"},
+        {"key": "excess_cagr_pct", "op": ">=", "value": 5, "label": "超额年化 ≥5%"},
+        {"key": "max_drawdown_pct", "op": ">=", "value": -25, "label": "最大回撤 ≥-25%"},
+        {"key": "hit_rate_pct", "op": ">=", "value": 48, "label": "胜率 ≥48%"},
+    ],
+    "long": [
+        {"key": "periods", "op": ">=", "value": 10, "label": "期数 ≥10（1 年窗口）"},
+        {"key": "excess_cagr_pct", "op": ">=", "value": 5, "label": "超额年化 ≥5%"},
+        {"key": "max_drawdown_pct", "op": ">=", "value": -20, "label": "最大回撤 ≥-20%"},
+        {"key": "hit_rate_pct", "op": ">=", "value": 52, "label": "胜率 ≥52%"},
+    ],
+}
+
 # 排名用的主指标（组内）
 RANK_FIELD = {
     "short": "excess_cagr_pct",
@@ -96,7 +120,8 @@ def _check(metrics: dict[str, Any], gate: dict[str, Any]) -> bool:
 
 
 def gate_check(horizon: str, metrics: dict[str, Any],
-               secondary: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+               secondary: Optional[dict[str, Any]] = None,
+               gates: Optional[dict[str, list[dict[str, Any]]]] = None) -> dict[str, Any]:
     """返回 ``{"passed": bool, "checks": [...], "failures": [...]}``。
 
     ``secondary`` 是同一策略的 2 年窗口指标。**长线的胜率只看它**：1 年窗口只有
@@ -105,7 +130,8 @@ def gate_check(horizon: str, metrics: dict[str, Any],
     ``window``），不会因为缺数据就判通过。
     """
     label = normalise(horizon)
-    gates = GATES.get(label, GATES["long"])
+    table = gates or GATES
+    gates = table.get(label, table["long"])
     checks = []
     for gate in gates:
         source, window, text = metrics, "1y", gate["label"]
@@ -123,3 +149,9 @@ def gate_check(horizon: str, metrics: dict[str, Any],
         )
     failures = [item["label"] for item in checks if not item["ok"]]
     return {"passed": not failures, "checks": checks, "failures": failures}
+
+
+def mining_gate_check(horizon: str, metrics: dict[str, Any],
+                      secondary: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """挖掘入池门槛（比升降级门槛更严）；字段与返回形态同 ``gate_check``。"""
+    return gate_check(horizon, metrics, secondary=secondary, gates=MINING_GATES)

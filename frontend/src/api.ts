@@ -239,11 +239,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ status, reason }),
     }),
-  strategyClone: (id: string) =>
-    request<StrategyRow>(`/strategies/${encodeURIComponent(id)}/clone`, {
-      method: 'POST',
-      body: '{}',
-    }),
   strategyRun: (id: string) =>
     request<{ strategy: StrategyRow; metrics: StrategyMetrics }>(
       `/strategies/${encodeURIComponent(id)}/run`,

@@ -108,11 +108,11 @@ onActivated(load)
   font-variant-numeric: tabular-nums;
 }
 .today-summary {
-  max-width: 44em;
   margin: 16px 0;
   font-size: 15px;
   line-height: 1.8;
   white-space: pre-line;
   overflow-wrap: anywhere;
+  text-align: justify;
 }
 </style>

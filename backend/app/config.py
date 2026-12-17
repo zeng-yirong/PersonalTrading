@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     # 今日推荐的 Agent 层：对选股候选再做一次逐股甄别（买入/观察/放弃）。
     # 关掉或没有 key 时退回按名次出清单，并把「未评估」写进清单，不假装已经判断过。
     picks_agent_enabled: bool = True
-    picks_agent_pool: int = 24          # 交给模型的候选只取前 N 只，控制 token
+    picks_agent_pool: int = 30          # 交给模型的候选只取前 N 只（前 3 条策略合计；2026-12-18 由 24 提到 30）
     picks_agent_batch: int = 8          # 每次调用最多几只，逐批校验
     picks_agent_timeout: float = 90.0
     # 清单规模：总共几只、单条策略最多几只、同行业最多几只。调大这三个数就能多出票，

@@ -64,6 +64,14 @@ async function onLibraryBacktest(row: StrategyRow) {
   if (props.tab === 'backtest') await backtest.value?.playStrategy(row)
 }
 
+/** 策略库点「用它选股」：把该策略的条件带到选股页签，按当前截面直接筛一遍。 */
+async function onLibraryScreen(row: StrategyRow) {
+  emit('tab', 'screen', 'library')
+  screenVisited.value = true
+  await nextTick()
+  if (props.tab === 'screen') await screener.value?.applyStrategy(row.query)
+}
+
 /** 不经过选股也能跑：直接粘一份条件 JSON（老「回测」模块的独立入口）。 */
 async function runFromJson() {
   jsonNote.value = ''
@@ -90,7 +98,7 @@ async function runFromJson() {
 <template>
   <div class="section-stack">
     <div v-if="libraryVisited" v-show="tab === 'library'">
-      <StrategyLibrary @backtest="onLibraryBacktest" @grades-updated="screener?.loadPresets()" />
+      <StrategyLibrary @backtest="onLibraryBacktest" @screen="onLibraryScreen" @grades-updated="screener?.loadPresets()" />
     </div>
 
     <div v-if="screenVisited" v-show="tab === 'screen'">

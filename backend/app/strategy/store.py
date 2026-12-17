@@ -206,8 +206,10 @@ def clone(strategy_id: str, name: str = "") -> dict[str, Any]:
         source["query"],
         source="manual",
         status="candidate",
+        horizon=source.get("horizon") or "long",
         params=source.get("params") or {},
-        notes=f"克隆自 {strategy_id}",
+        notes=f"复制自 {strategy_id}",
+        invalidation=source.get("invalidation") or "",
     )
 
 
